@@ -74,7 +74,7 @@ The crate the commit changes, or `dev-infra` for `scripts/` and other developer 
 | Scope | For |
 |---|---|
 | `app` | The desktop app: windows, tabs, the file tree, the viewer, the editor and the changes view |
-| `daemon` | `ridged`: files, git, watching and terminals on the machine a workspace is on |
+| `daemon` | `ridged`: files, git, watching and terminals on the machine a trail is on |
 | `proto` | What the app and `ridged` say to each other |
 | `term` | The terminal: libghostty-vt and drawing its grid |
 | `browser` | The browser host and its view in the app |
