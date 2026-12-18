@@ -1,6 +1,6 @@
 # Ridgerunner: initial design
 
-Status: brainstorm captured, nothing built yet · Started 2026-12-18
+Status: first spike done (`experiments/terminal/`), nothing else built yet · Started 2026-12-18
 
 A ridgerunner walks a stretch of the Appalachian Trail, keeps watch over it, and helps hikers along.
 This app does the same for coding agents working in their own worktrees.
@@ -171,6 +171,20 @@ texture. The zgx project merged this exact approach on 2026-11-27 and is our ref
 The browser sits behind a small interface so a second engine (the system webview, or "open in
 my normal browser") can stand in on any platform where Ladybird is not ready.
 
+## Terminals
+
+Each terminal is libghostty-vt drawn by GPUI, as the first spike built it. Beyond what any
+terminal does:
+
+- **Search:** Ctrl+Shift+F searches the screen and the scrollback, with libghostty's own search.
+  Not Ctrl+F, which programs use: a shell moves forward a character with it, and less and vim
+  page down.
+- **Scrollback size:** a setting. The default starts at 10,000 lines, and is to be checked
+  against what a full scrollback costs in memory per terminal.
+- **Trackpad scrolling:** three lines of scrollback per line of movement; one felt slow in the
+  spike. A mouse wheel moves three lines a notch. In a program that takes the mouse, the program
+  decides how far to scroll.
+
 ## Changes view
 
 One toggle, three comparisons:
@@ -275,24 +289,38 @@ A GPUI window with one libghostty-vt terminal, running a coding agent on this ma
 in `experiments/` as a project of its own, and it is throwaway: the aim is an answer, not code
 to keep.
 
-It has answered the question when a coding agent can be used in it for real work:
+It is in `experiments/terminal/`, and its README has the measurements. It answers the question
+once a coding agent can be used in it for real work. Where it stands, on 2026-12-18:
 
-- Colours, bold and italic, wide characters and emoji draw correctly.
-- Typing, paste, key combinations and mouse reporting reach the agent as they should.
-- Resizing the window resizes the terminal, and scrollback, selection and copy work.
-- Idle CPU and memory, and the delay from keypress to drawn glyph, have been measured.
+- **Drawing: correct.** Colours, every text style, wide characters, combining marks and emoji,
+  skin tones, flags and joined emoji included. The emoji need libghostty's grapheme clustering
+  (mode 2027) turned on, as Ghostty turns it on.
+- **Keys and paste: correct.** Checked byte by byte in the legacy encoding and in the Kitty
+  keyboard protocol, which agents use.
+- **Resizing, scrollback, selection and copy: correct,** the scrollback and selection checked by
+  hand.
+- **Measured:**
+  - No CPU at idle.
+  - About 100 MiB resident, against foot's 22 MiB. Most of it is GPUI's thread pool and graphics
+    stack, paid once per app, not per terminal.
+  - Keypress to finished frame: median 2.3 ms, or 4.2 ms in Claude Code.
+  - Throughput within about 15% of foot.
+- **Still open:** longer real work with an agent in it, mouse reporting, input methods, and
+  drawing Kitty images.
 
-What is already known, from secondary write-ups and not yet checked against the primary docs:
+What it learned about building the terminal:
 
-- **libghostty-vt 1.0** shipped 2026-11-06 with a stable C ABI. It provides the screen, styles,
-  scrollback, input encoding, search, selection and the Kitty graphics protocol. It creates no
-  threads and has no renderer, fonts or PTY handling.
-- **Building it** needs a specific Zig version.
-- **Rust bindings** exist from the community; the awesome-libghostty list names them.
-- **Ghostling** is the reference: a basic terminal on the C API in about 1,500 lines of C.
-- **A local PTY is enough** here. The daemon and remote terminals are a later spike.
-- **Zed's terminal** shows how to draw a grid in GPUI, but it is GPL: read it for ideas, and
-  copy none of it.
+- **libghostty-vt** is at 1.1.0 (tag `vt-1.1.0`), and building it needs Zig 0.17.
+- **The Rust bindings** are uzaaft/libghostty-rs. Their crates.io release still pins a Ghostty
+  commit from before 1.0, so the spike uses their git repository, where building from source
+  needs the `vendored` feature.
+- **A slow-build trap:** the bindings build the library in Zig's Debug mode whenever the Cargo
+  profile has debug info, and that is thousands of times slower. A release profile has no debug
+  info, or sets `LIBGHOSTTY_VT_SYS_OPTIMIZE=ReleaseFast`.
+- **GPUI 0.3** from crates.io needs Rust 1.100. Its `force_width` snaps a row's glyphs to the
+  cell grid; a wide character needs a shaped line of its own.
+- **The bindings' `ghostling_rs` example** is the working reference, in Rust, MIT or Apache-2.0.
+- **Zed's terminal** stays unread: it is GPL, and the spike needed nothing from it.
 
 Pointers, not yet read: [lib.ghostty.org](https://lib.ghostty.org),
 [the 1.0 announcement](https://mitchellh.com/writing/libghostty-1-0) and
@@ -330,6 +358,7 @@ one 908-byte version from January 2021, a library only, with no command and no r
 - Who draws the JetBrains terminal. Their post announcing the move to Ghostty could not be
   fetched, so the claim that they render it themselves is inferred from the library having no renderer.
 - How much memory a Ladybird page costs in practice. Not yet measured.
+- What a full scrollback costs in memory per terminal, to set its default. Not yet measured.
 
 ## Decisions so far
 
@@ -354,6 +383,9 @@ one 908-byte version from January 2021, a library only, with no command and no r
 | 2026-12-18 | The whole app in Tauri is ruled out; Ladybird is the browser engine on Linux |
 | 2026-12-18 | MIT is the preferred licence; Zed's GPL editor crate is ruled out |
 | 2026-12-18 | Choosing an editor component is an early spike, second in the order of work |
+| 2026-12-18 | Terminals have search, on Ctrl+Shift+F rather than Ctrl+F |
+| 2026-12-18 | The scrollback size is a setting |
+| 2026-12-18 | Trackpad scrolling moves three lines of scrollback per line of movement |
 
 ## References
 
