@@ -1,0 +1,17 @@
+[package]
+name = "browser-spike"
+version = "0.0.0"
+edition = "2024"
+publish = false
+license = "MIT"
+
+# A project of its own, not part of any workspace.
+[workspace]
+
+[dependencies]
+gpui = "0.3.0"
+gpui_platform = { version = "0.3.0", features = ["wayland", "x11"] }
+# The version GPUI uses, for the frames handed to it.
+image = { version = "0.25.10", default-features = false }
+libc = "0.2"
+futures = "0.3"
