@@ -476,9 +476,9 @@ Linux only; macOS is skipped, to be tried later on a Mac.
 - **Signed in:** signing in to GitHub works in the embedded view, with an authenticator code as
   the second factor, and the session survives a restart, kept in the page's profile. A pull request's Files changed page works, with Submit
   review.
-- **No passkeys or security keys:** Ladybird 2026.47.8 has no WebAuthn (no
-  `PublicKeyCredential`), so someone whose only second factor is a passkey or a security key
-  can't sign in in the app. Adding a passkey from the spike's window failed, as expected.
+- **Passkeys need a newer Ladybird:** 2026.47.8, the spike's release, has no WebAuthn (no
+  `PublicKeyCredential`). It arrived by 2026.49.1, where a passkey on GitHub worked in Ladybird's
+  own browser. Not yet tried in the embedding.
 - **The agent:** Ladybird's WebDriver works with the embedding unchanged. A shim stands in for
   the browser WebDriver starts and hands the session to the app, which opens a window for it.
   Loading pages, finding elements, typing, clicking, running scripts and screenshots all work,
@@ -490,7 +490,7 @@ Linux only; macOS is skipped, to be tried later on a Mac.
   - Idle CPU: under 0.1% of a core for a blank page and the public pull request, but 7–9% for the
     signed-in one, nearly all in Ladybird's WebContent, running GitHub's scripts.
   - Input to the next frame: median 10.7 ms. Copying a whole 1250×950 frame: 0.58 ms.
-- **Still open:** macOS, uploading only the changed part of a frame, and why a
+- **Still open:** macOS, passkeys on a newer Ladybird, uploading only the changed part of a frame, and why a
   signed-in GitHub page stays busy.
 
 ## Open questions
@@ -502,7 +502,7 @@ Linux only; macOS is skipped, to be tried later on a Mac.
    The spike skipped macOS, to be tried later on a Mac.
 
 GitHub sign-in, once an open question here, works in the embedded view with an authenticator
-code, but not with a passkey or a security key, as Ladybird has no WebAuthn yet: see
+code. Passkeys need Ladybird 2026.49.1 or later, which the spike doesn't use yet: see
 [the third spike](#the-third-spike).
 
 ## Names
@@ -530,6 +530,9 @@ one 908-byte version from January 2021, a library only, with no command and no r
 - Who draws the JetBrains terminal. Their post announcing the move to Ghostty could not be
   fetched, so the claim that they render it themselves is inferred from the library having no renderer.
 - What a full scrollback costs in memory per terminal, to set its default. Not yet measured.
+- Passkeys in the embedded view, on Ladybird 2026.49.1 or later. They work in Ladybird's own
+  browser at 2026.49.1; the spike's 2026.47.8 has no WebAuthn. Whether zgx's host builds against
+  the newer release, and whether WebAuthn asks anything of the embedder, are untried.
 - The browser spike on macOS, on a Mac: building zgx's host there, and a page and WebDriver
   working in it.
 - How to upload only the changed part of a page's frame to the GPU from GPUI, which 0.3 doesn't

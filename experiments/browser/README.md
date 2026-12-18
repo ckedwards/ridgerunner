@@ -124,10 +124,11 @@ window, as Ladybird's `ViewImplementation` announces it to WebDriver itself.
 
 - **Signing in works,** by hand in the spike's window, with the mouse and keys, and a code from
   an authenticator app as the second factor.
-- **No passkeys or security keys:** Ladybird 2026.47.8 has no WebAuthn. Its LibWeb has password
-  and federated credentials, but no `PublicKeyCredential`, so GitHub can only offer a password
-  with an authenticator code or a text message. Adding a passkey to GitHub from the spike's
-  window was tried, and failed.
+- **Passkeys need a newer Ladybird:** 2026.47.8, the release zgx's script pins, has no WebAuthn
+  (no `PublicKeyCredential` anywhere in its source), so in the spike GitHub can only offer a
+  password with an authenticator code or a text message. WebAuthn arrived by 2026.49.1: in that
+  release's own browser, installed here, adding a passkey to GitHub and using it worked. Not yet
+  tried in the embedding, which means moving the spike to 2026.49.1 or later.
 - **The session survives a restart:** reopened, the window went straight to your pull request
   inbox, signed in, from the profile in `~/.local/share/ridgerunner-browser-spike`.
 - **Your pull requests work:** the inbox, and a pull request's Files changed page with its diff
