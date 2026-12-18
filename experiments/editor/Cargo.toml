@@ -1,0 +1,30 @@
+[package]
+name = "editor-spike"
+version = "0.0.0"
+edition = "2024"
+publish = false
+license = "MIT"
+
+# A project of its own, not part of any workspace.
+[workspace]
+
+[dependencies]
+# gpui-kit pins GPUI 0.3.0, the same as the terminal spike, and re-exports it.
+# Its `driver` lets checks/ send input and take screenshots through
+# GPUI_KIT_DRIVER; without that variable it never starts.
+gpui-kit = { version = "1.0.0", features = ["tree-sitter-languages", "driver"] }
+# Already in gpui-kit's tree; finds what changed on disk.
+similar = "2.7.0"
+
+# 1.0.0's driver only starts in builds with debug assertions: this profile is
+# optimized like release but keeps them, for the scripted checks. Timings come
+# from the release profile.
+[profile.driven]
+inherits = "release"
+debug-assertions = true
+
+[dev-dependencies]
+# The versions gpui-component uses, for examples/parse.rs.
+tree-sitter = "0.27.3"
+tree-sitter-rust = "0.24.2"
+tree-sitter-json = "0.24.8"
