@@ -478,7 +478,7 @@ Linux only; macOS is skipped, to be tried later on a Mac.
   review.
 - **No passkeys or security keys:** Ladybird 2026.47.8 has no WebAuthn (no
   `PublicKeyCredential`), so someone whose only second factor is a passkey or a security key
-  can't sign in in the app.
+  can't sign in in the app. Adding a passkey from the spike's window failed, as expected.
 - **The agent:** Ladybird's WebDriver works with the embedding unchanged. A shim stands in for
   the browser WebDriver starts and hands the session to the app, which opens a window for it.
   Loading pages, finding elements, typing, clicking, running scripts and screenshots all work,
