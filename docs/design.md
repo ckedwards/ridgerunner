@@ -351,8 +351,18 @@ known-quantity work.
 | 7 | Markdown view, trail and tab layout with the agent sidebar, the new-trail flow, restoring after a restart | The app is usable day to day | — |
 | 8 | Full editing, with reload and conflict handling | 1.0 | Agents changing files mid-edit |
 
-After 1.0: hover docs and jump-to-definition through language servers run by the daemon, port
-forwarding for remote previews, and whatever the first weeks of daily use show is missing.
+After 1.0:
+
+- Hover docs and jump-to-definition, through language servers run by the daemon.
+- Port forwarding, for remote previews.
+- **To try: a native agent, without writing an agent harness.** oh-my-pi (`omp`), a fork of pi,
+  is built to be embedded: an RPC mode over stdio, JSON lines of commands and events, for custom
+  interfaces. The app would draw omp itself in GPUI, rather than in a terminal: replies as
+  rendered markdown, edits in the diff view, each tool call linked to its file or browser tab,
+  extensions' dialogs as real buttons, and the agent's state known for certain. omp only, as one
+  protocol is a bounded amount of work; Claude Code and other agents stay in a terminal. Checked
+  against pi 1.8.0's RPC docs, not omp's yet.
+- Whatever the first weeks of daily use show is missing.
 
 ### The first spike
 
