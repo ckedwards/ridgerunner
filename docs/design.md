@@ -1,7 +1,7 @@
 # Ridgerunner: initial design
 
-Status: first two spikes done (`experiments/terminal/`, `experiments/editor/`), nothing else
-built yet · Started 2026-12-18
+Status: first three spikes done (`experiments/terminal/`, `experiments/editor/`,
+`experiments/browser/`, the last on Linux only), nothing else built yet · Started 2026-12-18
 
 A ridgerunner walks a stretch of the Appalachian Trail, keeps watch over it, and helps hikers along.
 This app does the same for coding agents working in their own worktrees.
@@ -219,6 +219,8 @@ Worktrees and containers: **one container per worktree.**
 A separate process links Ladybird's LibWebView and starts Ladybird's own helper processes.
 It sends damaged regions of each frame over shared memory, and the app uploads them to a GPU
 texture. The zgx project merged this exact approach on 2026-11-27 and is our reference.
+GPUI 0.3 can't update part of an image, so the third spike copies and uploads whole frames; the
+app needs a way to upload only what changed before pages run full screen.
 
 The browser sits behind a small interface so a second engine (the system webview, or "open in
 my normal browser") can stand in on any platform where Ladybird is not ready.
@@ -231,10 +233,14 @@ to check a page it is building, or read one it needs.
 - **Through tools the app provides:** the app runs an MCP server for each trail, and starts the
   agent connected to it. Its tools open a page, read it, take a screenshot, click and type, and
   read the console.
-- **Driving the engine:** Ladybird has its own WebDriver implementation. Whether it works with
-  our embedding is for the browser spike.
+- **Driving the engine:** through Ladybird's own WebDriver, unmodified, as
+  [the third spike](#the-third-spike) found. WebDriver starts a browser for each session; the app
+  puts a small shim in its place, which hands the session to the app, so the agent's pages are
+  views in a host process of their own that the app draws. The tools speak WebDriver, and
+  WebDriver BiDi for the console.
 - **A separate profile:** tabs the agent drives have no GitHub sign-in, so it cannot approve,
-  comment or merge as the user. Pull request tabs keep the user's session.
+  comment or merge as the user. Pull request tabs keep the user's session. A separate host is
+  needed anyway: every view in a host becomes a WebDriver window.
 - **Remote trails:** a page served inside one is out of the browser's reach until port
   forwarding, which comes after 1.0.
 
@@ -455,14 +461,45 @@ What it learned about using the editor:
   app's own checks. In 1.0.0 it runs only in builds with debug assertions, and on Linux it can't
   take screenshots with GPUI 0.3.0.
 
+### The third spike
+
+A trail's pull request, signed in, as a Ladybird page in a GPUI window, and the agent driving a
+page. It is in `experiments/browser/`, and its README has the measurements. On 2026-12-18, on
+Linux only; macOS is skipped, to be tried later on a Mac.
+
+- **The engine:** zgx's host process and build script, copied, with Ladybird at release
+  2026.47.8 built unmodified. About an hour to build the first time. The script needed three
+  small fixes on this machine, for a system library and a newer Rust, so the build is fragile to
+  the machine it runs on.
+- **Pages:** GitHub draws correctly and sharply at the display's scale. Keys, the clipboard both
+  ways, the mouse and the wheel all work.
+- **Signed in:** signing in to GitHub works in the embedded view, and the session survives a
+  restart, kept in the page's profile. A pull request's Files changed page works, with Submit
+  review.
+- **The agent:** Ladybird's WebDriver works with the embedding unchanged. A shim stands in for
+  the browser WebDriver starts and hands the session to the app, which opens a window for it.
+  Loading pages, finding elements, typing, clicking, running scripts and screenshots all work,
+  most in a few milliseconds, and WebDriver BiDi reads the console. WebDriver's pages get a
+  temporary profile, so the agent has no GitHub session.
+- **Measured:**
+  - Memory: 218 MiB for a blank page, all processes; 550 MiB for a large public pull request;
+    710 MiB for one of the user's, signed in.
+  - Idle CPU: under 0.1% of a core for a blank page and the public pull request, but 7–9% for the
+    signed-in one, nearly all in Ladybird's WebContent, running GitHub's scripts.
+  - Input to the next frame: median 10.7 ms. Copying a whole 1250×950 frame: 0.58 ms.
+- **Still open:** macOS, uploading only the changed part of a frame, and why a signed-in GitHub
+  page stays busy.
+
 ## Open questions
 
-1. **GitHub sign-in in Ladybird:** does two-factor or passkey login work in the embedded view?
-   The browser spike answers this.
-2. **Ladybird on macOS too, or the system webview there?** Ladybird is the engine on Linux,
+1. **Ladybird on macOS too, or the system webview there?** Ladybird is the engine on Linux,
    since it is the only way to make a page a tab in a GPUI window under Wayland. On macOS the
    system webview can also be a tab, with less risk but a second engine to support. The browser
    spike decides: Ladybird on both if its macOS path works, the system webview on macOS if not.
+   The spike skipped macOS, to be tried later on a Mac.
+
+GitHub sign-in, once an open question here, works in the embedded view: see
+[the third spike](#the-third-spike).
 
 ## Names
 
@@ -488,9 +525,13 @@ one 908-byte version from January 2021, a library only, with no command and no r
   directory. A search found none documented, and the CLI is not installed here to check.
 - Who draws the JetBrains terminal. Their post announcing the move to Ghostty could not be
   fetched, so the claim that they render it themselves is inferred from the library having no renderer.
-- How much memory a Ladybird page costs in practice. Not yet measured.
 - What a full scrollback costs in memory per terminal, to set its default. Not yet measured.
-- Whether Ladybird's WebDriver works with our embedded LibWebView, for the agent's browser tools.
+- The browser spike on macOS, on a Mac: building zgx's host there, and a page and WebDriver
+  working in it.
+- How to upload only the changed part of a page's frame to the GPU from GPUI, which 0.3 doesn't
+  offer for images.
+- Why a signed-in GitHub page keeps Ladybird's WebContent at about 5% of a core when idle, and
+  whether Ladybird slows the timers of a page that isn't shown.
 - Whether libghostty's snapshots can save a terminal's scrollback and restore it after a restart.
 
 ## Decisions so far
@@ -526,6 +567,8 @@ one 908-byte version from January 2021, a library only, with no command and no r
 | 2026-12-18 | A restart reopens trails, tabs and agent conversations as they were |
 | 2026-12-18 | The code editor is gpui-component's, through gpui-kit 1.0 |
 | 2026-12-18 | A change on disk reaches a clean buffer as edits from a line diff, not as a whole-buffer replace |
+| 2026-12-18 | The browser spike runs on Linux only; macOS is tried later on a Mac |
+| 2026-12-18 | The agent drives its browser tabs through Ladybird's own WebDriver, in a host of its own that a shim hands to the app |
 
 ## References
 
