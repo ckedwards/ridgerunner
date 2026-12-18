@@ -1,0 +1,4 @@
+#!/bin/sh
+# Checks the commit message against CONTRIBUTING.md. scripts/setup.sh turns this
+# folder on as the repository's hooks (git config core.hooksPath .githooks).
+exec "$(git rev-parse --show-toplevel)/scripts/commit-lint.sh" --file "$1"

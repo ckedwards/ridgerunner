@@ -1,0 +1,15 @@
+# Betterleaks (scripts/secrets.sh): its own rules, with exceptions for what only looks like a secret.
+# Each is limited to its rules and where it is, and says why. Anything else it finds is a secret:
+# remove it, and if it was ever pushed, revoke it, as the history keeps it.
+#
+# Exceptions are allowlists, which add to Betterleaks' own rules. (A rule's or the config's filter
+# would replace the default rules' own filters, so they'd lose their checks for false positives.)
+#
+# An exception looks like this:
+#
+#   [[allowlists]]
+#   description = "The made-up key the sign-in tests use"
+#   targetRules = ["private-key"]
+#   paths = ['''^crates/daemon/tests/fixtures/fake-key\.pem$''']
+[extend]
+useDefault = true

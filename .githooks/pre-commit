@@ -1,0 +1,42 @@
+#!/bin/sh
+# Checks what's staged before it's committed. scripts/setup.sh turns this folder
+# on as the hooks.
+#
+# - No secrets: Betterleaks over what's staged (scripts/secrets.sh, .betterleaks.toml).
+# - A changed workflow: every action it uses is pinned in
+#   .github/workflows/actions.lock. `gh actions-lock` updates it.
+# - The Rust's layout: rustfmt. `cargo fmt` fixes what it reports.
+cd "$(git rev-parse --show-toplevel)" || exit 1
+
+scripts/secrets.sh staged || {
+  echo "Remove the secret above from what's staged (and revoke it if it was ever pushed), or if it isn't one, add an exception to .betterleaks.toml saying why; then commit again." >&2
+  exit 1
+}
+
+workflows=$(git diff --cached --name-only --diff-filter=ACMR -- '.github/workflows/*.yml' '.github/workflows/*.yaml')
+if [ -n "$workflows" ]; then
+  if ! gh actions-lock --help >/dev/null 2>&1; then
+    echo "A workflow changed, but gh actions-lock isn't installed to check .github/workflows/actions.lock." >&2
+    echo "Install it (gh extension install github/gh-actions-lock), run gh actions-lock, stage the lockfile, then commit again." >&2
+    exit 1
+  fi
+  # the check reads the files on disk, so the lockfile on disk must be the one being committed
+  if ! git diff --quiet -- .github/workflows/actions.lock; then
+    echo "Stage .github/workflows/actions.lock too (git add .github/workflows/actions.lock), then commit again." >&2
+    exit 1
+  fi
+  gh actions-lock --verify-local || {
+    echo "Run gh actions-lock to pin the new actions, stage .github/workflows/actions.lock, then commit again." >&2
+    exit 1
+  }
+fi
+
+files=$(git diff --cached --name-only --diff-filter=ACMR -- '*.rs')
+[ -z "$files" ] && exit 0
+if ! command -v rustfmt >/dev/null 2>&1; then
+  echo "Rust files are staged, but rustfmt isn't installed to check their layout (rustup component add rustfmt)." >&2
+  exit 1
+fi
+# rustfmt reads the files on disk, and follows each one's `mod` lines to the files they name
+# shellcheck disable=SC2086
+rustfmt --check --edition 2024 $files || { echo "Run cargo fmt, stage the result, then commit again." >&2; exit 1; }
