@@ -122,8 +122,8 @@ window, as Ladybird's `ViewImplementation` announces it to WebDriver itself.
 
 ### Signed in
 
-- **Signing in works,** by hand in the spike's window, with the mouse and keys. Which second
-  factor was used isn't recorded here.
+- **Signing in works,** by hand in the spike's window, with the mouse and keys, and a code from
+  an authenticator app as the second factor. A passkey wasn't tried.
 - **The session survives a restart:** reopened, the window went straight to your pull request
   inbox, signed in, from the profile in `~/.local/share/ridgerunner-browser-spike`.
 - **Your pull requests work:** the inbox, and a pull request's Files changed page with its diff
