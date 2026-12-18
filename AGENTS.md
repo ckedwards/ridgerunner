@@ -1,6 +1,6 @@
 # Ridgerunner
 
-Rust, with GPUI for the app. The design, the order of work and the decisions made so far are in `docs/design.md`. Nothing is built yet: the first work is the spikes listed there.
+Rust, with GPUI for the app. The design, the order of work and the decisions made so far are in `docs/design.md`. The work goes through the spikes listed there, in order; the app itself is not built yet.
 
 ## Before 1.0
 
