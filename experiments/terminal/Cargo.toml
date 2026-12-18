@@ -1,0 +1,21 @@
+[package]
+name = "terminal-spike"
+version = "0.0.0"
+edition = "2024"
+publish = false
+license = "MIT"
+
+# A project of its own, not part of any workspace.
+[workspace]
+
+[dependencies]
+gpui = "0.3.0"
+gpui_platform = { version = "0.3.0", features = ["wayland", "x11"] }
+libghostty-vt = { git = "https://github.com/uzaaft/libghostty-rs", rev = "675952476a348431c333f1c9013e18cfe5e0c640", features = ["vendored"] }
+portable-pty = "0.9.0"
+futures = "0.3"
+
+# No debug info in release: libghostty-vt-sys builds the library in Zig's
+# Debug mode whenever Cargo's DEBUG is true, which is thousands of times
+# slower. LIBGHOSTTY_VT_SYS_OPTIMIZE=ReleaseFast overrides that if debug info
+# is ever wanted.
