@@ -1,0 +1,55 @@
+# Ridgerunner
+
+Rust, with GPUI for the app. The design, the order of work and the decisions made so far are in `docs/design.md`. Nothing is built yet: the first work is the spikes listed there.
+
+## Before 1.0
+
+Nothing has shipped, so there's no backward compatibility to keep.
+
+- The app puts its own matching `ridged` on each host, so the protocol between them changes freely, with no version negotiation or shims.
+- Settings and stored formats change freely too, with no migrations or deprecation paths.
+
+## Scope
+
+The app is small on purpose: the feature list in `docs/design.md` is the product.
+
+- Don't add a feature, setting or panel that isn't there. Say what you'd add and why, and leave it out.
+- A change that makes or reverses a design decision updates `docs/design.md` in the same pull request, with a row in its decisions table.
+
+## Commits
+
+Every commit message follows `CONTRIBUTING.md`; a hook checks it, and `scripts/commit-lint.sh --message "…"` checks one before committing.
+
+- Title: `<type>(<scope>): <summary>`, summary in the imperative, lowercase start, no full stop.
+- Types: `build`, `ci`, `docs`, `feat`, `fix`, `perf`, `refactor`, `test`, `revert`. Tooling in `scripts/` is `build(dev-infra)`; test infrastructure is `test`.
+- Scope: the crate changed (`app`, `daemon`, `proto`, `term`, `browser`, `dev-infra`); none for changes across crates or for `docs`. A new crate's name is added to `SCOPES` in `scripts/commit-lint.sh`.
+- Body: why the change was made, at least 20 characters (all types but `docs`).
+- Breaking changes: `!` in the title (`feat(proto)!: …`) and a `BREAKING CHANGE:` footer with what breaks and how to migrate.
+
+## Pull requests
+
+Pull requests are squashed or rebased, never merged with a merge commit. A squash merge makes the pull request's title the first line of the commit on `master`, so the title follows the same rules as a commit's first line, with `!` when any of its commits has a `BREAKING CHANGE:` footer. `scripts/commit-lint.sh --title "…" master..HEAD` checks one before opening the pull request.
+
+There's no CI yet, so the hooks are the only checks that run by themselves.
+
+## Code
+
+rustfmt decides the layout, with its defaults. A pre-commit hook checks the staged Rust files; `cargo fmt` fixes what it reports.
+
+## Dependencies
+
+Ridgerunner is to be MIT-licensed. Don't add a dependency under the GPL or AGPL: of Zed's crates only GPUI is Apache-2.0, and the rest, its editor among them, are GPL. MIT, Apache-2.0 and BSD are fine.
+
+## Secrets
+
+No secrets in the repository: it's to be public. Betterleaks (`scripts/secrets.sh`) checks what's staged in the pre-commit hook; an exception for a test fixture or placeholder goes in `.betterleaks.toml`, limited to its rule and file, with why.
+
+## Workflows
+
+Actions used in `.github/workflows/` are pinned in `.github/workflows/actions.lock`. After adding or changing a workflow, run `gh actions-lock` and commit the lockfile with it; the pre-commit hook refuses a workflow whose actions aren't pinned.
+
+## Running things
+
+- The hooks: `scripts/setup.sh` turns them on, once per clone. Worktrees of a clone share them.
+- The hooks' own tests: `scripts/commit-lint.test.sh`.
+- Spikes: each is a project of its own in `experiments/<name>/`, committed as `test:` with no scope.
