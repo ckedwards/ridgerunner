@@ -425,9 +425,10 @@ Open, highlight and edit a large file in the code editor from gpui-component. It
     but 1.4 GiB for a 32 MB one.
   - **Size:** the binary is 93 MiB, against the terminal spike's 30. About half of it is the 36
     tree-sitter grammars.
-- **Still open:** the mouse, trackpad and input methods by hand, and what to do with very long
-  lines and very large files. Turning highlighting off above a size, and opening a file with
-  very long lines read-only, are the obvious answers. Neither is decided.
+- **Still open:** the mouse, trackpad and input methods by hand, and how to handle very long
+  lines and very large files. Both need research before a decision, and long lines matter more:
+  they freeze the app, where a large file only costs memory. VS Code is the place to start,
+  since it skips highlighting on long lines and has other tricks for them.
 
 What it learned about using the editor:
 
@@ -467,6 +468,9 @@ one 908-byte version from January 2021, a library only, with no command and no r
 
 ## To verify
 
+- How VS Code and other editors keep very long lines usable: what they stop highlighting,
+  drawing or measuring past a length, and which of that could fit gpui-component's editor,
+  either as settings it already has or as changes upstream. Then the same for very large files.
 - The name is free on GitHub. On crates.io, `ridgerunner` is free; only `ridge` and `ridge-core`
   exist (checked 2026-12-18). A web search found no dev tool called Ridgerunner. RidgeRun is an
   unrelated embedded-Linux company.
