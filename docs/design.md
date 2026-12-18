@@ -1,6 +1,7 @@
 # Ridgerunner: initial design
 
-Status: first spike done (`experiments/terminal/`), nothing else built yet · Started 2026-12-18
+Status: first two spikes done (`experiments/terminal/`, `experiments/editor/`), nothing else
+built yet · Started 2026-12-18
 
 A ridgerunner walks a stretch of the Appalachian Trail, keeps watch over it, and helps hikers along.
 This app does the same for coding agents working in their own worktrees.
@@ -129,7 +130,7 @@ machine or the daemon restarts, the app reopens everything as it was:
 | Terminal | libghostty-vt + our own grid renderer | Stable C ABI since 1.0 (2026-11-06); gives screen state, scrollback, input encoding, selection, search, Kitty graphics. It has no renderer, fonts or PTY handling, so those are ours |
 | Browser | Ladybird in a separate host process, rendered to a texture | No child window, so it works under Wayland in any toolkit; an engine crash ends the page, not the app |
 | Markdown | Rendered to HTML, shown in a Ladybird view | Avoids drawing markdown natively, which is where Zed's rendering falls short |
-| Code view, editor and diff | Native, tree-sitter highlighting, on an existing permissively licensed editor component if one fits | Fast, no web engine needed for the most-used view. Choosing the component is an early spike |
+| Code view, editor and diff | The code editor from gpui-component, with tree-sitter highlighting | Fast, no web engine needed for the most-used view, and no editor of our own to write. Chosen by the second spike |
 | Remote | Our own daemon over stdio | See below |
 
 Choices we ruled out:
@@ -149,6 +150,7 @@ The preference is MIT for Ridgerunner itself, without reinventing what already e
 |---|---|---|
 | GPUI | Apache-2.0 | Yes |
 | libghostty-vt | MIT | Yes |
+| gpui-component | Apache-2.0 | Yes |
 | Ladybird | BSD 2-Clause | Yes, with a caveat |
 | Zed's editor crate | GPL | No |
 
@@ -297,6 +299,10 @@ Editing is required for 1.0. The viewer comes first and editing is layered on it
   normal editor. A clean buffer reloads silently when the file changes on disk. A buffer with
   unsaved edits never gets overwritten; the app shows that the file changed underneath and
   offers a diff against the new contents.
+- **A reload applies only what changed:** the app diffs the buffer against the file by lines and
+  applies each changed run as an edit, rather than replacing the whole buffer. The syntax tree
+  is updated rather than rebuilt, so the colours stay, and the view and cursor stay on the same
+  text when lines are added above them.
 - **Saves are checked:** the daemon refuses a save if the file changed since it was read, so an
   agent's work is never silently lost.
 - **Language servers get harder:** with editing, hover and jump-to-definition need the buffer
@@ -314,9 +320,9 @@ The aim is to reuse an existing component rather than write an editor. It must:
 5. Let us replace the buffer contents from outside, for the reload-on-change case.
 6. Be actively maintained.
 
-First candidate to try: the code editor in the gpui-component library. Its licence and fitness
-are not yet checked. If nothing fits, the fallback is our own editor on a rope data structure,
-kept to the 1.0 list above.
+The choice is the code editor in gpui-component, through gpui-kit 1.0, which meets all six; see
+[the second spike](#the-second-spike). The fallback, had nothing fitted, was our own editor on a
+rope data structure.
 
 ## Resource rules
 
@@ -391,6 +397,53 @@ Pointers, not yet read: [lib.ghostty.org](https://lib.ghostty.org),
 [the 1.0 announcement](https://mitchellh.com/writing/libghostty-1-0) and
 [awesome-libghostty](https://github.com/Uzaaft/awesome-libghostty).
 
+### The second spike
+
+Open, highlight and edit a large file in the code editor from gpui-component. It is in
+`experiments/editor/`, and its README has the measurements. On 2026-12-18:
+
+- **The six criteria: all met.**
+  - Licence: Apache-2.0, and every crate under it is permissive.
+  - On its own in GPUI: it runs on GPUI 0.3.0, the version the terminal uses. It brings no
+    application with it, but it does bring the rest of the component library.
+  - Large files: smooth up to a million lines, with tree-sitter highlighting.
+  - Editing: undo and redo, selection, find and replace.
+  - Contents replaced from outside: either whole or one range at a time.
+  - Maintenance: a release every week, with 1.0.0 out on 14 December.
+- **Measured, on 200,000 lines (7 MB):**
+  - The first highlighted frame 150 ms after launch.
+  - Keypress to frame: median 2–5 ms.
+  - Replace all of 8,257 matches: 130 ms.
+  - Reloading an agent's change: 15–45 ms, the diff included.
+  - On 1,000,000 lines, typing stays at a median under 4 ms.
+- **Idle:** 0.1% CPU unfocused. Focused, the blinking cursor costs about 0.5%.
+- **Weak spots:**
+  - **Very long lines:** opening a file and each edit on a long line cost about 0.5 ms per KB
+    of that line. A 5 MB line of JSON takes 2.7 s to open and 2.6 s per keystroke. Minified
+    bundles and generated files have lines like that.
+  - **Highlighting memory:** about 36 bytes per byte of file. That is 40 MiB for a 1 MB file,
+    but 1.4 GiB for a 32 MB one.
+  - **Size:** the binary is 93 MiB, against the terminal spike's 30. About half of it is the 36
+    tree-sitter grammars.
+- **Still open:** the mouse, trackpad and input methods by hand, and what to do with very long
+  lines and very large files. Turning highlighting off above a size, and opening a file with
+  very long lines read-only, are the obvious answers. Neither is decided.
+
+What it learned about using the editor:
+
+- **Reload by applying what changed.** Replacing the whole buffer drops the syntax tree and the
+  undo history. The colours of a large file then go until it is parsed again, which is 0.7 s for
+  7 MB, and the view stays on the same line numbers rather than the same text. Applying a line
+  diff as edits avoids both. Each changed run of lines is then a separate step in the undo
+  history, since a batch of edits isn't public.
+- **A save check needs two file states:** the one the buffer is based on, and the latest one
+  seen on disk. The spike's first version kept one, and a save overwrote an agent's change.
+- **The replace bar's buttons have no keys.** The component exports `ReplaceNext` and
+  `ReplaceAll` actions for the app to bind.
+- **gpui-kit's driver** sends keys and text to the real window from a script, which may suit the
+  app's own checks. In 1.0.0 it runs only in builds with debug assertions, and on Linux it can't
+  take screenshots with GPUI 0.3.0.
+
 ## Open questions
 
 1. **GitHub sign-in in Ladybird:** does two-factor or passkey login work in the embedded view?
@@ -417,7 +470,6 @@ one 908-byte version from January 2021, a library only, with no command and no r
 - The name is free on GitHub. On crates.io, `ridgerunner` is free; only `ridge` and `ridge-core`
   exist (checked 2026-12-18). A web search found no dev tool called Ridgerunner. RidgeRun is an
   unrelated embedded-Linux company.
-- The licence and fitness of the gpui-component code editor.
 - Whether the `devcontainer` CLI has its own option for mounting a worktree's shared git
   directory. A search found none documented, and the CLI is not installed here to check.
 - Who draws the JetBrains terminal. Their post announcing the move to Ghostty could not be
@@ -458,6 +510,8 @@ one 908-byte version from January 2021, a library only, with no command and no r
 | 2026-12-18 | One agent per trail, for now: the first tab, and a collapsible sidebar on every other tab |
 | 2026-12-18 | The agent can drive its trail's browser tabs through tools the app provides, in a profile without the user's GitHub sign-in |
 | 2026-12-18 | A restart reopens trails, tabs and agent conversations as they were |
+| 2026-12-18 | The code editor is gpui-component's, through gpui-kit 1.0 |
+| 2026-12-18 | A change on disk reaches a clean buffer as edits from a line diff, not as a whole-buffer replace |
 
 ## References
 
