@@ -1098,6 +1098,7 @@ dependencies = [
  "notify",
  "portable-pty",
  "proto",
+ "serde_json",
 ]
 
 [[package]]

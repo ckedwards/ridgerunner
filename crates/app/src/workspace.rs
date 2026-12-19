@@ -3,8 +3,10 @@
 //! in a worktree of its own.
 
 use crate::host::Host;
+use crate::link::{Hop, Target};
 use gpui::{App, Entity};
-use proto::AgentState;
+use proto::{AgentState, Container};
+use serde::{Deserialize, Serialize};
 use std::time::Instant;
 use term::{Colors, TerminalView};
 
@@ -41,17 +43,80 @@ pub fn agent_command() -> String {
 
 pub struct Workspace {
     pub name: String,
+    /// Where the folder is.
     pub host: Entity<Host>,
     pub path: String,
+    /// Opened in its devcontainer: each worktree gets a container of its own.
+    pub devcontainer: bool,
     pub runs: Vec<Run>,
     pub active_run: usize,
+    /// Saved runs waiting on their containers to come up again.
+    pub pending: Vec<Pending>,
+    /// The run to show once restored, by id.
+    pub want_run: Option<u32>,
+}
+
+/// A saved run in a container, waiting on it to come up.
+pub struct Pending {
+    pub id: u32,
+    pub path: String,
+    pub credentials: Credentials,
+    /// It didn't come up: why.
+    pub error: Option<String>,
+}
+
+/// Where a run's terminals live: the workspace's host and the run's folder,
+/// or the run's container and the folder inside it.
+#[derive(Clone)]
+pub struct Place {
+    pub host: Entity<Host>,
+    pub cwd: String,
+    /// For each session there: the git identity and SSH agent a container
+    /// needs.
+    pub env: Vec<(String, String)>,
+    /// The container, when in one, and what it was given of the host's.
+    pub container: Option<(Container, Credentials)>,
+}
+
+/// What of the host's a run's new container is given, from the new-run
+/// dialog's second page.
+#[derive(Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Debug)]
+pub struct Credentials {
+    /// The host's SSH agent, forwarded, so git pushes with the user's keys.
+    pub ssh_agent: bool,
+    /// The host's `gh` sign-in, for `gh` and git over HTTPS.
+    pub gh: bool,
+}
+
+impl Default for Credentials {
+    /// As the design's settings start: the SSH agent on, `gh` off.
+    fn default() -> Self {
+        Self {
+            ssh_agent: true,
+            gh: false,
+        }
+    }
+}
+
+/// The target that reaches a container on the host at `host`: through it,
+/// as the devcontainer's user.
+pub fn container_target(host: &Target, container: &Container) -> Target {
+    let mut target = host.clone();
+    target.hops.push(Hop::Container {
+        engine: container.engine.clone(),
+        name: container.id.clone(),
+        user: Some(container.user.clone()),
+    });
+    target
 }
 
 pub struct Run {
     /// Unique within the workspace, and part of its sessions' names.
     pub id: u32,
-    /// Where it works: the workspace's folder, or its worktree.
+    /// Where it works on the workspace's host: the workspace's folder, or
+    /// its worktree.
     pub path: String,
+    pub place: Place,
     pub agent: Tab,
     pub tabs: Vec<Tab>,
     pub active_tab: usize,
@@ -91,7 +156,7 @@ pub struct Tab {
 
 impl Workspace {
     /// A workspace with no runs yet.
-    pub fn new(host: Entity<Host>, path: String, cx: &mut App) -> Self {
+    pub fn new(host: Entity<Host>, path: String, devcontainer: bool, cx: &mut App) -> Self {
         let name = path
             .trim_end_matches('/')
             .rsplit('/')
@@ -104,29 +169,45 @@ impl Workspace {
             name,
             host,
             path,
+            devcontainer,
             runs: Vec::new(),
             active_run: 0,
+            pending: Vec::new(),
+            want_run: None,
         }
     }
 
-    /// A new run in `path`, the checkout or a worktree; it becomes the
-    /// active run.
-    pub fn add_run(&mut self, path: String, colors: Colors, cx: &mut App) {
-        let id = self.runs.iter().map(|r| r.id + 1).max().unwrap_or(1);
-        self.open_run(id, path, colors, cx);
+    /// The place for a run in `path` on the workspace's host, with no
+    /// container.
+    pub fn plain(&self, path: &str) -> Place {
+        Place {
+            host: self.host.clone(),
+            cwd: path.into(),
+            env: Vec::new(),
+            container: None,
+        }
+    }
+
+    /// A new run in `path`, the checkout or a worktree, with its terminals
+    /// at `place`; it becomes the active run.
+    pub fn add_run(&mut self, path: String, place: Place, colors: Colors, cx: &mut App) {
+        let id = (self.runs.iter().map(|r| r.id))
+            .chain(self.pending.iter().map(|p| p.id))
+            .max()
+            .map_or(1, |id| id + 1);
+        self.open_run(id, path, place, colors, cx);
     }
 
     /// A run with its agent and one shell, under the id that names its
     /// sessions: a saved run's id attaches to the sessions `ridged` kept.
-    pub fn open_run(&mut self, id: u32, path: String, colors: Colors, cx: &mut App) {
+    pub fn open_run(&mut self, id: u32, path: String, place: Place, colors: Colors, cx: &mut App) {
         if path != self.path {
             self.host
                 .update(cx, |host, _| host.watch_branch(path.clone()));
         }
         let agent = open(
-            &self.host,
+            &place,
             &self.path,
-            &path,
             id,
             "agent",
             Some(agent_command()),
@@ -136,15 +217,32 @@ impl Workspace {
         let mut run = Run {
             id,
             path,
+            place,
             agent,
             tabs: Vec::new(),
             active_tab: 0,
             next_shell: 1,
             seen: None,
         };
-        run.add_shell(&self.host, &self.path, colors, cx);
-        self.runs.push(run);
-        self.active_run = self.runs.len() - 1;
+        run.add_shell(&self.path, colors, cx);
+        // In id order: runs restored as their containers come up arrive in
+        // any order.
+        let at = self.runs.partition_point(|r| r.id < id);
+        self.runs.insert(at, run);
+        self.active_run = at;
+        self.pending.retain(|p| p.id != id);
+    }
+
+    /// After restoring a run: show the one that was shown, else the one shown
+    /// before it came.
+    pub fn settle(&mut self, before: Option<u32>) {
+        let shown = self
+            .want_run
+            .filter(|id| self.runs.iter().any(|r| r.id == *id))
+            .or(before);
+        if let Some(index) = shown.and_then(|id| self.runs.iter().position(|r| r.id == id)) {
+            self.active_run = index;
+        }
     }
 
     pub fn run(&self) -> Option<&Run> {
@@ -153,7 +251,7 @@ impl Workspace {
 
     pub fn add_shell(&mut self, colors: Colors, cx: &mut App) {
         if let Some(run) = self.runs.get_mut(self.active_run) {
-            run.add_shell(&self.host, &self.path, colors, cx);
+            run.add_shell(&self.path, colors, cx);
         }
     }
 
@@ -169,14 +267,14 @@ impl Workspace {
         if run.active_tab >= run.tabs.len() && run.active_tab > 0 {
             run.active_tab -= 1;
         }
-        self.host
+        run.place
+            .host
             .update(cx, |host, _| host.close_session(&tab.session));
     }
 
     /// How many runs need you, and whether one finished unseen.
     pub fn attention(&self, cx: &App) -> (usize, bool) {
-        let host = self.host.read(cx);
-        let states: Vec<RunState> = self.runs.iter().map(|r| r.state(host).0).collect();
+        let states: Vec<RunState> = self.runs.iter().map(|r| r.state(cx).0).collect();
         (
             states.iter().filter(|s| **s == RunState::NeedsYou).count(),
             states.contains(&RunState::Done),
@@ -197,13 +295,11 @@ impl Workspace {
 }
 
 impl Run {
-    fn add_shell(&mut self, host: &Entity<Host>, workspace: &str, colors: Colors, cx: &mut App) {
+    fn add_shell(&mut self, workspace: &str, colors: Colors, cx: &mut App) {
         let n = self.next_shell;
         self.next_shell += 1;
         let name = format!("shell{n}");
-        let mut tab = open(
-            host, workspace, &self.path, self.id, &name, None, colors, cx,
-        );
+        let mut tab = open(&self.place, workspace, self.id, &name, None, colors, cx);
         tab.title = if n == 1 {
             "shell".into()
         } else {
@@ -218,7 +314,8 @@ impl Run {
     }
 
     /// The run's state, from its agent's hooks, and since when.
-    pub fn state(&self, host: &Host) -> (RunState, Option<Instant>) {
+    pub fn state(&self, cx: &App) -> (RunState, Option<Instant>) {
+        let host = self.place.host.read(cx);
         let Some(session) = host.session(&self.agent.session) else {
             return (RunState::Idle, None);
         };
@@ -237,22 +334,27 @@ impl Run {
     }
 }
 
-#[allow(clippy::too_many_arguments)]
+/// A terminal at a run's place, named by workspace folder, run and terminal,
+/// so opening the app again attaches to the sessions `ridged` kept.
 fn open(
-    host: &Entity<Host>,
+    place: &Place,
     workspace: &str,
-    path: &str,
     run: u32,
     what: &str,
     command: Option<String>,
     colors: Colors,
     cx: &mut App,
 ) -> Tab {
-    // Named by folder, run and terminal, so opening the app again attaches
-    // to the sessions `ridged` kept.
     let session = format!("{workspace}#{run}/{what}");
-    let view = host.update(cx, |host, cx| {
-        host.open_session(session.clone(), path.into(), command, colors, cx)
+    let view = place.host.update(cx, |host, cx| {
+        host.open_session(
+            session.clone(),
+            place.cwd.clone(),
+            command,
+            place.env.clone(),
+            colors,
+            cx,
+        )
     });
     Tab {
         title: what.into(),

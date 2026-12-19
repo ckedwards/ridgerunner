@@ -3,6 +3,7 @@
 //! ids, which name their sessions, so a launch attaches to the sessions
 //! `ridged` kept.
 
+use crate::workspace::Credentials;
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 
@@ -19,6 +20,9 @@ pub struct SavedWorkspace {
     /// As [`crate::link::Target`] reads it.
     pub target: String,
     pub path: String,
+    /// Opened in its devcontainer.
+    #[serde(default)]
+    pub devcontainer: bool,
     pub runs: Vec<SavedRun>,
     pub active_run: usize,
 }
@@ -27,6 +31,9 @@ pub struct SavedWorkspace {
 pub struct SavedRun {
     pub id: u32,
     pub path: String,
+    /// In a container of its own, given these: brought up again at launch.
+    #[serde(default)]
+    pub container: Option<Credentials>,
 }
 
 /// `$XDG_STATE_HOME/ridgerunner/state.json`, or under `~/.local/state`; on

@@ -6,7 +6,7 @@
 use crate::link::{Daemon, Delivery, Link, Sender, Target};
 use futures::{StreamExt, channel::mpsc};
 use gpui::{App, AppContext, Context, Entity};
-use proto::{AgentState, Event, Place, Request};
+use proto::{AgentState, Container, Event, Place, Request};
 use std::{
     collections::HashMap,
     sync::{Arc, Mutex},
@@ -54,6 +54,7 @@ pub struct Session {
     pub view: Entity<TerminalView>,
     cwd: String,
     command: Option<String>,
+    env: Vec<(String, String)>,
     /// The program ended, with its exit code if it had one.
     pub exited: Option<Option<u32>>,
     /// The agent's last reported state, and when it was reported.
@@ -74,6 +75,7 @@ pub struct Host {
     wanted_branches: HashMap<String, Vec<Then<Result<Branches, String>>>>,
     wanted_probes: HashMap<String, Vec<Then<Result<Place, String>>>>,
     wanted_worktrees: HashMap<(String, String), Then<Result<String, String>>>,
+    wanted_containers: HashMap<String, Vec<(Request, Then<Result<Container, String>>)>>,
 }
 
 impl Host {
@@ -114,6 +116,7 @@ impl Host {
             wanted_branches: HashMap::new(),
             wanted_probes: HashMap::new(),
             wanted_worktrees: HashMap::new(),
+            wanted_containers: HashMap::new(),
         };
         host.connect(Duration::ZERO);
         host
@@ -126,6 +129,7 @@ impl Host {
         name: String,
         cwd: String,
         command: Option<String>,
+        env: Vec<(String, String)>,
         colors: Colors,
         cx: &mut Context<Self>,
     ) -> Entity<TerminalView> {
@@ -139,6 +143,7 @@ impl Host {
             view: view.clone(),
             cwd,
             command,
+            env,
             exited: None,
             agent: None,
         };
@@ -215,6 +220,27 @@ impl Host {
         self.wanted_worktrees.insert((path, branch), Box::new(then));
     }
 
+    /// Builds and starts the devcontainer of the folder at `path`, or finds
+    /// the one running. It can take minutes the first time. Asked again on
+    /// each new link until answered: it only finds the container it made.
+    pub fn devcontainer_up(
+        &mut self,
+        path: String,
+        ssh_agent: bool,
+        gh: bool,
+        then: impl FnOnce(Result<Container, String>, &mut App) + 'static,
+    ) {
+        let request = Request::DevcontainerUp {
+            path: path.clone(),
+            ssh_agent,
+            gh,
+        };
+        if !self.wanted_containers.contains_key(&path) {
+            self.send(request.clone());
+        }
+        (self.wanted_containers.entry(path).or_default()).push((request, Box::new(then)));
+    }
+
     pub fn branch(&self, path: &str) -> Option<&str> {
         self.branches.get(path)?.as_deref()
     }
@@ -266,6 +292,7 @@ impl Host {
             session: name.into(),
             cwd: session.cwd.clone(),
             command: session.command.clone(),
+            env: session.env.clone(),
             term: term::TERM.into(),
             cols,
             rows,
@@ -363,6 +390,11 @@ impl Host {
                 for path in self.wanted_probes.keys() {
                     self.send(Request::Probe { path: path.clone() });
                 }
+                for waiting in self.wanted_containers.values() {
+                    if let Some((request, _)) = waiting.first() {
+                        self.send(request.clone());
+                    }
+                }
             }
             Message::Failed(generation, why) if generation == self.generation => {
                 self.reconnect(why, cx);
@@ -445,6 +477,12 @@ impl Host {
                             list: branches.clone(),
                         }),
                     };
+                    cx.defer(move |cx| then(result, cx));
+                }
+            }
+            Event::DevcontainerUp { path, result } => {
+                for (_, then) in self.wanted_containers.remove(&path).unwrap_or_default() {
+                    let result = result.clone();
                     cx.defer(move |cx| then(result, cx));
                 }
             }

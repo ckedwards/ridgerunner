@@ -15,7 +15,9 @@
 //! the app's copy always talks to a server of the same build.
 
 use portable_pty::{ChildKiller, CommandBuilder, MasterPty, PtySize, native_pty_system};
-use proto::{AgentState, Entry, Event, GitEntry, Kind, Place, Request, read_frame, write_frame};
+use proto::{
+    AgentState, Container, Entry, Event, GitEntry, Kind, Place, Request, read_frame, write_frame,
+};
 use std::{
     collections::{HashMap, VecDeque},
     io::{Read, Write},
@@ -322,12 +324,13 @@ fn handle(
             session,
             cwd,
             command,
+            env,
             term,
             cols,
             rows,
         } => {
             if let Err(e) = pty_open(
-                server, client, tx, &session, &cwd, command, &term, cols, rows,
+                server, client, tx, &session, &cwd, command, env, &term, cols, rows,
             ) {
                 send(Event::Error {
                     message: format!("can't start the terminal: {e}"),
@@ -358,6 +361,17 @@ fn handle(
             std::thread::spawn(move || {
                 let result = probe(&path);
                 let _ = tx.send(Event::Probed { path, result });
+            });
+        }
+        Request::DevcontainerUp {
+            path,
+            ssh_agent,
+            gh,
+        } => {
+            let tx = tx.clone();
+            std::thread::spawn(move || {
+                let result = devcontainer_up(&path, ssh_agent, gh);
+                let _ = tx.send(Event::DevcontainerUp { path, result });
             });
         }
         Request::Branches { path } => {
@@ -406,6 +420,7 @@ fn pty_open(
     name: &str,
     cwd: &str,
     line: Option<String>,
+    env: Vec<(String, String)>,
     term: &str,
     cols: u16,
     rows: u16,
@@ -432,13 +447,10 @@ fn pty_open(
     let pty = native_pty_system().openpty(size(cols, rows))?;
     // The user's login shell, for the environment a login gives, running
     // the command if there is one.
-    let shell = std::env::var("SHELL")
-        .ok()
-        .filter(|s| !s.is_empty())
-        .or_else(passwd_shell)
-        .filter(|s| Path::new(s).exists())
-        .unwrap_or_else(|| "/bin/sh".into());
-    let mut command = CommandBuilder::new(shell);
+    let mut command = CommandBuilder::new(user_shell());
+    for (name, value) in env {
+        command.env(name, value);
+    }
     command.arg("-l");
     if let Some(line) = line {
         command.arg("-c");
@@ -510,8 +522,29 @@ fn pty_open(
     Ok(())
 }
 
-/// The user's shell from the password database: `docker exec` sets no
-/// `SHELL`.
+/// The user's shell: `SHELL`, else the password database's, as `docker exec`
+/// sets no `SHELL`; else `/bin/sh`.
+fn user_shell() -> String {
+    std::env::var("SHELL")
+        .ok()
+        .filter(|s| !s.is_empty())
+        .or_else(passwd_shell)
+        .filter(|s| Path::new(s).exists())
+        .unwrap_or_else(|| "/bin/sh".into())
+}
+
+/// A program run by the user's login shell, so it is found on the PATH a
+/// login gives: the `devcontainer` CLI usually lives under a Node install.
+fn in_login_shell(program: &str, args: &[String]) -> Command {
+    let mut command = Command::new(user_shell());
+    command
+        .args(["-l", "-c", r#"exec "$0" "$@""#, program])
+        .args(args)
+        .stdin(Stdio::null());
+    command
+}
+
+/// The user's shell from the password database.
 fn passwd_shell() -> Option<String> {
     // SAFETY: getpwuid's result is read before any other call could reuse it.
     unsafe {
@@ -590,6 +623,154 @@ fn probe(path: &str) -> Result<Place, String> {
         git,
         devcontainer,
     })
+}
+
+/// Where a forwarded SSH agent's socket appears inside a container.
+const AGENT_SOCKET: &str = "/tmp/ridgerunner-ssh-agent.sock";
+
+/// Builds and starts the devcontainer of a checkout or worktree, or finds the
+/// one running, as the devcontainer spike settled: the CLI with no lockfile,
+/// so it writes nothing into the folder; the main repository's git directory
+/// mounted at its own path, so the worktree's `.git` file resolves; and no
+/// root user under rootful Docker, which would break the shared `.git`.
+fn devcontainer_up(path: &str, ssh_agent: bool, gh: bool) -> Result<Container, String> {
+    let engine = ["docker", "podman"]
+        .into_iter()
+        .find(|engine| {
+            in_login_shell("sh", &["-c".into(), format!("command -v {engine}")])
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .status()
+                .is_ok_and(|s| s.success())
+        })
+        .ok_or("Neither docker nor podman is installed here.")?;
+    let mut args: Vec<String> = ["up", "--no-lockfile", "--workspace-folder", path]
+        .iter()
+        .map(|s| s.to_string())
+        .collect();
+    args.extend(["--docker-path".into(), engine.into()]);
+    if let Ok(common) = git(
+        path,
+        &["rev-parse", "--path-format=absolute", "--git-common-dir"],
+    ) {
+        args.extend([
+            "--mount".into(),
+            format!("type=bind,source={common},target={common}"),
+        ]);
+    }
+    // The CLI doesn't copy the host's git config: the identity goes in as
+    // environment, for git's commits there.
+    let mut env = Vec::new();
+    for (key, names) in [
+        ("user.name", ["GIT_AUTHOR_NAME", "GIT_COMMITTER_NAME"]),
+        ("user.email", ["GIT_AUTHOR_EMAIL", "GIT_COMMITTER_EMAIL"]),
+    ] {
+        if let Ok(value) = git(path, &["config", key]) {
+            env.extend(names.map(|name| (name.to_string(), value.clone())));
+        }
+    }
+    let mut notes = Vec::new();
+    // The agent's socket, mounted: the CLI has no option for it. Mounts are
+    // fixed when a container is made, so one made without stays without.
+    let socket = std::env::var("SSH_AUTH_SOCK")
+        .ok()
+        .filter(|s| Path::new(s).exists());
+    match (ssh_agent, socket) {
+        (true, Some(socket)) => {
+            args.extend([
+                "--mount".into(),
+                format!("type=bind,source={socket},target={AGENT_SOCKET}"),
+            ]);
+            env.push(("SSH_AUTH_SOCK".into(), AGENT_SOCKET.into()));
+        }
+        (true, None) => notes.push("No SSH agent here to forward.".into()),
+        (false, _) => {}
+    }
+    if gh {
+        match in_login_shell("gh", &["auth".into(), "token".into()])
+            .stderr(Stdio::null())
+            .output()
+        {
+            Ok(o) if o.status.success() => {
+                let token = String::from_utf8_lossy(&o.stdout).trim().to_string();
+                env.push(("GH_TOKEN".into(), token));
+                // Git over HTTPS to GitHub, with the token, without gh
+                // installed inside.
+                env.extend(git_config_env(&[(
+                    "credential.https://github.com.helper",
+                    "!f() { echo username=x-access-token; echo \"password=$GH_TOKEN\"; }; f",
+                )]));
+            }
+            _ => notes.push("gh isn't signed in here, so there's no sign-in to share.".into()),
+        }
+    }
+    let output = in_login_shell("devcontainer", &args)
+        .output()
+        .map_err(|e| format!("can't run the devcontainer CLI: {e}"))?;
+    // It logs to stderr, and prints its result as JSON on stdout's last line.
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let result: serde_json::Value = stdout
+        .lines()
+        .last()
+        .and_then(|line| serde_json::from_str(line).ok())
+        .ok_or_else(|| {
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            let tail: Vec<&str> = stderr.lines().rev().take(6).collect();
+            if stderr.contains("devcontainer: not found") || stderr.contains("command not found") {
+                "The devcontainer CLI isn't installed here (npm install -g @devcontainers/cli)."
+                    .to_string()
+            } else {
+                format!(
+                    "devcontainer up failed: {}",
+                    tail.into_iter().rev().collect::<Vec<_>>().join("\n")
+                )
+            }
+        })?;
+    let field = |name: &str| result[name].as_str().map(str::to_string);
+    if field("outcome").as_deref() != Some("success") {
+        return Err(format!(
+            "devcontainer up failed: {}",
+            field("message").unwrap_or_else(|| "no reason given".into())
+        ));
+    }
+    let (Some(id), Some(folder)) = (field("containerId"), field("remoteWorkspaceFolder")) else {
+        return Err("devcontainer up gave no container".into());
+    };
+    let user = field("remoteUser").unwrap_or_else(|| "root".into());
+    if user == "root" && engine == "docker" && !rootless_docker() {
+        let _ = Command::new("docker").args(["rm", "-f", &id]).output();
+        return Err(
+            "This devcontainer runs as root under rootful Docker, which would write \
+                    root-owned files into the repository's .git and break git for every \
+                    worktree. Give it a non-root remoteUser, or use rootless Podman."
+                .into(),
+        );
+    }
+    Ok(Container {
+        engine: engine.into(),
+        id,
+        user,
+        folder,
+        env,
+        notes,
+    })
+}
+
+/// Git config as environment, which git reads as if from a config file.
+fn git_config_env(pairs: &[(&str, &str)]) -> Vec<(String, String)> {
+    let mut env = vec![("GIT_CONFIG_COUNT".to_string(), pairs.len().to_string())];
+    for (i, (key, value)) in pairs.iter().enumerate() {
+        env.push((format!("GIT_CONFIG_KEY_{i}"), key.to_string()));
+        env.push((format!("GIT_CONFIG_VALUE_{i}"), value.to_string()));
+    }
+    env
+}
+
+fn rootless_docker() -> bool {
+    Command::new("docker")
+        .args(["info", "-f", "{{json .SecurityOptions}}"])
+        .output()
+        .is_ok_and(|o| String::from_utf8_lossy(&o.stdout).contains("rootless"))
 }
 
 /// Runs git in `path`, for its output, or what it said on failing.
@@ -959,6 +1140,15 @@ mod tests {
             _ => unreachable!(),
         }
         std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn git_config_goes_in_as_environment() {
+        let env = git_config_env(&[("a.b", "1"), ("c.d", "x y")]);
+        let get = |name: &str| env.iter().find(|(n, _)| n == name).map(|(_, v)| v.as_str());
+        assert_eq!(get("GIT_CONFIG_COUNT"), Some("2"));
+        assert_eq!(get("GIT_CONFIG_KEY_1"), Some("c.d"));
+        assert_eq!(get("GIT_CONFIG_VALUE_1"), Some("x y"));
     }
 
     #[test]

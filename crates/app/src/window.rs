@@ -14,13 +14,15 @@ use crate::{
     link::{Daemon, Target, parse_place},
     state::{self, SavedRun, SavedWorkspace, State},
     theme::Theme,
-    workspace::{Run, RunState, Workspace},
+    workspace::{
+        Credentials, Pending, Place as RunPlace, Run, RunState, Workspace, container_target,
+    },
 };
 use gpui::{
     AnyElement, App, Context, Div, Entity, FocusHandle, FontWeight, Hsla, KeyDownEvent,
     MouseButton, SharedString, Stateful, Window, div, prelude::*, px, relative,
 };
-use proto::Place;
+use proto::{Container, Place};
 use std::{
     sync::Arc,
     time::{Duration, Instant},
@@ -58,10 +60,14 @@ struct AddWorkspace {
     pick: Option<usize>,
     error: Option<String>,
     busy: bool,
+    /// A folder with a devcontainer, looked at: open it in its devcontainer
+    /// (true) or as a plain folder.
+    choose: Option<(Entity<Host>, String, Place, bool)>,
 }
 
-/// The new-run dialog's first page: a new worktree from a branch, or the
-/// checkout as it is.
+/// The new-run dialog. Its first page: a new worktree from a branch, or the
+/// checkout as it is. Its second, for a new worktree that gets a container:
+/// what of the host's the container is given.
 struct NewRun {
     ws: usize,
     worktree: bool,
@@ -71,6 +77,12 @@ struct NewRun {
     name: String,
     error: Option<String>,
     busy: bool,
+    credentials: Option<Credentials>,
+    /// The second page's option with the keys: the SSH agent or `gh`.
+    pick: usize,
+    /// The worktree made, when its container then failed: tried again
+    /// without making it twice.
+    made: Option<String>,
 }
 
 impl Root {
@@ -126,12 +138,46 @@ impl Root {
                 continue;
             };
             let host = root.host_for(target, cx);
-            let mut ws = Workspace::new(host, saved.path, cx);
+            let mut ws = Workspace::new(host, saved.path, saved.devcontainer, cx);
+            ws.want_run = saved.runs.get(saved.active_run).map(|r| r.id);
             for run in saved.runs {
-                ws.open_run(run.id, run.path, colors, cx);
+                match run.container {
+                    None => {
+                        let place = ws.plain(&run.path);
+                        ws.open_run(run.id, run.path, place, colors, cx);
+                    }
+                    Some(credentials) => ws.pending.push(Pending {
+                        id: run.id,
+                        path: run.path,
+                        credentials,
+                        error: None,
+                    }),
+                }
             }
-            ws.active_run = saved.active_run.min(ws.runs.len().saturating_sub(1));
+            ws.settle(None);
             root.workspaces.push(ws);
+            let index = root.workspaces.len() - 1;
+            let pending: Vec<_> = root.workspaces[index]
+                .pending
+                .iter()
+                .map(|p| (p.id, p.path.clone(), p.credentials))
+                .collect();
+            for (id, path, credentials) in pending {
+                root.container_run(
+                    index,
+                    Some(id),
+                    path,
+                    credentials,
+                    cx,
+                    move |root, result, _| {
+                        if let (Err(e), Some(ws)) = (result, root.workspaces.get_mut(index)) {
+                            if let Some(p) = ws.pending.iter_mut().find(|p| p.id == id) {
+                                p.error = Some(e);
+                            }
+                        }
+                    },
+                );
+            }
         }
         root.active = state.active.min(root.workspaces.len().saturating_sub(1));
         for (target, path) in places {
@@ -143,8 +189,9 @@ impl Root {
                 Some(index) => root.active = index,
                 None => {
                     let host = root.host_for(target, cx);
-                    let mut ws = Workspace::new(host, path.clone(), cx);
-                    ws.add_run(path, colors, cx);
+                    let mut ws = Workspace::new(host, path.clone(), false, cx);
+                    let place = ws.plain(&path);
+                    ws.add_run(path, place, colors, cx);
                     root.workspaces.push(ws);
                     root.active = root.workspaces.len() - 1;
                 }
@@ -179,15 +226,32 @@ impl Root {
             .map(|ws| SavedWorkspace {
                 target: ws.host.read(cx).target.to_string(),
                 path: ws.path.clone(),
-                runs: ws
-                    .runs
-                    .iter()
-                    .map(|run| SavedRun {
-                        id: run.id,
-                        path: run.path.clone(),
-                    })
-                    .collect(),
-                active_run: ws.active_run,
+                devcontainer: ws.devcontainer,
+                runs: {
+                    let mut runs: Vec<SavedRun> = (ws.runs.iter())
+                        .map(|run| SavedRun {
+                            id: run.id,
+                            path: run.path.clone(),
+                            container: run.place.container.as_ref().map(|(_, c)| *c),
+                        })
+                        .chain(ws.pending.iter().map(|p| SavedRun {
+                            id: p.id,
+                            path: p.path.clone(),
+                            container: Some(p.credentials),
+                        }))
+                        .collect();
+                    runs.sort_by_key(|r| r.id);
+                    runs
+                },
+                active_run: {
+                    let id = ws.run().map(|r| r.id).or(ws.want_run);
+                    let mut ids: Vec<u32> = (ws.runs.iter().map(|r| r.id))
+                        .chain(ws.pending.iter().map(|p| p.id))
+                        .collect();
+                    ids.sort();
+                    id.and_then(|id| ids.iter().position(|i| *i == id))
+                        .unwrap_or(0)
+                },
             })
             .collect();
         state::save(&State {
@@ -296,12 +360,86 @@ impl Root {
         cx.notify();
     }
 
+    /// Brings up the container of a run in `path`, the checkout or a
+    /// worktree of workspace `ws`, and opens the run in it: under `id` for a
+    /// saved run, else as a new one. `done` hears how it went.
+    fn container_run(
+        &mut self,
+        ws: usize,
+        id: Option<u32>,
+        path: String,
+        credentials: Credentials,
+        cx: &mut Context<Self>,
+        done: impl FnOnce(&mut Self, Result<(), String>, &mut Context<Self>) + 'static,
+    ) {
+        let Some(host) = self.workspaces.get(ws).map(|w| w.host.clone()) else {
+            return;
+        };
+        let this = cx.entity().downgrade();
+        host.update(cx, |h, _| {
+            h.devcontainer_up(
+                path.clone(),
+                credentials.ssh_agent,
+                credentials.gh,
+                move |result, cx| {
+                    let _ = this.update(cx, |root, cx| {
+                        let result = result.map(|container| {
+                            for note in &container.notes {
+                                eprintln!("ridge: {path}: {note}");
+                            }
+                            root.open_in_container(ws, id, path, container, credentials, cx)
+                        });
+                        done(root, result, cx);
+                        root.save(cx);
+                        cx.notify();
+                    });
+                },
+            )
+        });
+    }
+
+    fn open_in_container(
+        &mut self,
+        ws: usize,
+        id: Option<u32>,
+        path: String,
+        container: Container,
+        credentials: Credentials,
+        cx: &mut Context<Self>,
+    ) {
+        let colors = Theme::get(cx).terminal;
+        let Some(target) = self
+            .workspaces
+            .get(ws)
+            .map(|w| w.host.read(cx).target.clone())
+        else {
+            return;
+        };
+        let host = self.host_for(container_target(&target, &container), cx);
+        let place = RunPlace {
+            host,
+            cwd: container.folder.clone(),
+            env: container.env.clone(),
+            container: Some((container, credentials)),
+        };
+        let ws = &mut self.workspaces[ws];
+        match id {
+            Some(id) => {
+                let before = ws.run().map(|r| r.id);
+                ws.open_run(id, path, place, colors, cx);
+                ws.settle(before);
+            }
+            None => ws.add_run(path, place, colors, cx),
+        }
+    }
+
     fn open_add_workspace(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.add_workspace = Some(AddWorkspace {
             text: String::new(),
             pick: None,
             error: None,
             busy: false,
+            choose: None,
         });
         window.focus(&self.focus, cx);
         cx.notify();
@@ -377,6 +515,28 @@ impl Root {
                 return;
             }
         };
+        let known = self
+            .workspaces
+            .iter()
+            .position(|ws| ws.host == host && ws.path == place.path);
+        match (known, place.devcontainer, self.add_workspace.as_mut()) {
+            (None, true, Some(dialog)) => {
+                dialog.busy = false;
+                dialog.choose = Some((host, text, place, true));
+            }
+            _ => self.add_probed(host, text, place, false, cx),
+        }
+    }
+
+    /// Adds a place looked at, or shows it if it is open already.
+    fn add_probed(
+        &mut self,
+        host: Entity<Host>,
+        text: String,
+        place: Place,
+        devcontainer: bool,
+        cx: &mut Context<Self>,
+    ) {
         self.recent.retain(|p| p != &text);
         self.recent.insert(0, text);
         self.recent.truncate(50);
@@ -392,13 +552,23 @@ impl Root {
                 self.refocus = true;
             }
             None => {
-                let ws = Workspace::new(host, place.path, cx);
+                let ws = Workspace::new(host, place.path, devcontainer, cx);
                 self.workspaces.push(ws);
                 self.active = self.workspaces.len() - 1;
                 self.start_new_run(cx);
             }
         }
         self.save(cx);
+    }
+
+    /// Opens the folder looked at as chosen: in its devcontainer or plain.
+    fn confirm_choice(&mut self, cx: &mut Context<Self>) {
+        if let Some((host, text, place, devcontainer)) =
+            self.add_workspace.as_mut().and_then(|d| d.choose.take())
+        {
+            self.add_probed(host, text, place, devcontainer, cx);
+        }
+        cx.notify();
     }
 
     /// Keys while the add-workspace dialog is open: it takes them all.
@@ -414,6 +584,16 @@ impl Root {
         };
         let count = self.matching_recent(&text).len();
         let dialog = self.add_workspace.as_mut().unwrap();
+        if let Some(choose) = dialog.choose.as_mut() {
+            match key {
+                "escape" => dialog.choose = None,
+                "enter" => return self.confirm_choice(cx),
+                "up" | "down" | "tab" => choose.3 = !choose.3,
+                _ => {}
+            }
+            cx.notify();
+            return;
+        }
         match key {
             "escape" => return self.close_add_workspace(window, cx),
             "enter" => return self.submit_add_workspace(cx),
@@ -465,6 +645,9 @@ impl Root {
             name: String::new(),
             error: None,
             busy: false,
+            credentials: None,
+            pick: 0,
+            made: None,
         });
         let this = cx.entity().downgrade();
         host.update(cx, |host, _| {
@@ -495,7 +678,9 @@ impl Root {
         cx.notify();
     }
 
-    /// Starts the run the dialog describes.
+    /// Starts the run the dialog describes: in the checkout, or in a new
+    /// worktree; in its container, in a devcontainer workspace, after the
+    /// second page for a new worktree.
     fn start_run(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let colors = Theme::get(cx).terminal;
         let Some(dialog) = self.new_run.as_mut().filter(|d| !d.busy) else {
@@ -507,7 +692,21 @@ impl Root {
         };
         if !dialog.worktree {
             let path = ws.path.clone();
-            ws.add_run(path, colors, cx);
+            if ws.devcontainer {
+                // The checkout's container, shared by the runs in it.
+                dialog.busy = true;
+                dialog.error = None;
+                return self.container_run(
+                    ws_index,
+                    None,
+                    path,
+                    Credentials::default(),
+                    cx,
+                    Self::container_started,
+                );
+            }
+            let place = ws.plain(&path);
+            ws.add_run(path, place, colors, cx);
             self.save(cx);
             self.close_new_run(window, cx);
             return;
@@ -523,8 +722,25 @@ impl Root {
             cx.notify();
             return;
         }
+        if ws.devcontainer && dialog.credentials.is_none() {
+            dialog.credentials = Some(Credentials::default());
+            dialog.error = None;
+            cx.notify();
+            return;
+        }
+        let credentials = dialog.credentials;
         dialog.busy = true;
         dialog.error = None;
+        if let (Some(folder), Some(credentials)) = (dialog.made.clone(), credentials) {
+            return self.container_run(
+                ws_index,
+                None,
+                folder,
+                credentials,
+                cx,
+                Self::container_started,
+            );
+        }
         let (host, path) = (ws.host.clone(), ws.path.clone());
         let this = cx.entity().downgrade();
         host.update(cx, |host, cx| {
@@ -534,16 +750,30 @@ impl Root {
                 base,
                 move |result, cx| {
                     let _ = this.update(cx, |root, cx| {
-                        match result {
-                            Ok(folder) => {
+                        match (result, credentials) {
+                            (Ok(folder), Some(credentials)) => {
+                                if let Some(dialog) = root.new_run.as_mut() {
+                                    dialog.made = Some(folder.clone());
+                                }
+                                root.container_run(
+                                    ws_index,
+                                    None,
+                                    folder,
+                                    credentials,
+                                    cx,
+                                    Self::container_started,
+                                );
+                            }
+                            (Ok(folder), None) => {
                                 if let Some(ws) = root.workspaces.get_mut(ws_index) {
-                                    ws.add_run(folder, colors, cx);
+                                    let place = ws.plain(&folder);
+                                    ws.add_run(folder, place, colors, cx);
                                 }
                                 root.save(cx);
                                 root.new_run = None;
                                 root.refocus = true;
                             }
-                            Err(e) => {
+                            (Err(e), _) => {
                                 if let Some(dialog) = root.new_run.as_mut() {
                                     dialog.busy = false;
                                     dialog.error = Some(e);
@@ -559,6 +789,22 @@ impl Root {
         cx.notify();
     }
 
+    /// A new run's container came up, or didn't.
+    fn container_started(&mut self, result: Result<(), String>, _: &mut Context<Self>) {
+        match result {
+            Ok(()) => {
+                self.new_run = None;
+                self.refocus = true;
+            }
+            Err(e) => {
+                if let Some(dialog) = self.new_run.as_mut() {
+                    dialog.busy = false;
+                    dialog.error = Some(e);
+                }
+            }
+        }
+    }
+
     /// Keys while the dialog is open: it takes them all.
     fn dialog_key(&mut self, ev: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let key = ev.keystroke.key.as_str();
@@ -569,6 +815,23 @@ impl Root {
             Some(Ok(b)) => b.list.len(),
             _ => 0,
         };
+        if let Some(credentials) = dialog.credentials.as_mut() {
+            if dialog.busy {
+                return;
+            }
+            match key {
+                "escape" => dialog.credentials = None,
+                "enter" => return self.start_run(window, cx),
+                "up" | "down" | "tab" => dialog.pick = 1 - dialog.pick.min(1),
+                "space" => match dialog.pick {
+                    0 => credentials.ssh_agent = !credentials.ssh_agent,
+                    _ => credentials.gh = !credentials.gh,
+                },
+                _ => {}
+            }
+            cx.notify();
+            return;
+        }
         match key {
             "escape" => return self.close_new_run(window, cx),
             "enter" => return self.start_run(window, cx),
@@ -751,7 +1014,7 @@ impl Root {
             .border_color(t.border);
         for (i, run) in ws.runs.iter().enumerate() {
             let selected = i == ws.active_run;
-            let state = run.state(host).0;
+            let state = run.state(cx).0;
             let branch = host
                 .branch(&run.path)
                 .unwrap_or(if run.path == ws.path {
@@ -862,7 +1125,7 @@ impl Root {
         }
         let host = ws.host.read(cx);
         let exited = host.session(&agent.session).and_then(|s| s.exited);
-        let (state, since) = run.state(host);
+        let (state, since) = run.state(cx);
         let status = match exited {
             Some(code) => format!(
                 "ended{}",
@@ -967,7 +1230,12 @@ impl Root {
         let Some(ws) = self.workspace() else {
             return root;
         };
-        if let Some(trouble) = ws.host.read(cx).trouble() {
+        let trouble = (ws.host.read(cx).trouble()).or_else(|| {
+            let run = ws.run()?;
+            let host = run.place.host.read(cx);
+            host.trouble().map(|t| format!("Container: {t}"))
+        });
+        if let Some(trouble) = trouble {
             root = root.child(
                 div()
                     .flex_none()
@@ -995,7 +1263,17 @@ impl Root {
                     .justify_center()
                     .gap(px(10.))
                     .text_color(t.muted)
-                    .child("No runs here yet.")
+                    .children(ws.pending.iter().map(|p| {
+                        let name = p.path.rsplit('/').next().unwrap_or("").to_string();
+                        match &p.error {
+                            None => div().child(format!("Starting the container for {name}…")),
+                            Some(e) => div()
+                                .max_w(px(640.))
+                                .text_color(t.error)
+                                .child(format!("{name}'s container didn't start: {e}")),
+                        }
+                    }))
+                    .when(ws.pending.is_empty(), |d| d.child("No runs here yet."))
                     .child(add_run_button(&t, "Start a run ›", cx)),
             );
         };
@@ -1034,9 +1312,8 @@ impl Root {
     fn overview(&self, t: &Theme, cx: &mut Context<Self>) -> Div {
         let mut rows: Vec<(RunState, Option<Instant>, usize, usize)> = Vec::new();
         for (w, ws) in self.workspaces.iter().enumerate() {
-            let host = ws.host.read(cx);
             for (r, run) in ws.runs.iter().enumerate() {
-                let (state, since) = run.state(host);
+                let (state, since) = run.state(cx);
                 rows.push((state, since, w, r));
             }
         }
@@ -1127,6 +1404,9 @@ impl Root {
     fn new_run_dialog(&self, t: &Theme, cx: &mut Context<Self>) -> Option<AnyElement> {
         let dialog = self.new_run.as_ref()?;
         let ws = self.workspaces.get(dialog.ws)?;
+        if let Some(credentials) = dialog.credentials {
+            return Some(self.credentials_page(t, ws, dialog, credentials, cx));
+        }
         let option = |id: &'static str, on: bool, title: String, note: String| {
             div()
                 .id(id)
@@ -1197,7 +1477,12 @@ impl Root {
                     "checkout",
                     !dialog.worktree,
                     "The checkout as it is".into(),
-                    "Shared with the runs already working there.".into(),
+                    if ws.devcontainer {
+                        "Shared with the runs already working there, in its container."
+                    } else {
+                        "Shared with the runs already working there."
+                    }
+                    .into(),
                 )
                 .on_click(cx.listener(|this, _, _, cx| {
                     if let Some(d) = this.new_run.as_mut() {
@@ -1278,9 +1563,20 @@ impl Root {
                         .child(div().w(px(1.)).h(px(16.)).bg(t.bright)),
                 );
         }
+        if dialog.busy && ws.devcontainer && !dialog.worktree {
+            card = card.child(
+                div()
+                    .text_color(t.muted)
+                    .text_size(px(12.))
+                    .child("Starting the container: the first time can take a few minutes."),
+            );
+        }
         if let Some(error) = &dialog.error {
             card = card.child(
                 div()
+                    .id("run-error")
+                    .max_h(px(160.))
+                    .overflow_y_scroll()
                     .text_color(t.error)
                     .text_size(px(12.))
                     .child(error.clone()),
@@ -1306,10 +1602,10 @@ impl Root {
                         button(
                             t,
                             "start",
-                            if dialog.busy {
-                                "Starting…"
-                            } else {
-                                "Start run"
+                            match (dialog.busy, ws.devcontainer && dialog.worktree) {
+                                (true, _) => "Starting…",
+                                (false, true) => "Next ›",
+                                (false, false) => "Start run",
                             },
                             true,
                         )
@@ -1334,6 +1630,9 @@ impl Root {
     /// The add-workspace dialog: one field, over the places added before.
     fn add_workspace_dialog(&self, t: &Theme, cx: &mut Context<Self>) -> Option<AnyElement> {
         let dialog = self.add_workspace.as_ref()?;
+        if let Some((_, _, place, devcontainer)) = &dialog.choose {
+            return Some(self.devcontainer_choice(t, &place.path, *devcontainer, cx));
+        }
         let recent = self.matching_recent(&dialog.text);
         let mut list = div().flex().flex_col();
         for (i, place) in recent.iter().enumerate() {
@@ -1453,6 +1752,282 @@ impl Root {
                 .into_any_element(),
         )
     }
+}
+
+impl Root {
+    /// The add-workspace dialog's second step, for a folder with a
+    /// devcontainer.
+    fn devcontainer_choice(
+        &self,
+        t: &Theme,
+        path: &str,
+        devcontainer: bool,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let pick = |on: bool| {
+            cx.listener(move |this: &mut Self, _: &gpui::ClickEvent, _, cx| {
+                if let Some(choose) = this.add_workspace.as_mut().and_then(|d| d.choose.as_mut()) {
+                    choose.3 = on;
+                }
+                cx.notify();
+            })
+        };
+        let card = dialog_card(t, 560.)
+            .child(dialog_title(t, "Add a workspace"))
+            .child(
+                div()
+                    .text_color(t.muted)
+                    .child(format!("{path} has a devcontainer.")),
+            )
+            .child(
+                option_card(
+                    t,
+                    "in-devcontainer",
+                    devcontainer,
+                    false,
+                    "In its devcontainer",
+                    "Each new worktree gets a container of its own.",
+                )
+                .on_click(pick(true)),
+            )
+            .child(
+                option_card(
+                    t,
+                    "plain",
+                    !devcontainer,
+                    false,
+                    "As a plain folder",
+                    "Runs work on this machine, as they would in a terminal here.",
+                )
+                .on_click(pick(false)),
+            )
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(8.))
+                    .child(
+                        div()
+                            .text_color(t.faint)
+                            .text_size(px(12.))
+                            .child("Enter adds · Esc goes back · ↑↓ switches"),
+                    )
+                    .child(div().flex_1())
+                    .child(
+                        button(t, "choose-back", "Back", false).on_click(cx.listener(
+                            |this, _, _, cx| {
+                                if let Some(d) = this.add_workspace.as_mut() {
+                                    d.choose = None;
+                                }
+                                cx.notify();
+                            },
+                        )),
+                    )
+                    .child(
+                        button(t, "choose-add", "Add, then start a run ›", true)
+                            .on_click(cx.listener(|this, _, _, cx| this.confirm_choice(cx))),
+                    ),
+            );
+        overlay(card)
+    }
+
+    /// The new-run dialog's second page: what of the host's a new
+    /// worktree's container is given.
+    fn credentials_page(
+        &self,
+        t: &Theme,
+        ws: &Workspace,
+        dialog: &NewRun,
+        credentials: Credentials,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let toggle = |which: usize| {
+            cx.listener(move |this: &mut Self, _: &gpui::ClickEvent, _, cx| {
+                if let Some(d) = this.new_run.as_mut().filter(|d| !d.busy) {
+                    d.pick = which;
+                    if let Some(c) = d.credentials.as_mut() {
+                        match which {
+                            0 => c.ssh_agent = !c.ssh_agent,
+                            _ => c.gh = !c.gh,
+                        }
+                    }
+                }
+                cx.notify();
+            })
+        };
+        let focused =
+            |d: Stateful<Div>, which: usize| d.when(dialog.pick == which, |d| d.bg(t.hover));
+        let mut card = dialog_card(t, 520.)
+            .child(dialog_title(
+                t,
+                &format!("New run in {}: its container", ws.name),
+            ))
+            .child(
+                div()
+                    .text_color(t.muted)
+                    .text_size(px(12.))
+                    .child(format!(
+                        "{} gets a container of its own. What should it have of this machine's?",
+                        dialog.name.trim()
+                    )),
+            )
+            .child(focused(
+                option_card(
+                    t,
+                    "ssh-agent",
+                    credentials.ssh_agent,
+                    true,
+                    "Forward the SSH agent",
+                    "Git there pushes with your keys, which stay on this machine.",
+                )
+                .on_click(toggle(0)),
+                0,
+            ))
+            .child(focused(
+                option_card(
+                    t,
+                    "gh",
+                    credentials.gh,
+                    true,
+                    "Share the gh sign-in",
+                    "For gh, and git over HTTPS to GitHub. The token is in the container's terminals.",
+                )
+                .on_click(toggle(1)),
+                1,
+            ))
+            .child(
+                div()
+                    .text_color(t.faint)
+                    .text_size(px(12.))
+                    .child("Claude Code signs in inside the container."),
+            );
+        if dialog.busy {
+            card = card.child(div().text_color(t.muted).text_size(px(12.)).child(
+                "Starting the container: the first one for a project can take a few minutes.",
+            ));
+        }
+        if let Some(error) = &dialog.error {
+            card = card.child(
+                div()
+                    .id("container-error")
+                    .max_h(px(160.))
+                    .overflow_y_scroll()
+                    .text_color(t.error)
+                    .text_size(px(12.))
+                    .child(error.clone()),
+            );
+        }
+        card = card.child(
+            div()
+                .flex()
+                .items_center()
+                .gap(px(8.))
+                .child(
+                    div()
+                        .text_color(t.faint)
+                        .text_size(px(12.))
+                        .child("Enter starts · Space toggles · Esc goes back"),
+                )
+                .child(div().flex_1())
+                .child(button(t, "creds-back", "Back", false).on_click(cx.listener(
+                    |this, _, _, cx| {
+                        if let Some(d) = this.new_run.as_mut().filter(|d| !d.busy) {
+                            d.credentials = None;
+                        }
+                        cx.notify();
+                    },
+                )))
+                .child(
+                    button(
+                        t,
+                        "creds-start",
+                        if dialog.busy {
+                            "Starting…"
+                        } else {
+                            "Start run"
+                        },
+                        true,
+                    )
+                    .on_click(cx.listener(|this, _, window, cx| this.start_run(window, cx))),
+                ),
+        );
+        overlay(card)
+    }
+}
+
+fn dialog_card(t: &Theme, width: f32) -> Div {
+    div()
+        .w(px(width))
+        .flex()
+        .flex_col()
+        .gap(px(12.))
+        .p(px(18.))
+        .bg(t.raised)
+        .border_1()
+        .border_color(t.border)
+        .rounded(px(10.))
+        .shadow_lg()
+}
+
+fn dialog_title(t: &Theme, title: &str) -> Div {
+    div()
+        .text_size(px(15.))
+        .font_weight(FontWeight::SEMIBOLD)
+        .text_color(t.bright)
+        .child(title.to_string())
+}
+
+/// A dialog's card over the dimmed window.
+fn overlay(card: Div) -> AnyElement {
+    div()
+        .absolute()
+        .inset_0()
+        .flex()
+        .items_center()
+        .justify_center()
+        .bg(gpui::hsla(0., 0., 0., 0.45))
+        .child(card)
+        .into_any_element()
+}
+
+/// One of a dialog's options: a choice of several (round), or a box to
+/// tick (square).
+fn option_card(
+    t: &Theme,
+    id: &'static str,
+    on: bool,
+    square: bool,
+    title: &'static str,
+    note: &'static str,
+) -> Stateful<Div> {
+    div()
+        .id(id)
+        .flex()
+        .gap(px(10.))
+        .p(px(10.))
+        .rounded(px(6.))
+        .border_1()
+        .border_color(if on { t.accent } else { t.border })
+        .cursor_pointer()
+        .child(
+            div()
+                .mt(px(3.))
+                .size(px(10.))
+                .flex_none()
+                .border_1()
+                .border_color(if on { t.accent } else { t.muted })
+                .when(!square, |d| d.rounded_full())
+                .when(square, |d| d.rounded(px(2.)))
+                .when(on, |d| d.bg(t.accent)),
+        )
+        .child(
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(2.))
+                .child(div().text_color(t.bright).child(title))
+                .child(div().text_color(t.muted).text_size(px(12.)).child(note)),
+        )
 }
 
 fn button(t: &Theme, id: &'static str, label: &'static str, primary: bool) -> Stateful<Div> {

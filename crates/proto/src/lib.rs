@@ -39,6 +39,8 @@ pub enum Request {
         /// the shell itself. Through the shell, a program gets the PATH and
         /// environment a login gives, as when typed.
         command: Option<String>,
+        /// Set in the session's environment, before the login shell's own.
+        env: Vec<(String, String)>,
         term: String,
         cols: u16,
         rows: u16,
@@ -59,6 +61,17 @@ pub enum Request {
     /// the user's home there.
     Probe {
         path: String,
+    },
+    /// Builds and starts the devcontainer of the folder at `path`, a checkout
+    /// or a worktree, or finds the one running: through the `devcontainer`
+    /// CLI, with the main repository's git directory mounted at its own path.
+    DevcontainerUp {
+        path: String,
+        /// Forward this host's SSH agent into it, if it has one.
+        ssh_agent: bool,
+        /// Share this host's `gh` sign-in with it, for `gh` and for git over
+        /// HTTPS to GitHub.
+        gh: bool,
     },
     /// The local branches of the repository holding `path`, most recently
     /// committed first, and the one checked out there.
@@ -139,6 +152,10 @@ pub enum Event {
         branches: Vec<String>,
         error: Option<String>,
     },
+    DevcontainerUp {
+        path: String,
+        result: Result<Container, String>,
+    },
     /// The worktree made, at `worktree`, or why not.
     WorktreeAdded {
         path: String,
@@ -161,6 +178,24 @@ pub enum Event {
     Error {
         message: String,
     },
+}
+
+/// A devcontainer, up, and how to work in it.
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
+pub struct Container {
+    /// `docker` or `podman`.
+    pub engine: String,
+    pub id: String,
+    /// Who sessions run as: the devcontainer's `remoteUser`.
+    pub user: String,
+    /// The folder inside, where the checkout or worktree is.
+    pub folder: String,
+    /// For the sessions inside: the user's git identity, the forwarded SSH
+    /// agent's socket and the `gh` token. Secret: never stored.
+    pub env: Vec<(String, String)>,
+    /// What was asked for and couldn't be done, such as an SSH agent to
+    /// forward when this host has none.
+    pub notes: Vec<String>,
 }
 
 /// A folder that can be a workspace.
