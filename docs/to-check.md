@@ -147,7 +147,8 @@ the tabs weren't seen.
       along the row's bottom while the mouse is over it, and dragging its thumb scrolls the
       row. A tab dragged to an end scrolls the row that way.
 - [ ] **Renaming a tab with a long name** keeps the field within the tab's width, with no "…":
-      ← → Home and End move the cursor, the name scrolls to keep it in sight, and typing,
+      ← → Home, End and a click move the cursor (a click in the name doesn't select or drag
+      the tab), the name scrolls to keep it in sight, and typing,
       Backspace and Delete work at the cursor.
 
 ## The files tab

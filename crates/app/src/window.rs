@@ -37,7 +37,7 @@ use browser::{PageEvent, PageView};
 use gpui::{
     AnyElement, App, ClickEvent, Context, Div, DragMoveEvent, Entity, FocusHandle, Focusable,
     FontWeight, Hsla, KeyDownEvent, MouseButton, MouseDownEvent, Pixels, Point, ScrollHandle,
-    SharedString, Stateful, Window, anchored, deferred, div, prelude::*, px, relative,
+    SharedString, Stateful, TextRun, Window, anchored, deferred, div, prelude::*, px, relative,
 };
 use proto::{AgentState, Container, Place};
 use std::{
@@ -1131,6 +1131,38 @@ impl Root {
         cx.notify();
     }
 
+    /// A click in the name being typed: the cursor goes to the character
+    /// boundary nearest it, the name shaped as the tab draws it.
+    fn rename_click(&mut self, x: Pixels, window: &mut Window, cx: &mut Context<Self>) {
+        let Some((_, line)) = self.renaming.as_mut() else {
+            return;
+        };
+        // The name starts at the field's left, less what it's scrolled.
+        let x = x - self.rename_scroll.bounds().left() - self.rename_scroll.offset().x;
+        let at = match line.text.is_empty() {
+            true => 0,
+            false => {
+                let run = TextRun {
+                    len: line.text.len(),
+                    font: gpui::font(theme::UI_FONT),
+                    color: Hsla::default(),
+                    background_color: None,
+                    underline: None,
+                    strikethrough: None,
+                };
+                let shaped = (window.text_system()).shape_line(
+                    line.text.clone().into(),
+                    px(TAB_TEXT),
+                    &[run],
+                    None,
+                );
+                shaped.closest_index_for_x(x)
+            }
+        };
+        line.place(at);
+        cx.notify();
+    }
+
     /// Ctrl+Shift+A: opens the agent sidebar, focuses the agent, or, with
     /// the agent focused, closes the sidebar.
     fn toggle_agent(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -1898,6 +1930,16 @@ impl Root {
                                 .items_center()
                                 .overflow_x_scroll()
                                 .track_scroll(&self.rename_scroll)
+                                // Places the cursor, rather than selecting,
+                                // dragging or renaming the tab again.
+                                .on_mouse_down(
+                                    MouseButton::Left,
+                                    cx.listener(|this, ev: &MouseDownEvent, window, cx| {
+                                        cx.stop_propagation();
+                                        this.rename_click(ev.position.x, window, cx);
+                                    }),
+                                )
+                                .on_click(|_, _, cx| cx.stop_propagation())
                                 .child(text(before))
                                 .child(cursor)
                                 .child(text(after)),
@@ -3607,13 +3649,16 @@ impl Render for DraggedTab {
     }
 }
 
+/// The size of a tab's title, and of a name typed in its place.
+const TAB_TEXT: f32 = 12.5;
+
 fn tab_button(id: SharedString, t: &Theme, selected: bool) -> Stateful<Div> {
     let d = div()
         .id(id)
         .flex()
         .items_center()
         .px(px(14.))
-        .text_size(px(12.5))
+        .text_size(px(TAB_TEXT))
         .border_r_1()
         .border_color(t.border)
         .cursor_pointer();

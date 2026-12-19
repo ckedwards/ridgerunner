@@ -1,5 +1,5 @@
 //! A line of text typed into one of the app's own fields, with a cursor the
-//! arrow keys, Home and End move.
+//! arrow keys, Home, End and a click move.
 
 /// The text and where the cursor is in it, as a byte offset on a character
 /// boundary.
@@ -53,6 +53,16 @@ impl Line {
         true
     }
 
+    /// Puts the cursor at `at`, or the character boundary before it: a
+    /// click.
+    pub fn place(&mut self, at: usize) {
+        let mut at = at.min(self.text.len());
+        while !self.text.is_char_boundary(at) {
+            at -= 1;
+        }
+        self.cursor = at;
+    }
+
     /// Where the character before the cursor starts.
     fn before(&self) -> usize {
         self.text[..self.cursor]
@@ -101,6 +111,15 @@ mod tests {
         line.key("delete", None);
         assert_eq!((line.text.as_str(), line.cursor), ("b", 1));
         assert_eq!(line.split(), ("b", None, ""));
+    }
+
+    #[test]
+    fn a_click_lands_on_a_character_boundary() {
+        let mut line = Line::new("añb".into());
+        line.place(2);
+        assert_eq!(line.cursor, 1);
+        line.place(99);
+        assert_eq!(line.cursor, 4);
     }
 
     #[test]
