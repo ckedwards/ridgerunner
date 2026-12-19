@@ -96,21 +96,30 @@ pub struct SavedRun {
     /// The agent's conversation, resumed when `ridged` has lost the agent.
     #[serde(default)]
     pub conversation: Option<String>,
-    /// The tabs after the changes tab, in order; none saved means one shell.
+    /// The tabs after the files tab, in order; none saved means one shell.
     #[serde(default)]
     pub tabs: Option<Vec<SavedTab>>,
     #[serde(default)]
     pub active_tab: usize,
     #[serde(default)]
     pub showing_changes: bool,
+    /// The files open in the files tab, the one shown, and whether its tree
+    /// has every file.
+    #[serde(default)]
+    pub files: Vec<String>,
+    #[serde(default)]
+    pub file: Option<String>,
+    #[serde(default)]
+    pub all_files: bool,
     /// When it was last on screen, in seconds since the epoch.
     #[serde(default)]
     pub seen: Option<u64>,
 }
 
-/// A tab after the changes tab, with the name it was given.
+/// A tab after the files tab, with the name it was given.
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 pub struct SavedTab {
+    #[serde(flatten)]
     pub tab: SavedKind,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
@@ -329,9 +338,10 @@ mod tests {
             },
         ];
         let json = serde_json::to_string(&tabs).unwrap();
+        // A tab without a name is written as it was before names.
         assert_eq!(
             json,
-            r#"[{"tab":{"shell":2},"name":"server"},{"tab":{"file":"src/main.rs"}}]"#
+            r#"[{"shell":2,"name":"server"},{"file":"src/main.rs"}]"#
         );
         let back: Vec<SavedTab> = serde_json::from_str(&json).unwrap();
         assert_eq!(back, tabs);

@@ -18,7 +18,7 @@ mod settings;
 use crate::file::{FileView, OpenLink};
 use crate::{
     attention::{self, Sound},
-    changes::{ChangesView, OpenFile},
+    changes::{ChangesView, FilesEvent},
     host::{AgentChanged, Branches, BrowserCall, ConversationChanged, Host},
     link::{Daemon, Target, parse_place},
     look,
@@ -90,15 +90,24 @@ pub struct Root {
     /// Something that went wrong out of sight, such as a worktree that
     /// couldn't be removed, until dismissed.
     notice: Option<String>,
-    /// A file tab with unsaved edits, by index in the active run, asked
-    /// about before it closes.
-    discard: Option<usize>,
-    /// Each run's changes view, listened to for the files it opens.
+    /// A file with unsaved edits in the active run, asked about before it
+    /// closes.
+    discard: Option<Discard>,
+    /// Each run's files tab, listened to for what it asks.
     listening: std::collections::HashMap<gpui::EntityId, gpui::Subscription>,
     /// A tab of the active run being renamed, by index, with the name typed.
     renaming: Option<(usize, String)>,
     /// A tab's menu, by index in the active run, where the right click was.
     tab_menu: Option<(usize, Point<Pixels>)>,
+}
+
+/// A file with unsaved edits, asked about before it closes.
+#[derive(Clone, PartialEq)]
+enum Discard {
+    /// A file tab, by index in the run's tabs.
+    Tab(usize),
+    /// A file open in the files tab, by its path in the worktree.
+    Open(String),
 }
 
 /// The close dialog: for a run, or a workspace and all its runs.
@@ -222,6 +231,7 @@ impl Root {
             renaming: None,
             tab_menu: None,
         };
+        cx.set_global(crate::file::PageEngine(root.engine.clone()));
         // The settings, before any terminal opens.
         term::set_scrollback_lines(root.scrollback as usize);
         root.apply_theme(window, cx);
@@ -364,8 +374,8 @@ impl Root {
         });
     }
 
-    /// Listens to the changes view of each run not yet listened to, for the
-    /// files it opens, and forgets those of runs gone.
+    /// Listens to the files tab and file views of each run not yet listened
+    /// to, for what they ask, and forgets those of runs gone.
     fn listen(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let views: Vec<(gpui::EntityId, u64, u32, Entity<ChangesView>)> = (self.workspaces.iter())
             .flat_map(|ws| {
@@ -386,15 +396,23 @@ impl Root {
                 })
             })
             .collect();
+        let app: &App = cx;
         let files: Vec<(gpui::EntityId, u64, u32, Entity<FileView>)> = (self.workspaces.iter())
             .flat_map(|ws| {
                 ws.runs.iter().flat_map(move |r| {
-                    r.tabs.iter().filter_map(move |t| match t {
-                        Tab::File { view: Some(v), .. } => {
-                            Some((v.entity_id(), ws.id, r.id, v.clone()))
-                        }
-                        _ => None,
-                    })
+                    (r.tabs.iter())
+                        .filter_map(|t| match t {
+                            Tab::File { view: Some(v), .. } => Some(v.clone()),
+                            _ => None,
+                        })
+                        .chain(
+                            r.changes
+                                .read(app)
+                                .file_views()
+                                .cloned()
+                                .collect::<Vec<_>>(),
+                        )
+                        .map(move |v| (v.entity_id(), ws.id, r.id, v))
                 })
             })
             .collect();
@@ -432,9 +450,19 @@ impl Root {
                 continue;
             }
             let subscription =
-                cx.subscribe_in(&view, window, move |root, _, OpenFile(file), window, cx| {
-                    root.open_file(ws, run, file.clone(), window, cx)
-                });
+                cx.subscribe_in(
+                    &view,
+                    window,
+                    move |root, _, event, window, cx| match event {
+                        FilesEvent::OpenInTab(file) => {
+                            root.open_file(ws, run, file.clone(), window, cx)
+                        }
+                        FilesEvent::AskClose(file) => {
+                            root.discard = Some(Discard::Open(file.clone()));
+                            cx.notify();
+                        }
+                    },
+                );
             self.listening.insert(id, subscription);
         }
     }
@@ -523,7 +551,48 @@ impl Root {
             .and_then(|w| w.runs.iter().find(|r| r.id == run))
             .map(|r| format!("{}/", r.path));
         if let Some(file) = root.and_then(|root| path.strip_prefix(&root).map(String::from)) {
-            self.open_file(ws, run, file, window, cx);
+            self.show_file(ws, run, file, window, cx);
+        }
+    }
+
+    /// Opens a file of a run in its files tab, and shows the tab.
+    fn show_file(
+        &mut self,
+        ws: u64,
+        run: u32,
+        file: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(workspace) = self.workspace_by_id(ws) else {
+            return;
+        };
+        let Some(index) = workspace.runs.iter().position(|r| r.id == run) else {
+            return;
+        };
+        workspace.active_run = index;
+        let run = &mut workspace.runs[index];
+        run.showing_changes = true;
+        run.changes.update(cx, |v, cx| v.open_file(file, cx));
+        self.focus_active(window, cx);
+        self.save(cx);
+        cx.notify();
+    }
+
+    /// Closes the file asked about, and its unsaved edits go.
+    fn confirm_discard(&mut self, discard: Discard, window: &mut Window, cx: &mut Context<Self>) {
+        match discard {
+            Discard::Tab(index) => self.close_tab(index, window, cx),
+            Discard::Open(file) => {
+                self.discard = None;
+                if let Some(run) = self.workspace().and_then(|ws| ws.run()) {
+                    run.changes
+                        .update(cx, |v, cx| v.close_file(&file, true, cx));
+                }
+                self.focus_active(window, cx);
+                self.save(cx);
+                cx.notify();
+            }
         }
     }
 
@@ -725,7 +794,7 @@ impl Root {
         }
     }
 
-    /// Selects the changes tab at 0, else the run's tab before `position`.
+    /// Selects the files tab at 0, else the run's tab before `position`.
     fn select_position(&mut self, position: usize, window: &mut Window, cx: &mut Context<Self>) {
         match position {
             0 => self.select_changes(window, cx),
@@ -754,8 +823,8 @@ impl Root {
         let dirty = (self.workspace().and_then(|ws| ws.run()))
             .and_then(|run| run.tabs.get(index))
             .is_some_and(|tab| tab.dirty(cx));
-        if dirty && self.discard != Some(index) {
-            self.discard = Some(index);
+        if dirty && self.discard != Some(Discard::Tab(index)) {
+            self.discard = Some(Discard::Tab(index));
             cx.notify();
             return;
         }
@@ -1377,9 +1446,9 @@ impl Root {
             cx.stop_propagation();
             return;
         }
-        if let Some(index) = self.discard {
+        if let Some(discard) = self.discard.clone() {
             match ev.keystroke.key.as_str() {
-                "enter" => self.close_tab(index, window, cx),
+                "enter" => self.confirm_discard(discard, window, cx),
                 "escape" => {
                     self.discard = None;
                     self.focus_active(window, cx);
@@ -1427,7 +1496,7 @@ impl Root {
             .map(|run| (run.tabs.len(), run.active_tab, run.showing_changes))
             .unwrap_or((0, 0, false));
         let has_run = ws.run().is_some();
-        // Ctrl+Tab goes through the changes tab, then the others.
+        // Ctrl+Tab goes through the files tab, then the others.
         let positions = tabs + 1;
         let at = if changes { 0 } else { current + 1 };
         match (m.shift, key) {
@@ -1669,12 +1738,13 @@ impl Root {
             .border_b_1()
             .border_color(t.border);
         let count = run.changes.read(cx).count();
+        let unsaved = !run.changes.read(cx).unsaved(cx).is_empty();
         row = row.child(
             tab_button("tab-changes".into(), t, run.showing_changes)
                 .flex_none()
                 .gap(px(6.))
                 .on_click(cx.listener(|this, _, window, cx| this.select_changes(window, cx)))
-                .child("changes")
+                .child(if unsaved { "files •" } else { "files" })
                 .children(count.filter(|n| *n > 0).map(|n| {
                     div()
                         .text_size(px(11.))
@@ -2925,11 +2995,18 @@ impl Root {
         });
         // Its files' unsaved edits go with it, as the dialog said.
         let target = host.read(cx).target.to_string();
-        for tab in &run.tabs {
-            if let Tab::File { path, .. } = tab {
-                let file = format!("{}/{path}", run.path);
-                state::forget_unsaved(&state::unsaved_key(&target, &file));
-            }
+        let open: Vec<String> = (run.changes.read(cx).open_paths())
+            .map(String::from)
+            .collect();
+        for path in (run.tabs.iter())
+            .filter_map(|tab| match tab {
+                Tab::File { path, .. } => Some(path),
+                _ => None,
+            })
+            .chain(&open)
+        {
+            let file = format!("{}/{path}", run.path);
+            state::forget_unsaved(&state::unsaved_key(&target, &file));
         }
         let worktree = (remove_worktree && run.path != checkout).then(|| run.path.clone());
         match container {
@@ -3073,10 +3150,14 @@ impl Root {
 
     /// Asks before a file tab's unsaved edits go with it.
     fn discard_dialog(&self, t: &Theme, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let index = self.discard?;
-        let tab = self.workspace()?.run()?.tabs.get(index)?;
+        let discard = self.discard.clone()?;
+        let run = self.workspace()?.run()?;
+        let name = match &discard {
+            Discard::Tab(index) => run.tabs.get(*index)?.title(cx),
+            Discard::Open(path) => path.rsplit('/').next().unwrap_or(path).to_string(),
+        };
         let card = dialog_card(t, 460.)
-            .child(dialog_title(t, &format!("Close {}?", tab.title(cx))))
+            .child(dialog_title(t, &format!("Close {name}?")))
             .child(
                 div()
                     .text_color(t.muted)
@@ -3103,9 +3184,13 @@ impl Root {
                             },
                         )),
                     )
-                    .child(button(t, "discard-confirm", "Close", true).on_click(
-                        cx.listener(move |this, _, window, cx| this.close_tab(index, window, cx)),
-                    )),
+                    .child(
+                        button(t, "discard-confirm", "Close", true).on_click(cx.listener(
+                            move |this, _, window, cx| {
+                                this.confirm_discard(discard.clone(), window, cx)
+                            },
+                        )),
+                    ),
             );
         Some(overlay(card))
     }
@@ -3141,6 +3226,7 @@ impl Root {
                 (r.tabs.iter())
                     .filter(|t| ws.tab_dirty(r, t, cx))
                     .map(|t| t.title(cx))
+                    .chain(r.changes.read(cx).unsaved(cx))
             })
             .collect();
         let mut card = dialog_card(t, 560.)

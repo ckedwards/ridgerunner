@@ -169,9 +169,9 @@ pub struct Run {
     pub agent: Terminal,
     /// The agent's conversation, to resume it by.
     pub conversation: String,
-    /// The changes tab, first among the run's tabs.
+    /// The files tab, first among the run's tabs.
     pub changes: Entity<ChangesView>,
-    /// The changes tab is shown, rather than the active one of `tabs`.
+    /// The files tab is shown, rather than the active one of `tabs`.
     pub showing_changes: bool,
     pub tabs: Vec<Tab>,
     pub active_tab: usize,
@@ -211,7 +211,7 @@ pub struct Terminal {
     pub name: Option<String>,
 }
 
-/// One of a run's tabs, after its changes tab.
+/// One of a run's tabs, after its files tab.
 #[derive(Clone)]
 pub enum Tab {
     Terminal(Terminal),
@@ -372,6 +372,10 @@ impl Workspace {
             let (host, path) = (self.host.clone(), path.clone());
             cx.new(|cx| ChangesView::new(host, path, cx))
         };
+        if let Some(saved) = &saved {
+            let (files, file) = (saved.files.clone(), saved.file.clone());
+            changes.update(cx, |v, cx| v.restore(files, file, saved.all_files, cx));
+        }
         let mut run = Run {
             id,
             path,
@@ -575,6 +579,9 @@ impl Workspace {
     pub fn discard_pages(&mut self, shown: bool, cx: &mut App) {
         let active = self.active_run;
         for (r, run) in self.runs.iter_mut().enumerate() {
+            let files_on = shown && r == active && run.showing_changes;
+            run.changes
+                .update(cx, |v, cx| v.discard_pages(files_on, cx));
             let on = shown && r == active && !run.showing_changes;
             for (i, tab) in run.tabs.iter_mut().enumerate() {
                 let hidden = !(on && i == run.active_tab);
@@ -696,6 +703,7 @@ impl Run {
 
     /// What the state file keeps of it.
     pub fn saved(&self, cx: &App) -> SavedRun {
+        let (files, file, all_files) = self.changes.read(cx).saved();
         SavedRun {
             id: self.id,
             path: self.path.clone(),
@@ -730,6 +738,9 @@ impl Run {
                     .count(),
             },
             showing_changes: self.showing_changes,
+            files,
+            file,
+            all_files,
             seen: self.seen.map(to_epoch),
         }
     }

@@ -1,13 +1,18 @@
-//! A run's changes tab: the three modes, the tree with each mode's changes
-//! on it, and the selected file's diff, as the sixth spike settled. The tree
-//! lives in `ridged`; this asks for a mode's changed paths, and for a
-//! folder's entries as it opens when every file is shown.
+//! A run's files tab: the three modes, the tree with each mode's changes on
+//! it, or every file, as the sixth spike settled, and under it the files
+//! open. The file shown is its diff, or the file itself in the editor with
+//! its changed lines marked in the gutter. The tree lives in `ridged`; this
+//! asks for a mode's changed paths, and for a folder's entries as it opens
+//! when every file is shown.
 
+use crate::file::{FileView, PageEngine};
 use crate::host::Host;
+use crate::state;
 use crate::theme::Theme;
 use gpui::{
-    Context, Entity, FocusHandle, FontWeight, KeyDownEvent, ScrollStrategy, SharedString,
-    UniformListScrollHandle, Window, div, prelude::*, px, uniform_list,
+    App, ClickEvent, Context, Entity, FocusHandle, FontWeight, KeyDownEvent, MouseButton,
+    MouseDownEvent, Pixels, Point, ScrollStrategy, SharedString, UniformListScrollHandle, Window,
+    anchored, deferred, div, prelude::*, px, uniform_list,
 };
 use proto::{Change, ChangeSet, DiffLine, LineKind, Mode, TreeEntry};
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -22,6 +27,7 @@ pub struct ChangesView {
     mode: Mode,
     /// The pull request's base, which Branch mode compares with when known.
     base: Option<String>,
+    /// The tree has the mode's changed files only, rather than every file.
     changed_only: bool,
     set: Option<Result<ChangeSet, String>>,
     /// With every file shown: each opened folder's entries, by its path.
@@ -40,13 +46,41 @@ pub struct ChangesView {
     /// worktree changed meanwhile.
     looking: bool,
     again: bool,
+    /// The files open, in the order opened.
+    open: Vec<Opened>,
+    /// The shown changed file as its diff (true) or itself, where it was
+    /// switched from what the tree's mode shows.
+    as_diff: Option<bool>,
+    open_folded: bool,
+    tree_folded: bool,
+    /// A file's menu, from a right click, and where.
+    menu: Option<(String, Point<Pixels>)>,
+    /// Focus the shown file's editor once it is made.
+    focus_file: bool,
+    /// A file was shown: the first changed one is shown only until then, so
+    /// closing every file leaves none shown.
+    picked: bool,
 }
 
-/// Asks for a file of the run to be opened in a tab, by its path in the
-/// worktree.
-pub struct OpenFile(pub String);
+/// What the files tab asks of the window, by a file's path in the worktree.
+pub enum FilesEvent {
+    /// Open the file in a tab of its own.
+    OpenInTab(String),
+    /// Close the open file, whose unsaved edits would go, once agreed to.
+    AskClose(String),
+}
 
-impl gpui::EventEmitter<OpenFile> for ChangesView {}
+impl gpui::EventEmitter<FilesEvent> for ChangesView {}
+
+/// A file in the open list, with its editor once shown.
+struct Opened {
+    path: String,
+    view: Option<Entity<FileView>>,
+    /// Shown by one click, and replaced by the next: a double click or an
+    /// edit keeps it.
+    preview: bool,
+    _edits: Option<gpui::Subscription>,
+}
 
 #[derive(Clone)]
 struct Row {
@@ -86,9 +120,238 @@ impl ChangesView {
             diff_scroll: UniformListScrollHandle::new(),
             looking: false,
             again: false,
+            open: Vec::new(),
+            as_diff: None,
+            open_folded: false,
+            tree_folded: false,
+            menu: None,
+            focus_file: false,
+            picked: false,
         };
         this.look(cx);
         this
+    }
+
+    /// The files open, the one shown and whether every file is in the tree:
+    /// for the state file.
+    pub fn saved(&self) -> (Vec<String>, Option<String>, bool) {
+        let open = (self.open.iter())
+            .filter(|o| !o.preview)
+            .map(|o| o.path.clone())
+            .collect();
+        (open, self.selected.clone(), !self.changed_only)
+    }
+
+    /// As it was saved: the files open, the one shown, and the tree's mode.
+    pub fn restore(
+        &mut self,
+        open: Vec<String>,
+        shown: Option<String>,
+        all_files: bool,
+        cx: &mut Context<Self>,
+    ) {
+        self.changed_only = !all_files;
+        self.open = (open.into_iter())
+            .map(|path| Opened {
+                path,
+                view: None,
+                preview: false,
+                _edits: None,
+            })
+            .collect();
+        if let Some(file) = shown {
+            self.show_file(file, false, cx);
+        }
+    }
+
+    /// Opens a file and shows it, kept in the open list: a link followed.
+    pub fn open_file(&mut self, file: String, cx: &mut Context<Self>) {
+        self.show_file(file, true, cx);
+        self.as_diff = Some(false);
+    }
+
+    /// The open files' editors, made so far.
+    pub fn file_views(&self) -> impl Iterator<Item = &Entity<FileView>> {
+        self.open.iter().filter_map(|o| o.view.as_ref())
+    }
+
+    /// The open files, by their paths in the worktree.
+    pub fn open_paths(&self) -> impl Iterator<Item = &str> {
+        self.open.iter().map(|o| o.path.as_str())
+    }
+
+    /// The names of the open files with unsaved edits.
+    pub fn unsaved(&self, cx: &App) -> Vec<String> {
+        (self.open.iter())
+            .filter(|o| self.opened_dirty(o, cx))
+            .map(|o| o.path.rsplit('/').next().unwrap_or(&o.path).to_string())
+            .collect()
+    }
+
+    /// Drops the rendered pages of the open files not on screen; `shown` is
+    /// whether the tab is.
+    pub fn discard_pages(&mut self, shown: bool, cx: &mut App) {
+        let on = (shown && self.shows_file())
+            .then(|| self.selected.clone())
+            .flatten();
+        for o in &self.open {
+            if let Some(v) = o.view.as_ref().filter(|_| on.as_ref() != Some(&o.path)) {
+                v.update(cx, |v, _| v.discard_page());
+            }
+        }
+    }
+
+    /// Shows `file`, and puts it in the open list: kept, or as the file
+    /// previewed, which the next one shown replaces. A deleted file has
+    /// nothing to open.
+    fn show_file(&mut self, file: String, keep: bool, cx: &mut Context<Self>) {
+        if !matches!(self.change_of(&file), Some(Change::Deleted)) {
+            match self.open.iter().position(|o| o.path == file) {
+                Some(i) => self.open[i].preview &= !keep,
+                None => {
+                    let entry = Opened {
+                        path: file.clone(),
+                        view: None,
+                        preview: !keep,
+                        _edits: None,
+                    };
+                    // A preview with edits kept from before a quit stays.
+                    let preview =
+                        (self.open.iter()).position(|o| o.preview && !self.opened_dirty(o, cx));
+                    match preview {
+                        Some(i) => self.open[i] = entry,
+                        None => self.open.push(entry),
+                    }
+                }
+            }
+        }
+        if self.selected.as_ref() != Some(&file) {
+            self.select(file, cx);
+        }
+        cx.notify();
+    }
+
+    /// Closes an open file. One with unsaved edits is asked about first,
+    /// unless `force`, and its edits go.
+    pub fn close_file(&mut self, file: &str, force: bool, cx: &mut Context<Self>) {
+        let Some(i) = self.open.iter().position(|o| o.path == file) else {
+            return;
+        };
+        if !force && self.opened_dirty(&self.open[i], cx) {
+            cx.emit(FilesEvent::AskClose(file.to_string()));
+            return;
+        }
+        let gone = self.open.remove(i);
+        match gone.view {
+            Some(v) => v.update(cx, |v, _| v.forget_unsaved()),
+            None => state::forget_unsaved(&self.unsaved_key(file, cx)),
+        }
+        if self.selected.as_deref() == Some(file) {
+            match self
+                .open
+                .get(i)
+                .or(i.checked_sub(1).and_then(|i| self.open.get(i)))
+            {
+                Some(next) => {
+                    let next = next.path.clone();
+                    self.select(next, cx);
+                }
+                None => {
+                    self.selected = None;
+                    self.diff = None;
+                }
+            }
+        }
+        cx.notify();
+    }
+
+    fn unsaved_key(&self, file: &str, cx: &App) -> String {
+        let target = self.host.read(cx).target.to_string();
+        state::unsaved_key(&target, &format!("{}/{file}", self.path))
+    }
+
+    /// Has unsaved edits: in its editor, or kept from before a quit for a
+    /// file not shown since.
+    fn opened_dirty(&self, o: &Opened, cx: &App) -> bool {
+        match &o.view {
+            Some(v) => v.read(cx).dirty(),
+            None => state::has_unsaved(&self.unsaved_key(&o.path, cx)),
+        }
+    }
+
+    fn change_of(&self, file: &str) -> Option<&Change> {
+        match &self.set {
+            Some(Ok(set)) => set.files.iter().find(|f| f.path == file).map(|f| &f.change),
+            _ => None,
+        }
+    }
+
+    /// The shown file is in the editor, rather than its diff: a file
+    /// unchanged always is, a deleted one never, and a changed one as the
+    /// tree's mode says, unless switched.
+    fn shows_file(&self) -> bool {
+        let Some(file) = &self.selected else {
+            return false;
+        };
+        match self.change_of(file) {
+            None => true,
+            Some(Change::Deleted) => false,
+            Some(_) => !self.as_diff.unwrap_or(self.changed_only),
+        }
+    }
+
+    /// The shown file's editor, made if it isn't.
+    fn file_view(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<Entity<FileView>> {
+        let file = self.selected.clone()?;
+        let i = self.open.iter().position(|o| o.path == file)?;
+        if self.open[i].view.is_none() {
+            let (host, root) = (self.host.clone(), self.path.clone());
+            let engine = cx.global::<PageEngine>().0.clone();
+            let full = format!("{root}/{file}");
+            let view = cx.new(|cx| FileView::new(host, engine, root, full, window, cx));
+            // An edit keeps a previewed file open; and its dot shows.
+            let edits = cx.observe(&view, move |this, view, cx| {
+                if view.read(cx).dirty() {
+                    if let Some(o) = this.open.iter_mut().find(|o| o.path == file) {
+                        o.preview = false;
+                    }
+                }
+                cx.notify();
+            });
+            self.open[i].view = Some(view);
+            self.open[i]._edits = Some(edits);
+            self.mark(cx);
+        }
+        self.open[i].view.clone()
+    }
+
+    /// Marks the shown file's changed lines in its editor's gutter, from its
+    /// diff.
+    fn mark(&mut self, cx: &mut Context<Self>) {
+        let Some(Ok(lines)) = &self.diff else {
+            return;
+        };
+        let view = (self.selected.as_ref())
+            .and_then(|file| self.open.iter().find(|o| o.path == *file))
+            .and_then(|o| o.view.clone());
+        if let Some(view) = view {
+            let t = Theme::get(cx);
+            let lines = (marks(lines).into_iter())
+                .map(|(lines, mark)| {
+                    let color = match mark {
+                        Mark::Added => t.added,
+                        Mark::Modified => t.modified,
+                        Mark::Deleted => t.deleted,
+                    };
+                    (lines, color)
+                })
+                .collect();
+            view.update(cx, |v, cx| v.mark_lines(lines, cx));
+        }
     }
 
     /// How many files changed in the mode shown, once known: for the tab.
@@ -142,7 +405,8 @@ impl ChangesView {
             self.rebuild();
             match self.selected.clone() {
                 Some(file) => self.show_diff(file, cx),
-                None => self.select_first(cx),
+                None if !self.picked => self.select_first(cx),
+                None => {}
             }
         }
         if std::mem::take(&mut self.again) || mode != self.mode {
@@ -202,6 +466,8 @@ impl ChangesView {
 
     fn select(&mut self, file: String, cx: &mut Context<Self>) {
         self.selected = Some(file.clone());
+        self.picked = true;
+        self.as_diff = None;
         self.diff = None;
         self.show_diff(file, cx);
         cx.notify();
@@ -210,7 +476,7 @@ impl ChangesView {
     fn select_first(&mut self, cx: &mut Context<Self>) {
         if let Some(row) = self.rows.iter().find(|r| r.change.is_some()) {
             let path = row.path.clone();
-            self.select(path, cx);
+            self.show_file(path, false, cx);
         }
     }
 
@@ -231,7 +497,7 @@ impl ChangesView {
         if let Some(&row) = next {
             let path = self.rows[row].path.clone();
             self.tree_scroll.scroll_to_item(row, ScrollStrategy::Center);
-            self.select(path, cx);
+            self.show_file(path, false, cx);
         }
     }
 
@@ -244,6 +510,7 @@ impl ChangesView {
                     if v.selected.as_deref() == Some(&wanted) {
                         let new = !matches!(&v.diff, Some(Ok(_)));
                         v.diff = Some(result);
+                        v.mark(cx);
                         if new {
                             v.diff_scroll.scroll_to_item(0, ScrollStrategy::Top);
                         }
@@ -347,9 +614,26 @@ impl ChangesView {
         self.rows = rows;
     }
 
-    fn key(&mut self, ev: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
+    /// A file clicked, in the tree or the open list: shown, or with a double
+    /// click kept open and shown in its editor, which takes the keys.
+    fn click_file(&mut self, file: String, double: bool, cx: &mut Context<Self>) {
+        self.show_file(file, double, cx);
+        if double {
+            self.as_diff = Some(false);
+            self.focus_file = true;
+        }
+        cx.notify();
+    }
+
+    fn key(&mut self, ev: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let m = ev.keystroke.modifiers;
-        if m.control || m.alt || m.platform {
+        // The tree's keys, not those typed in a file's editor.
+        if m.control || m.alt || m.platform || !self.focus.is_focused(window) {
+            return;
+        }
+        if ev.keystroke.key == "escape" && self.menu.take().is_some() {
+            cx.notify();
+            cx.stop_propagation();
             return;
         }
         match ev.keystroke.key.as_str() {
@@ -430,15 +714,25 @@ impl ChangesView {
                             .text_color(if row.dir { t.faint } else { color })
                             .child(right),
                     )
-                    .on_click(cx.listener(move |v, ev: &gpui::ClickEvent, _, cx| {
-                        if dir {
-                            v.toggle_folder(path.clone(), cx);
-                        } else if ev.click_count() > 1 && !ghost {
-                            cx.emit(OpenFile(path.clone()));
-                        } else {
-                            v.select(path.clone(), cx);
-                        }
-                    }))
+                    .on_click({
+                        let path = path.clone();
+                        cx.listener(move |v, ev: &ClickEvent, _, cx| {
+                            if dir {
+                                v.toggle_folder(path.clone(), cx);
+                            } else {
+                                v.click_file(path.clone(), ev.click_count() > 1, cx);
+                            }
+                        })
+                    })
+                    .when(!dir && !ghost, |d| {
+                        d.on_mouse_down(
+                            MouseButton::Right,
+                            cx.listener(move |v, ev: &MouseDownEvent, _, cx| {
+                                v.menu = Some((path.clone(), ev.position));
+                                cx.notify();
+                            }),
+                        )
+                    })
                     .into_any_element()
             })
             .collect()
@@ -566,27 +860,6 @@ impl ChangesView {
             .text_size(px(12.))
             .child(seg)
             .child(summary)
-            .child(div().flex_1())
-            .child(
-                div()
-                    .id("changed-only")
-                    .flex_none()
-                    .flex()
-                    .items_center()
-                    .gap(px(6.))
-                    .cursor_pointer()
-                    .text_color(t.muted)
-                    .on_click(cx.listener(|v, _, _, cx| v.toggle_changed_only(cx)))
-                    .child(
-                        div()
-                            .size(px(12.))
-                            .rounded(px(3.))
-                            .border_1()
-                            .border_color(if self.changed_only { t.accent } else { t.muted })
-                            .when(self.changed_only, |d| d.bg(t.accent)),
-                    )
-                    .child("Changed only"),
-            )
     }
 
     fn diff_header(&self, t: &Theme, cx: &mut Context<Self>) -> impl IntoElement {
@@ -595,10 +868,13 @@ impl ChangesView {
             Some(Ok(set)) => set.files.iter().find(|f| f.path == file).cloned(),
             _ => None,
         };
-        let open = file.clone();
         let deleted = changed
             .as_ref()
             .is_some_and(|c| c.change == Change::Deleted);
+        let dirty = (self.open.iter())
+            .find(|o| o.path == file)
+            .is_some_and(|o| self.opened_dirty(o, cx));
+        let showing_diff = !self.shows_file();
         div()
             .h(px(32.))
             .flex_none()
@@ -616,36 +892,341 @@ impl ChangesView {
                     .child(c.change.letter())
             }))
             .child(div().min_w_0().truncate().text_color(t.bright).child(file))
+            .when(dirty, |d| d.child(div().text_color(t.text).child("•")))
             .child(div().flex_1())
-            .children(changed.and_then(|c| c.lines).map(|(a, d)| {
+            .children(changed.as_ref().and_then(|c| c.lines).map(|(a, d)| {
                 div()
                     .flex()
                     .gap(px(6.))
                     .child(div().text_color(t.added).child(format!("+{a}")))
                     .child(div().text_color(t.deleted).child(format!("−{d}")))
             }))
-            .when(!deleted, |d| {
+            .when(changed.is_some() && !deleted, |d| {
                 d.child(
                     div()
-                        .id("open-file")
+                        .id("as-diff")
                         .text_size(px(12.))
                         .font_weight(FontWeight::NORMAL)
-                        .text_color(t.muted)
+                        .text_color(if showing_diff { t.accent } else { t.muted })
                         .cursor_pointer()
                         .hover(|s| s.text_color(t.bright))
-                        .on_click(cx.listener(move |_, _, _, cx| cx.emit(OpenFile(open.clone()))))
-                        .child("Open ›"),
+                        .on_click(cx.listener(move |v, _, _, cx| {
+                            v.as_diff = Some(!showing_diff);
+                            cx.notify();
+                        }))
+                        .child("Diff"),
                 )
             })
+    }
+
+    /// Over the tree: its name, folding it, and its two modes.
+    fn tree_header(&self, t: &Theme, cx: &mut Context<Self>) -> impl IntoElement {
+        let mut seg = div()
+            .flex_none()
+            .flex()
+            .border_1()
+            .border_color(t.border)
+            .rounded(px(5.))
+            .overflow_hidden();
+        for (i, (label, changed_only)) in [("Changes", true), ("All files", false)]
+            .into_iter()
+            .enumerate()
+        {
+            let on = self.changed_only == changed_only;
+            seg = seg.child(
+                div()
+                    .id(SharedString::from(format!("tree-mode-{i}")))
+                    .px(px(8.))
+                    .py(px(1.))
+                    .cursor_pointer()
+                    .when(i > 0, |d| d.border_l_1().border_color(t.border))
+                    .text_color(if on { t.bright } else { t.muted })
+                    .when(on, |d| d.bg(t.select))
+                    .when(!on, |d| d.hover(|s| s.bg(t.hover).text_color(t.text)))
+                    .on_click(cx.listener(move |v, _, _, cx| {
+                        if v.changed_only != changed_only {
+                            v.toggle_changed_only(cx);
+                        }
+                    }))
+                    .child(label),
+            );
+        }
+        section_header(t, "tree-fold", "Files", self.tree_folded)
+            .on_click(cx.listener(|v, _, _, cx| {
+                v.tree_folded = !v.tree_folded;
+                cx.notify();
+            }))
+            .child(seg)
+    }
+
+    /// The open files, under the tree.
+    fn open_rows(&self, t: &Theme, cx: &mut Context<Self>) -> Vec<gpui::AnyElement> {
+        (self.open.iter())
+            .enumerate()
+            .map(|(i, o)| {
+                let selected = self.selected.as_deref() == Some(o.path.as_str());
+                let change = self.change_of(&o.path);
+                let (folder, name) = o.path.rsplit_once('/').unwrap_or(("", &o.path));
+                let group = SharedString::from(format!("open-{i}"));
+                let path = o.path.clone();
+                div()
+                    .id(group.clone())
+                    .group(group.clone())
+                    .w_full()
+                    .h(px(ROW))
+                    .flex_none()
+                    .flex()
+                    .items_center()
+                    .gap(px(6.))
+                    .pl(px(10.))
+                    .pr(px(6.))
+                    .text_size(px(12.5))
+                    .cursor_pointer()
+                    .when(selected, |d| d.bg(t.select))
+                    .when(!selected, |d| d.hover(|s| s.bg(t.hover)))
+                    .child(
+                        div()
+                            .w(px(10.))
+                            .flex_none()
+                            .text_size(px(11.))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(change.map_or(t.faint, |c| change_color(t, c)))
+                            .children(change.map(|c| c.letter().to_string())),
+                    )
+                    .child(
+                        div()
+                            .flex_none()
+                            .max_w(gpui::relative(0.6))
+                            .truncate()
+                            .text_color(if selected { t.bright } else { t.text })
+                            .when(o.preview, |d| d.italic())
+                            .child(name.to_string()),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .text_size(px(11.))
+                            .text_color(t.faint)
+                            .child(folder.to_string()),
+                    )
+                    .when(self.opened_dirty(o, cx), |d| {
+                        d.child(div().flex_none().text_color(t.text).child("•"))
+                    })
+                    .child({
+                        let (faint, path) = (t.faint, path.clone());
+                        div()
+                            .id(SharedString::from(format!("open-close-{i}")))
+                            .flex_none()
+                            .px(px(4.))
+                            .rounded(px(3.))
+                            .text_size(px(12.))
+                            .text_color(gpui::transparent_black())
+                            .group_hover(group, move |s| s.text_color(faint))
+                            .hover(|s| s.bg(t.hover))
+                            .child("×")
+                            .on_click(cx.listener(move |v, _, _, cx| {
+                                cx.stop_propagation();
+                                v.close_file(&path, false, cx);
+                            }))
+                    })
+                    .on_click({
+                        let path = path.clone();
+                        cx.listener(move |v, ev: &ClickEvent, _, cx| {
+                            v.click_file(path.clone(), ev.click_count() > 1, cx)
+                        })
+                    })
+                    .on_mouse_up(
+                        MouseButton::Middle,
+                        cx.listener({
+                            let path = path.clone();
+                            move |v, _, _, cx| v.close_file(&path, false, cx)
+                        }),
+                    )
+                    .on_mouse_down(
+                        MouseButton::Right,
+                        cx.listener(move |v, ev: &MouseDownEvent, _, cx| {
+                            v.menu = Some((path.clone(), ev.position));
+                            cx.notify();
+                        }),
+                    )
+                    .into_any_element()
+            })
+            .collect()
+    }
+
+    /// A file's menu: keep it open or close it, or open it in a tab of its
+    /// own.
+    fn file_menu(&self, t: &Theme, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
+        let (file, at) = self.menu.clone()?;
+        let open = self.open.iter().find(|o| o.path == file);
+        let item = |id: &'static str, label: &'static str| {
+            div()
+                .id(id)
+                .px(px(10.))
+                .py(px(5.))
+                .rounded(px(5.))
+                .cursor_pointer()
+                .text_color(t.text)
+                .hover(|s| s.bg(t.hover).text_color(t.bright))
+                .child(label)
+        };
+        let (keep, close, tab) = (file.clone(), file.clone(), file);
+        let menu = div()
+            .min_w(px(170.))
+            .p(px(4.))
+            .flex()
+            .flex_col()
+            .bg(t.raised)
+            .border_1()
+            .border_color(t.border)
+            .rounded(px(8.))
+            .shadow_lg()
+            .text_size(px(12.5))
+            .occlude()
+            .on_mouse_down_out(cx.listener(|v, _, _, cx| {
+                v.menu = None;
+                cx.notify();
+            }))
+            .when(open.is_none_or(|o| o.preview), |m| {
+                m.child(item("file-menu-keep", "Keep open").on_click(cx.listener(
+                    move |v, _, _, cx| {
+                        v.menu = None;
+                        v.show_file(keep.clone(), true, cx);
+                    },
+                )))
+            })
+            .when(open.is_some(), |m| {
+                m.child(item("file-menu-close", "Close").on_click(cx.listener(
+                    move |v, _, _, cx| {
+                        v.menu = None;
+                        v.close_file(&close, false, cx);
+                    },
+                )))
+            })
+            .child(item("file-menu-tab", "Open in a tab").on_click(cx.listener(
+                move |v, _, _, cx| {
+                    v.menu = None;
+                    cx.emit(FilesEvent::OpenInTab(tab.clone()));
+                    cx.notify();
+                },
+            )));
+        Some(deferred(anchored().position(at).child(menu)).into_any_element())
     }
 }
 
 impl Render for ChangesView {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = Theme::get(cx);
-        let diff: gpui::AnyElement = match (&self.selected, &self.diff) {
+        let pane: gpui::AnyElement = match self.shows_file().then(|| self.file_view(window, cx)) {
+            Some(Some(view)) => {
+                if std::mem::take(&mut self.focus_file) {
+                    window.focus(&view.read(cx).focus(cx), cx);
+                }
+                div().flex_1().min_h_0().child(view).into_any_element()
+            }
+            _ => {
+                self.focus_file = false;
+                self.diff_pane(&t, cx)
+            }
+        };
+        let focus_tree = |d: gpui::Stateful<gpui::Div>, cx: &mut Context<Self>| {
+            d.on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|v, _, window, cx| window.focus(&v.focus, cx)),
+            )
+        };
+        let tree = div().id("tree").flex_1().min_h_0().py(px(4.)).child(
+            uniform_list(
+                "tree",
+                self.rows.len(),
+                cx.processor(|v, range, _, cx| v.tree_rows(range, cx)),
+            )
+            .track_scroll(&self.tree_scroll)
+            .size_full(),
+        );
+        let open_header = section_header(&t, "open-fold", "Open", self.open_folded)
+            .on_click(cx.listener(|v, _, _, cx| {
+                v.open_folded = !v.open_folded;
+                cx.notify();
+            }))
+            .child(
+                div()
+                    .text_size(px(11.))
+                    .text_color(t.faint)
+                    .child(self.open.len().to_string()),
+            );
+        let open_list = div()
+            .id("open-files")
+            .flex_none()
+            .when(!self.tree_folded, |d| d.max_h(px(ROW * 7. + 8.)))
+            .when(self.tree_folded, |d| d.flex_1().min_h_0())
+            .overflow_y_scroll()
+            .py(px(4.))
+            .flex()
+            .flex_col()
+            .when(self.open.is_empty(), |d| {
+                d.child(
+                    div()
+                        .px(px(12.))
+                        .py(px(2.))
+                        .text_size(px(12.))
+                        .text_color(t.faint)
+                        .child("A double click keeps a file here."),
+                )
+            })
+            .children(self.open_rows(&t, cx));
+        let panel = div()
+            .id("files-panel")
+            .w(gpui::relative(0.34))
+            .min_w(px(160.))
+            .max_w(px(300.))
+            .flex_none()
+            .flex()
+            .flex_col()
+            .border_r_1()
+            .border_color(t.border)
+            .child(self.tree_header(&t, cx))
+            .when(!self.tree_folded, |d| d.child(tree))
+            .child(open_header.border_t_1())
+            .when(!self.open_folded, |d| d.child(open_list));
+        div()
+            .id("changes")
+            .size_full()
+            .flex()
+            .flex_col()
+            .track_focus(&self.focus)
+            .on_key_down(cx.listener(Self::key))
+            .child(self.mode_bar(&t, cx))
+            .child(
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .flex()
+                    .child(focus_tree(panel, cx))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .flex()
+                            .flex_col()
+                            .when(self.selected.is_some(), |d| {
+                                d.child(self.diff_header(&t, cx))
+                            })
+                            .child(pane),
+                    ),
+            )
+            .children(self.file_menu(&t, cx))
+    }
+}
+
+impl ChangesView {
+    /// The shown file's diff, or why there is none.
+    fn diff_pane(&mut self, t: &Theme, cx: &mut Context<Self>) -> gpui::AnyElement {
+        let diff = match (&self.selected, &self.diff) {
             (None, _) => placeholder(
-                &t,
+                t,
                 match &self.set {
                     Some(Ok(set)) if set.files.is_empty() => {
                         format!("No changes in {} mode.", self.mode.name())
@@ -653,8 +1234,8 @@ impl Render for ChangesView {
                     _ => String::new(),
                 },
             ),
-            (Some(_), None) => placeholder(&t, String::new()),
-            (Some(_), Some(Err(e))) => placeholder(&t, e.clone()),
+            (Some(_), None) => placeholder(t, String::new()),
+            (Some(_), Some(Err(e))) => placeholder(t, e.clone()),
             (Some(file), Some(Ok(lines))) => {
                 let deleted = matches!(
                     &self.set,
@@ -663,7 +1244,7 @@ impl Render for ChangesView {
                 let count = lines.iter().filter(|l| l.kind != LineKind::Header).count();
                 if count == 0 {
                     placeholder(
-                        &t,
+                        t,
                         match deleted {
                             true => "Deleted.".into(),
                             false => format!("No changes in {} mode.", self.mode.name()),
@@ -691,56 +1272,98 @@ impl Render for ChangesView {
             }
         };
         div()
-            .id("changes")
-            .size_full()
+            .id("diff")
+            .flex_1()
+            .min_h_0()
             .flex()
             .flex_col()
-            .track_focus(&self.focus)
-            .on_key_down(cx.listener(Self::key))
             .on_mouse_down(
-                gpui::MouseButton::Left,
-                cx.listener(|v, _, window, cx| {
-                    window.focus(&v.focus, cx);
-                }),
+                MouseButton::Left,
+                cx.listener(|v, _, window, cx| window.focus(&v.focus, cx)),
             )
-            .child(self.mode_bar(&t, cx))
-            .child(
-                div()
-                    .flex_1()
-                    .min_h_0()
-                    .flex()
-                    .child(
-                        div()
-                            .w(gpui::relative(0.34))
-                            .min_w(px(160.))
-                            .max_w(px(300.))
-                            .flex_none()
-                            .border_r_1()
-                            .border_color(t.border)
-                            .py(px(4.))
-                            .child(
-                                uniform_list(
-                                    "tree",
-                                    self.rows.len(),
-                                    cx.processor(|v, range, _, cx| v.tree_rows(range, cx)),
-                                )
-                                .track_scroll(&self.tree_scroll)
-                                .size_full(),
-                            ),
-                    )
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .flex()
-                            .flex_col()
-                            .when(self.selected.is_some(), |d| {
-                                d.child(self.diff_header(&t, cx))
-                            })
-                            .child(diff),
-                    ),
-            )
+            .child(diff)
+            .into_any_element()
     }
+}
+
+/// A section's header in the files panel, folding it with a click.
+fn section_header(
+    t: &Theme,
+    id: &'static str,
+    label: &'static str,
+    folded: bool,
+) -> gpui::Stateful<gpui::Div> {
+    div()
+        .id(id)
+        .h(px(30.))
+        .flex_none()
+        .flex()
+        .items_center()
+        .justify_between()
+        .gap(px(8.))
+        .pl(px(10.))
+        .pr(px(8.))
+        .bg(t.chrome)
+        .border_b_1()
+        .border_color(t.border)
+        .text_size(px(11.5))
+        .font_weight(FontWeight::SEMIBOLD)
+        .text_color(t.muted)
+        .cursor_pointer()
+        .child(format!("{} {label}", if folded { "▸" } else { "▾" }))
+}
+
+/// How lines changed, for the gutter.
+#[derive(Debug, PartialEq)]
+enum Mark {
+    Added,
+    Modified,
+    Deleted,
+}
+
+/// The lines a diff added or changed, by their numbers in the new file from
+/// 1, and where it removed lines, as an empty range before the line after.
+fn marks(lines: &[DiffLine]) -> Vec<(std::ops::Range<u32>, Mark)> {
+    let mut out = Vec::new();
+    let mut removed = 0;
+    let mut added: Option<std::ops::Range<u32>> = None;
+    // The new file's line after the last one seen.
+    let mut next = 1;
+    let flush = |removed: &mut u32,
+                 added: &mut Option<std::ops::Range<u32>>,
+                 next: u32,
+                 out: &mut Vec<(std::ops::Range<u32>, Mark)>| {
+        match (added.take(), *removed) {
+            (Some(lines), 0) => out.push((lines, Mark::Added)),
+            (Some(lines), _) => out.push((lines, Mark::Modified)),
+            (None, n) if n > 0 => out.push((next..next, Mark::Deleted)),
+            (None, _) => {}
+        }
+        *removed = 0;
+    };
+    for line in lines {
+        match line.kind {
+            LineKind::Removed => {
+                if added.is_some() {
+                    flush(&mut removed, &mut added, next, &mut out);
+                }
+                removed += 1;
+            }
+            LineKind::Added => {
+                let n = line.new.unwrap_or(next);
+                added = Some(added.map_or(n..n + 1, |lines| lines.start..n + 1));
+                next = n + 1;
+            }
+            _ => {
+                flush(&mut removed, &mut added, next, &mut out);
+                if let Some(n) = line.new {
+                    next = n + 1;
+                }
+            }
+        }
+    }
+    flush(&mut removed, &mut added, next, &mut out);
+    out
 }
 
 fn placeholder(t: &Theme, text: String) -> gpui::AnyElement {
@@ -757,5 +1380,54 @@ fn change_color(t: &Theme, change: &Change) -> gpui::Hsla {
         Change::Modified => t.modified,
         Change::Deleted => t.deleted,
         Change::Renamed(_) => t.renamed,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn line(kind: LineKind, old: Option<u32>, new: Option<u32>) -> DiffLine {
+        DiffLine {
+            kind,
+            old,
+            new,
+            text: String::new(),
+        }
+    }
+
+    #[test]
+    fn a_diff_marks_lines_added_changed_and_where_lines_went() {
+        use LineKind::*;
+        let lines = vec![
+            line(Hunk, None, None),
+            line(Context, Some(1), Some(1)),
+            // Two lines for one: changed.
+            line(Removed, Some(2), None),
+            line(Added, None, Some(2)),
+            line(Added, None, Some(3)),
+            line(Context, Some(3), Some(4)),
+            // Gone: marked before the line after.
+            line(Removed, Some(4), None),
+            line(Context, Some(5), Some(5)),
+            // New at the end.
+            line(Added, None, Some(6)),
+        ];
+        assert_eq!(
+            marks(&lines),
+            vec![
+                (2..4, Mark::Modified),
+                (5..5, Mark::Deleted),
+                (6..7, Mark::Added),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_new_file_is_added_throughout() {
+        let lines: Vec<DiffLine> = (1..=3)
+            .map(|n| line(LineKind::Added, None, Some(n)))
+            .collect();
+        assert_eq!(marks(&lines), vec![(1..4, Mark::Added)]);
     }
 }

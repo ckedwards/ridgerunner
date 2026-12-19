@@ -17,7 +17,8 @@ use gpui::{
     div, prelude::*, px, uniform_list,
 };
 use gpui_kit::component::input::{
-    Editor, EditorState, InputEvent, ReplaceAll, ReplaceNext, Rope, TabSize,
+    Editor, EditorState, GutterDecoration, GutterDecorationCollection, InputEvent, ReplaceAll,
+    ReplaceNext, Rope, TabSize,
 };
 use proto::{FileText, WriteRefused};
 
@@ -39,6 +40,12 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("ctrl-alt-enter", ReplaceAll, Some("FileView")),
     ]);
 }
+
+/// The browser's engine, which rendered markdown is a page in: the window
+/// sets it, for the files tab's editors.
+pub struct PageEngine(pub Entity<Engine>);
+
+impl gpui::Global for PageEngine {}
 
 /// A link the rendered markdown followed: for the run to open.
 pub struct OpenLink(pub String);
@@ -84,6 +91,10 @@ pub struct FileView {
     _edits: gpui::Subscription,
     _quit: gpui::Subscription,
     _theme: gpui::Subscription,
+    /// The lines changed in the files tab's mode, marked in the gutter: as
+    /// asked for, and as drawn.
+    marked: Vec<(std::ops::Range<u32>, gpui::Hsla)>,
+    marks: Option<GutterDecorationCollection>,
 }
 
 impl FileView {
@@ -159,6 +170,8 @@ impl FileView {
             _edits: edits,
             _quit: quit,
             _theme: cx.observe_global::<Theme>(|this, cx| this.retheme(cx)),
+            marked: Vec::new(),
+            marks: None,
         };
         this.restore_unsaved(window, cx);
         this.read(cx);
@@ -271,6 +284,41 @@ impl FileView {
             .run_script(&crate::markdown::theme_script(&css));
     }
 
+    /// Marks lines in the gutter, by their numbers from 1, each in a color:
+    /// a range of lines added or changed, or an empty range where lines went.
+    /// The marks follow edits until marked again.
+    pub fn mark_lines(&mut self, lines: Vec<(std::ops::Range<u32>, gpui::Hsla)>, cx: &mut App) {
+        self.marked = lines;
+        // Before the file is read, the lines aren't there to mark.
+        if self.base.is_some() {
+            self.draw_marks(cx);
+        }
+    }
+
+    fn draw_marks(&mut self, cx: &mut App) {
+        let text = self.editor.read(cx).value();
+        // Where each line starts, and the end, for the line after the last.
+        let starts: Vec<usize> = std::iter::once(0)
+            .chain(text.match_indices('\n').map(|(i, _)| i + 1))
+            .chain(std::iter::once(text.len()))
+            .collect();
+        let at = |line: u32| starts[(line.max(1) as usize - 1).min(starts.len() - 1)];
+        let marks: Vec<GutterDecoration> = (self.marked.iter())
+            .map(|(lines, color)| {
+                GutterDecoration::new(at(lines.start)..at(lines.end)).with_color(*color)
+            })
+            .collect();
+        match &self.marks {
+            Some(collection) => collection.set(marks, cx),
+            None => {
+                let collection = self.editor.update(cx, |e, cx| {
+                    e.create_gutter_decorations_collection(marks, cx)
+                });
+                self.marks = Some(collection);
+            }
+        }
+    }
+
     /// The buffer has edits not saved.
     pub fn dirty(&self) -> bool {
         self.dirty
@@ -337,6 +385,9 @@ impl FileView {
         self.dirty = false;
         self.forget_unsaved();
         self.update_page(cx);
+        if first {
+            self.draw_marks(cx);
+        }
     }
 
     fn save(&mut self, _: &Save, _: &mut Window, cx: &mut Context<Self>) {
