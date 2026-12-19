@@ -584,6 +584,10 @@ One toggle, three comparisons:
   with its changed lines marked in the editor's gutter: added, changed, and where lines went,
   in the badges' colors. "Diff" over it switches. A file unchanged is always itself, and a
   deleted one always its diff.
+- **Sticky lines,** as in VS Code: as a file scrolls, the first line of each scope the top is
+  inside (a function, a block, an element) stays pinned over it, up to five, outermost first,
+  from the editor's own fold ranges. A click on one scrolls to it. A diff pins the line of the
+  hunk the top is in, which carries git's context: the function or heading it's in.
 - **The open files:** one click shows a file and puts it in the list in italics, until the next
   click replaces it; a double click, or an edit, keeps it, and a double click puts the cursor in
   it. A file closes from its × or a middle click. A right click on a file offers to keep it, to
@@ -1084,6 +1088,7 @@ one 908-byte version from January 2021, a library only, with no command and no r
 | 2026-12-19 | Tabs out of sight show by a thin scrollbar along the row's bottom while the mouse is over it, as VS Code's, its thumb draggable. Rejected after trying: fading the row out at an end with tabs past it. A tab dragged within 48 pixels of an end, or past it, scrolls the row, faster nearer the end |
 | 2026-12-19 | The app's text fields (a tab's name, the new branch, the SSH host, the folder and the browser's filter) are gpui-component's single-line input, for selection, the clipboard, undo and input methods, in place of fields drawn by hand. Its cursor is a blaze-orange bar, the editor's with it, in place of the half-cell block |
 | 2026-12-19 | A folder's branch is asked again when its `HEAD` changes, and its pull request with it, rather than once a minute; the branch had been asked only when the run opened |
+| 2026-12-19 | Files have VS Code's sticky lines, up to five, from the editor's fold ranges, as gpui-component's editor has none; a diff pins its current hunk's line. Breadcrumbs, the other part of VS Code's header, left out |
 
 ## References
 

@@ -16,9 +16,10 @@ use gpui::{
     AnyWindowHandle, App, Context, Entity, FocusHandle, Focusable, KeyBinding, Window, actions,
     div, prelude::*, px, uniform_list,
 };
+use gpui_kit::component::highlighter::SyntaxHighlighter;
 use gpui_kit::component::input::{
     Editor, EditorState, GutterDecoration, GutterDecorationCollection, InputEvent, ReplaceAll,
-    ReplaceNext, Rope, TabSize,
+    ReplaceNext, Rope, RopeExt, TabSize,
 };
 use proto::{FileText, WriteRefused};
 
@@ -95,6 +96,24 @@ pub struct FileView {
     /// asked for, and as drawn.
     marked: Vec<(std::ops::Range<u32>, gpui::Hsla)>,
     marks: Option<GutterDecorationCollection>,
+    /// The file's language, as the editor highlights it.
+    language: &'static str,
+    /// The lines pinned over the editor as it scrolls, by their index, with
+    /// their text as highlighted; and how far it's scrolled sideways.
+    sticky: Vec<Pinned>,
+    sticky_x: f32,
+    /// Highlights the pinned lines, made when first needed.
+    sticky_highlighter: Option<SyntaxHighlighter>,
+    _scroll: gpui::Subscription,
+}
+
+/// A line pinned over the editor.
+struct Pinned {
+    line: usize,
+    /// As in the buffer, to tell when it's edited.
+    source: String,
+    text: gpui::SharedString,
+    styles: Vec<(std::ops::Range<usize>, gpui::HighlightStyle)>,
 }
 
 impl FileView {
@@ -136,6 +155,8 @@ impl FileView {
             this.keep_now(cx);
             async {}
         });
+        // Its scrolling moves the pinned lines.
+        let scroll = cx.observe(&editor, |this, _, cx| this.follow_scroll(cx));
         let key = state::unsaved_key(&host.read(cx).target.to_string(), &path);
         let folder = (host.read(cx).target.hops.is_empty())
             .then(|| path.rsplit_once('/').map(|(f, _)| f.to_string()))
@@ -172,6 +193,11 @@ impl FileView {
             _theme: cx.observe_global::<Theme>(|this, cx| this.retheme(cx)),
             marked: Vec::new(),
             marks: None,
+            language,
+            sticky: Vec::new(),
+            sticky_x: 0.,
+            sticky_highlighter: None,
+            _scroll: scroll,
         };
         this.restore_unsaved(window, cx);
         this.read(cx);
@@ -278,10 +304,141 @@ impl FileView {
 
     /// Restyles the rendered page in the theme now in use, in place.
     fn retheme(&mut self, cx: &mut Context<Self>) {
+        // Highlighted again in the new colors.
+        self.sticky.clear();
+        self.follow_scroll(cx);
         let Some(page) = &self.page else { return };
         let css = Theme::get(cx).page_css();
         page.read(cx)
             .run_script(&crate::markdown::theme_script(&css));
+    }
+
+    /// Pins the first lines of the scopes the top of the editor is in, as
+    /// it scrolls: redrawn only when they change, or it scrolls sideways
+    /// under them.
+    fn follow_scroll(&mut self, cx: &mut Context<Self>) {
+        let e = self.editor.read(cx);
+        let shown = self.diff.is_none() && self.rendered != Some(true);
+        let (Some(height), true) = (e.line_height(), shown) else {
+            if !self.sticky.is_empty() {
+                self.sticky.clear();
+                cx.notify();
+            }
+            return;
+        };
+        let rows = e.display_map().display_row_count();
+        let top = match rows {
+            0 => 0,
+            _ => {
+                let row = (-e.scroll_y_f64() / f64::from(f32::from(height))).max(0.) as usize;
+                e.display_map()
+                    .display_row_to_buffer_line(row.min(rows - 1))
+            }
+        };
+        let lines = crate::sticky::lines(e.fold_candidates(), top, crate::sticky::MOST);
+        let sources: Vec<(usize, String)> = (lines.iter())
+            .map(|&line| (line, e.text().slice_line(line).to_string()))
+            .collect();
+        let x = f32::from(e.scroll_offset().x);
+        let same = sources.len() == self.sticky.len()
+            && (sources.iter().zip(&self.sticky)).all(|((l, s), p)| *l == p.line && *s == p.source);
+        if same && x == self.sticky_x {
+            return;
+        }
+        if !same {
+            let language = self.language;
+            let highlighter = self
+                .sticky_highlighter
+                .get_or_insert_with(|| SyntaxHighlighter::new(language));
+            self.sticky = (sources.into_iter())
+                .map(|(line, source)| {
+                    let (text, styles) = crate::sticky::highlight(highlighter, &source, cx);
+                    Pinned {
+                        line,
+                        source,
+                        text,
+                        styles,
+                    }
+                })
+                .collect();
+        }
+        self.sticky_x = x;
+        cx.notify();
+    }
+
+    /// Scrolls to a pinned line, clicked: it comes to just under the lines
+    /// pinned over it.
+    fn scroll_to_pinned(&mut self, at: usize, cx: &mut Context<Self>) {
+        let Some(line) = self.sticky.get(at).map(|p| p.line) else {
+            return;
+        };
+        self.editor.update(cx, |e, cx| {
+            let Some(height) = e.line_height() else {
+                return;
+            };
+            let row = e
+                .display_map()
+                .buffer_line_to_display_row(line)
+                .saturating_sub(at);
+            e.set_scroll_y_f64(-(row as f64) * f64::from(f32::from(height)), cx);
+        });
+    }
+
+    /// The pinned lines, over the editor's top: each with its number, and
+    /// its text where the editor draws text, scrolled sideways with it.
+    fn sticky_lines(&self, t: &Theme, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
+        if self.sticky.is_empty() {
+            return None;
+        }
+        let e = self.editor.read(cx);
+        let height = e.line_height()?;
+        let origin = e.text_origin_offset().unwrap_or(px(0.));
+        let numbers = e.line_number_width().min(origin);
+        let rows = self.sticky.iter().enumerate().map(|(at, pinned)| {
+            div()
+                .id(("sticky", at))
+                .h(height)
+                .flex()
+                .items_center()
+                .whitespace_nowrap()
+                .cursor_pointer()
+                .hover(|s| s.bg(t.hover))
+                .on_click(cx.listener(move |this, _, _, cx| this.scroll_to_pinned(at, cx)))
+                .child(
+                    div()
+                        .w(numbers)
+                        .flex_none()
+                        .flex()
+                        .justify_end()
+                        .text_color(t.faint)
+                        .child((pinned.line + 1).to_string()),
+                )
+                .child(div().w(origin - numbers).flex_none())
+                .child(
+                    div().flex_1().min_w_0().overflow_hidden().child(
+                        div().ml(px(self.sticky_x)).child(
+                            gpui::StyledText::new(pinned.text.clone())
+                                .with_highlights(pinned.styles.clone()),
+                        ),
+                    ),
+                )
+        });
+        Some(
+            div()
+                .absolute()
+                .top_0()
+                .left_0()
+                .right_0()
+                .bg(t.bg)
+                .border_b_1()
+                .border_color(t.border)
+                .shadow_sm()
+                .font_family(crate::theme::mono())
+                .text_size(px(12.))
+                .text_color(t.text)
+                .children(rows)
+                .into_any_element(),
+        )
     }
 
     /// Marks lines in the gutter, by their numbers from 1, each in a color:
@@ -655,10 +812,19 @@ impl Render for FileView {
                     .into_any_element()
             }
             (None, Some(true)) => div().flex_1().min_h_0().children(page).into_any_element(),
-            _ => Editor::new(&self.editor)
-                .bordered(false)
-                .readonly(!editable)
+            _ => div()
+                .relative()
                 .flex_1()
+                .min_h_0()
+                .flex()
+                .flex_col()
+                .child(
+                    Editor::new(&self.editor)
+                        .bordered(false)
+                        .readonly(!editable)
+                        .flex_1(),
+                )
+                .children(self.sticky_lines(&t, cx))
                 .into_any_element(),
         };
         // Code's characters stay as typed: two characters stay two.

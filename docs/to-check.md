@@ -184,6 +184,18 @@ seen or clicked.
       anything.
 - [ ] **The sizes** are the same in every run and come back after a restart.
 
+## Sticky lines
+
+Built and type-checked, with tests for which lines are pinned; none was seen.
+
+- [ ] **Scrolling a long file** (Rust, a big HTML page) pins its enclosing lines at the top, as
+      VS Code does, highlighted like the editor, with their numbers lined up with its gutter.
+- [ ] **Scrolling sideways** moves the pinned lines' text with the editor's.
+- [ ] **A click on a pinned line** scrolls to it, just under the lines pinned over it.
+- [ ] **A diff scrolled into a hunk** pins that hunk's `@@` line, with the function git names;
+      a click on it goes to the hunk's top.
+- [ ] **Markdown shown rendered,** and the unsaved-edits comparison, have none.
+
 ## The agent sidebar
 
 - [ ] **⇥ closes it** whatever has the focus, and ⇤ opens it with the agent focused.

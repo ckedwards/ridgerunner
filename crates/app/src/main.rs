@@ -18,6 +18,7 @@ mod markdown;
 mod memory;
 mod split;
 mod state;
+mod sticky;
 mod theme;
 mod window;
 mod workspace;

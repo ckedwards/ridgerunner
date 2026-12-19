@@ -1331,7 +1331,7 @@ impl ChangesView {
                         .enumerate()
                         .max_by_key(|(_, l)| l.text.len())
                         .map(|(i, _)| i);
-                    uniform_list(
+                    let list = uniform_list(
                         "diff",
                         count,
                         cx.processor(|v, range, _, cx| v.diff_rows(range, cx)),
@@ -1341,8 +1341,50 @@ impl ChangesView {
                     )
                     .with_width_from_item(widest)
                     .track_scroll(&self.diff_scroll)
-                    .flex_1()
-                    .into_any_element()
+                    .flex_1();
+                    // The hunk the top is in, its line pinned over it, with
+                    // git's context: the function or heading it's in.
+                    let offset = self.diff_scroll.0.borrow().base_handle.offset();
+                    let top = (f32::from(-offset.y) / LINE).max(0.) as usize;
+                    let hunk = crate::sticky::hunk(
+                        (lines.iter())
+                            .filter(|l| l.kind != LineKind::Header)
+                            .map(|l| l.kind == LineKind::Hunk),
+                        top,
+                    );
+                    let pinned = hunk.map(|row| {
+                        div()
+                            .id("diff-pinned")
+                            .absolute()
+                            .top_0()
+                            .left_0()
+                            .right_0()
+                            .overflow_hidden()
+                            .bg(t.bg)
+                            .border_b_1()
+                            .border_color(t.border)
+                            .shadow_sm()
+                            .cursor_pointer()
+                            .hover(|s| s.bg(t.hover))
+                            .on_click(cx.listener(move |v, _, _, cx| {
+                                v.diff_scroll.scroll_to_item(row, ScrollStrategy::Top);
+                                cx.notify();
+                            }))
+                            .child(
+                                div()
+                                    .ml(offset.x)
+                                    .children(self.diff_rows(row..row + 1, cx)),
+                            )
+                    });
+                    div()
+                        .relative()
+                        .flex_1()
+                        .min_h_0()
+                        .flex()
+                        .flex_col()
+                        .child(list)
+                        .children(pinned)
+                        .into_any_element()
                 }
             }
         };
