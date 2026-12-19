@@ -211,7 +211,8 @@ General:
 A workspace is a host and a path: a folder on this machine or an SSH host, opened plain or in
 its devcontainer, or a running container. A run is an agent working in it, in the workspace's
 checkout as it is or in a new worktree on a branch of its own, with its terminals, files and
-browser pages. A small project has one run; a main project has several.
+browser pages. A small project has one run; a main project has several. A run follows the
+worktree its agent is working in, and walks its branch's stack, as in [Stacks](#stacks).
 
 ### Adding a workspace
 
@@ -620,13 +621,65 @@ checks and, for a stack, its place in the stack.
   failed, ● how many are still running. Clicking it opens the page in a tab, or shows the tab
   it is already in.
 - **Right base for local changes:** the files tab's Branch mode compares against the pull
-  request's base, which in a stack is the branch below, not the trunk. Of the base's local
-  branch and the remote's, it compares from the nearer merge-base: the branch below is often
-  ahead of what was pushed, and the trunk behind what was fetched.
-- **Hands off the branches:** the app never rebases, restacks or merges. That stays with
-  `gh stack` or whichever stacking tool is in use, run in a terminal.
+  request's base, which in a stack is the branch below, not the trunk; before there is a pull
+  request, against the branch below in its stack. Of the base's local branch and the
+  remote's, it compares from the nearer merge-base: the branch below is often ahead of what
+  was pushed, and the trunk behind what was fetched.
+- **Hands off the history:** the app moves along a stack and adds to it, as in
+  [Stacks](#stacks), but never rebases, restacks or merges. That stays with `gh stack`, run in
+  a terminal.
 - **Sign-in:** the pull request is looked up through `gh`, so the app stores no tokens. The
   browser tab keeps its own GitHub session.
+
+### Stacks
+
+A stack is a chain of branches, each a pull request on the one below, as `gh stack` makes
+them and GitHub's stacked pull requests show them: a "1/2" on the page, and a list from the
+top branch down to the trunk.
+
+- **One run per stack:** the run's worktree walks the stack, checking out the branch above or
+  below in place, rather than a run for each branch. Its files tab, Branch mode's base and
+  pull request follow the branch checked out, as they already do after a checkout.
+- **Up, down and a new branch, from the app or the agent:** the app has controls that run
+  `gh stack up`, `gh stack down` and `gh stack add <name>` in the run's worktree. The agent
+  runs `gh stack` in its terminal as it likes, making new stacks among other things, and the
+  app follows wherever it leaves the worktree.
+- **Where the run is:** its branch's place in the stack, counted from the bottom as GitHub
+  counts it ("1/2"), with the controls. For now they sit beside the pull request in the tab
+  row; how they look isn't designed yet.
+- **The pull request tab follows the run:** when the run's branch changes, up or down the
+  stack or a new branch, from the app or the agent, its open pull request tab goes to the new
+  branch's pull request.
+- **The page doesn't move the run:** going to another pull request of the stack on GitHub's
+  page, from its stack menu or Shift+J and Shift+K, only changes the page. The run stays on
+  its branch.
+- **Needs rebase:** a branch that doesn't hold the tip of the branch below, because the
+  branch below moved or was merged, is marked on the run, so its changes aren't mistaken for
+  the branch's own. The rebase itself stays with `gh stack rebase` in a terminal.
+- **Read from `gh stack`'s own file:** `ridged` reads `.git/gh-stack` in the repository's git
+  directory, which lists each stack's trunk and its branches from the bottom, and watches it
+  with the branches. It works out "needs rebase" itself with git, rather than running
+  `gh stack view --json`, which costs a process and can reach GitHub, on every look. A host
+  without `gh stack`, or a branch in no stack, has no controls, and its base is the pull
+  request's or the default branch, as before. A branch added to the stack only on GitHub
+  ("Add to stack") reaches the file with `gh stack sync`; until then the pull request's base
+  still gives Branch mode the branch below.
+
+### The run follows its agent
+
+A run points at the worktree its agent is working in. When the agent moves into another
+worktree of the workspace's repository, the run moves with it: its files tab, its watch, its
+pull request and its new shells. That's for one agent working in one worktree; subagents and
+edits across many worktrees don't move it.
+
+- **From Claude Code's hooks:** the app's hooks include `CwdChanged`, which fires when a
+  command in the main conversation changes its folder, never for a subagent's, and gives the
+  new one. `ridged hook` passes it on, and the app moves the run when the new folder is in
+  another worktree of the repository, at that worktree's top. A folder outside every worktree
+  of the repository doesn't move it.
+- **Kept with the layout,** so a restart reopens the run on the worktree it had moved to.
+- **Isn't designed yet:** which worktree closing the run asks about once it has moved, the one
+  it was started in or the one it's in, and whether the app's own new worktree is kept.
 
 ## Editing
 
@@ -1096,6 +1149,11 @@ one 908-byte version from January 2021, a library only, with no command and no r
 | 2026-12-19 | The app's text fields (a tab's name, the new branch, the SSH host, the folder and the browser's filter) are gpui-component's single-line input, for selection, the clipboard, undo and input methods, in place of fields drawn by hand. Its cursor is a blaze-orange bar, the editor's with it, in place of the half-cell block |
 | 2026-12-19 | A folder's branch is asked again when its `HEAD` changes, and its pull request with it, rather than once a minute; the branch had been asked only when the run opened |
 | 2026-12-19 | Files have VS Code's sticky lines, up to five, from the editor's fold ranges, as gpui-component's editor has none; a diff pins its current hunk's line. Breadcrumbs, the other part of VS Code's header, left out |
+| 2026-12-19 | A run is one stack: its worktree walks the stack, checking out the branch above or below in place. Rejected: a run for each branch of a stack |
+| 2026-12-19 | The app moves a run up and down its stack and adds a branch on top, through `gh stack`, and the agent can do the same and make new stacks in its terminal, the app following. In place of the app keeping its hands off the branches; it still never rebases, restacks or merges |
+| 2026-12-19 | A run's pull request tab follows the run up and down its stack; moving along the stack on GitHub's page doesn't move the run |
+| 2026-12-19 | A run follows the worktree its agent is working in, when that's one worktree; subagents and edits across many worktrees don't move it |
+| 2026-12-19 | Before a pull request, Branch mode compares with the branch below in its stack; a branch that needs rebasing on the one below is marked on the run, with its place in the stack |
 
 ## References
 
