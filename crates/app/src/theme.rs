@@ -30,23 +30,6 @@ impl Pair {
         Pair::Wool,
         Pair::Contrast,
     ];
-
-    pub fn label(self) -> &'static str {
-        match self {
-            Pair::House => "House",
-            Pair::Warm => "Warm",
-            Pair::Green => "Green",
-            Pair::Bloom => "Bloom",
-            Pair::Wool => "Wool",
-            Pair::Contrast => "Contrast",
-        }
-    }
-
-    /// Its two themes' names, dark first.
-    pub fn names(self) -> (&'static str, &'static str) {
-        let i = self as usize * 2;
-        (DEFS[i].name, DEFS[i + 1].name)
-    }
 }
 
 #[derive(Clone, Copy)]
@@ -787,10 +770,11 @@ mod tests {
             assert!(Theme::new(pair, true).dark);
             assert!(!Theme::new(pair, false).dark);
         }
-        assert_eq!(Pair::Warm.names(), ("Brown Mountain", "Sourwood"));
+        assert_eq!(Theme::new(Pair::Warm, true).name, "Brown Mountain");
+        assert_eq!(Theme::new(Pair::Warm, false).name, "Sourwood");
         assert_eq!(
-            Pair::Contrast.names(),
-            ("High Contrast", "High Contrast Light")
+            Theme::new(Pair::Contrast, false).name,
+            "High Contrast Light"
         );
     }
 

@@ -21,11 +21,17 @@ was wrong, if anything.
 
 Opened by a test hack; the keys and clicks are untried.
 
-- [ ] **Ctrl+,** and the gear open the dialog; ↑↓ move, ←→ and Space change, Esc closes.
-- [ ] **Theme:** each pair applies at once, by click and by ←→, and Appearance's note names
-      its two themes.
-- [ ] **Appearance:** Light and Dark apply at once; System follows the desktop again, within
-      the pair chosen.
+- [ ] **Ctrl+,** and the gear open the dialog; ↑↓ move, ←→ and Space change, Tab switches
+      between General and Themes, Esc closes.
+- [ ] **The themes' grid:** clicking a cell uses that theme at once and rings it, whatever the
+      system's setting, and Reset to system appears; Reset goes back to Dark or Light, as
+      the desktop's set, hides, and leaves no theme ringed or marked. A hack clicked; real clicks are
+      untried.
+- [ ] **The grid's keys:** ↑↓←→ move through the cells, ↑ from the top row reaches Reset when
+      it shows, Space or Enter uses a cell or resets, and the grid scrolls to keep the cell in
+      view.
+- [ ] **The grid's scrollbar** drags, and its thumb follows the wheel; the dialog keeps its
+      size between the tabs. A hack scrolled it; a drag is untried.
 - [ ] **Scrollback:** a new shell after a change keeps that many lines.
 - [ ] **New containers get:** the new-run dialog's second page starts from them.
 

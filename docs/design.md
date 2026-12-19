@@ -113,7 +113,8 @@ When a run that isn't on screen needs you, or finishes:
 ### Themes
 
 Twelve themes, in six pairs of a dark one and a light one. The app follows the system's setting
-within its pair, and switches when it changes; a setting picks light or dark instead.
+within its pair, and switches when it changes; choosing a theme in the settings uses it instead,
+until Reset, which goes back to Dark and Light.
 
 | Dark | Light |
 |---|---|
@@ -136,8 +137,9 @@ within its pair, and switches when it changes; a setting picks light or dark ins
 - **What a theme covers:** the window, the terminals' palette, code and diff highlighting, and
   markdown. Browser pages are told which one is in use (`prefers-color-scheme`), and a page that
   supports it follows.
-- **The setting:** the pair is one setting, and System, Light or Dark another, so the app can
-  keep following the system whichever pair is chosen.
+- **The setting:** the state keeps the pair, and System, Light or Dark. It starts at the first
+  pair and System: Dark or Light, as the system's set. Clicking a theme sets its pair and Light
+  or Dark, and Reset goes back to the start.
 - **How it's built:** the twelve are copied into `crates/app/src/theme.rs`, where a test checks
   them against `themes.js`, and the colors `themes.js` works out (the changes view's, the selected
   row) are worked out there by the same rule. Code is highlighted in the theme's terminal colors,
@@ -171,11 +173,24 @@ on one page (`identity/index.html`), with the files.
 ### Settings
 
 One dialog, opened with Ctrl+, or the gear at the end of the title bar, with every setting the
-design names and no others. A change applies at once and is kept in the state file. ↑ and ↓
-move between them; ← and → or Space change one; Esc closes.
+design names and no others, in two tabs: General and Themes. A change applies at once and is
+kept in the state file. ↑ and ↓ move between them; ← and → or Space change one; Tab switches
+tabs; Esc closes.
 
-- **Theme:** House, Warm, Green, Bloom, Wool or Contrast: the pair of themes.
-- **Appearance:** System, Light or Dark: which of the pair.
+Both tabs are the same size, so switching doesn't move the dialog.
+
+Themes:
+
+- **The themes:** the twelve in a grid two wide, dark beside light, a pair to a row, scrolled
+  with a scrollbar that always shows. Each is shown as a small window drawn in its colors
+  (title bar, runs, a terminal's lines and a diff, a button), with its name. The app follows
+  the system's light or dark to start; clicking a theme uses it whatever the system's setting.
+  The arrows move through the grid; Space or Enter uses one.
+- **Reset to system:** over the grid, once a theme has been clicked, with its place kept when
+  it's hidden: back to Dark or Light, as the system's set.
+
+General:
+
 - **Sounds:** on or off.
 - **Scrollback:** 5,000, 10,000, 50,000 or 100,000 lines, for terminals opened after.
 - **New containers get:** the shared Claude Code sign-in, the SSH agent, `gh`'s sign-in; the
@@ -1013,6 +1028,9 @@ one 908-byte version from January 2021, a library only, with no command and no r
 | 2026-12-19 | National Park for headings, Atkinson Hyperlegible Next for the interface, JetBrains Mono for terminals and code |
 | 2026-12-19 | The settings offer the themes as a pair, beside System, Light or Dark. Rejected: one list of the twelve, which would end following the system |
 | 2026-12-19 | The fonts are bundled with the app, so it looks the same with nothing installed. Rejected: using them only where they are installed |
+| 2026-12-19 | The themes have a tab of their own in the settings: the twelve in a grid two wide, each shown by drawing the app's parts in its colors, with its name, and clicking one changes the app's theme. In place of the row of six pairs |
+| 2026-12-19 | No System, Light or Dark choice in the settings: the app follows the system until a theme is clicked, and a Reset button, whose place is kept while it's hidden, goes back to following it. The settings' tabs are one size, and the themes' grid has a scrollbar |
+| 2026-12-19 | Reset goes back to Dark and Light, as the system's set, not to the pair of the theme last clicked |
 | 2026-12-19 | Terminals fall back to a bundled Symbols Nerd Font Mono for icons, so a prompt's icons show with nothing installed and with any `RIDGE_FONT`. Rejected: bundling JetBrains Mono's Nerd Font build, three times the size, in place of the identity's JetBrains Mono |
 | 2026-12-19 | A run's tabs close from a × on each, and rename from a double click; a right click opens a menu with both. A name given is kept with the layout |
 | 2026-12-19 | The changes tab is the files tab: its tree shows Changes or All files, and a changed file is its diff, or itself with its changed lines in the gutter. Picked from mockups over a separate files tab, a folder column beside every tab, and going to files by name only |

@@ -1,27 +1,98 @@
-//! The settings dialog: one card, opened with Ctrl+, or the gear in the
-//! title bar. A change applies at once and is saved with the state.
+//! The settings dialog: one card in two tabs, opened with Ctrl+, or the gear
+//! in the title bar. A change applies at once and is saved with the state.
+//!
+//! General holds the settings that are a choice or a box to tick; Themes
+//! holds the twelve themes in a grid, dark beside light, each drawn as a
+//! small window in its own colors. The app follows the system's light or
+//! dark until a theme is clicked, and again after Reset. Both tabs are the
+//! same size, so switching doesn't move the dialog.
 
 use super::*;
 use crate::state::{Appearance, SCROLLBACKS};
 use crate::theme::Pair;
+use gpui::ScrollHandle;
+use gpui_kit::component::scroll::{Scrollbar, ScrollbarMode};
 
-/// The rows, in order, for the keys.
-const THEME: usize = 0;
-const APPEARANCE: usize = 1;
-const SOUNDS: usize = 2;
-const SCROLLBACK: usize = 3;
-const CLAUDE: usize = 4;
-const SSH_AGENT: usize = 5;
-const GH: usize = 6;
-const WORKTREE: usize = 7;
-const ROWS: usize = 8;
+/// General's settings, by number.
+const SOUNDS: usize = 0;
+const SCROLLBACK: usize = 1;
+const CLAUDE: usize = 2;
+const SSH_AGENT: usize = 3;
+const GH: usize = 4;
+const WORKTREE: usize = 5;
 
-const APPEARANCES: [Appearance; 3] = [Appearance::System, Appearance::Light, Appearance::Dark];
+/// General's rows, in order, for the keys.
+const GENERAL: [usize; 6] = [SOUNDS, SCROLLBACK, CLAUDE, SSH_AGENT, GH, WORKTREE];
+
+/// The grid's cells: a pair to a row, dark then light.
+const CELLS: usize = Pair::ALL.len() * 2;
+
 const WORKTREES: [Option<bool>; 3] = [None, Some(false), Some(true)];
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Tab {
+    General,
+    Themes,
+}
+
+/// What the keys are on: a setting's row, a theme's cell, or Reset.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Pick {
+    Setting(usize),
+    Theme(usize),
+    Reset,
+}
+
+/// The open dialog.
+pub(super) struct Settings {
+    tab: Tab,
+    pick: Pick,
+    /// The grid, kept scrolled to the picked cell.
+    scroll: ScrollHandle,
+    /// The keys have moved since the last click: only then is what they're
+    /// on marked, so a click leaves nothing that looks selected.
+    keys: bool,
+}
+
+/// A cell's pair and whether it's the dark one.
+fn cell(index: usize) -> (Pair, bool) {
+    (Pair::ALL[index / 2], index % 2 == 0)
+}
+
+/// The cell of the theme in use.
+fn cell_of(t: &Theme) -> usize {
+    (0..CELLS)
+        .find(|&i| {
+            let (pair, dark) = cell(i);
+            Theme::new(pair, dark).name == t.name
+        })
+        .unwrap_or(0)
+}
 
 impl Root {
     pub(super) fn open_settings(&mut self, cx: &mut Context<Self>) {
-        self.settings = Some(THEME);
+        self.settings = Some(Settings {
+            tab: Tab::General,
+            pick: Pick::Setting(GENERAL[0]),
+            scroll: ScrollHandle::new(),
+            keys: false,
+        });
+        cx.notify();
+    }
+
+    fn settings_tab(&mut self, tab: Tab, cx: &mut Context<Self>) {
+        let Some(settings) = &mut self.settings else {
+            return;
+        };
+        settings.tab = tab;
+        settings.pick = match tab {
+            Tab::General => Pick::Setting(GENERAL[0]),
+            Tab::Themes => {
+                let at = cell_of(&Theme::get(cx));
+                settings.scroll.scroll_to_item(at / 2);
+                Pick::Theme(at)
+            }
+        };
         cx.notify();
     }
 
@@ -55,23 +126,43 @@ impl Root {
         cx.notify();
     }
 
-    /// A row's choice by index, or a checkbox flipped.
-    fn set_setting(
-        &mut self,
-        row: usize,
-        index: usize,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        match row {
-            THEME => {
-                self.theme_pair = Pair::ALL[index % Pair::ALL.len()];
-                self.apply_theme(window, cx);
-            }
-            APPEARANCE => {
-                self.appearance = APPEARANCES[index % APPEARANCES.len()];
-                self.apply_theme(window, cx);
-            }
+    /// A theme from the grid, used whatever the system's light or dark.
+    fn pick_theme(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let (pair, dark) = cell(index);
+        self.theme_pair = pair;
+        self.appearance = if dark {
+            Appearance::Dark
+        } else {
+            Appearance::Light
+        };
+        if let Some(settings) = &mut self.settings {
+            settings.pick = Pick::Theme(index);
+        }
+        self.apply_theme(window, cx);
+        self.save(cx);
+        cx.notify();
+    }
+
+    /// Back to the default: Dark or Light, as the system's set.
+    fn reset_theme(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.theme_pair = Pair::default();
+        self.appearance = Appearance::System;
+        self.apply_theme(window, cx);
+        if let Some(settings) = &mut self.settings {
+            settings.pick = Pick::Theme(cell_of(&Theme::get(cx)));
+        }
+        self.save(cx);
+        cx.notify();
+    }
+
+    /// The default: no theme chosen, and Dark or Light as the system's set.
+    fn follows_system(&self) -> bool {
+        self.appearance == Appearance::System && self.theme_pair == Pair::default()
+    }
+
+    /// A setting's choice by index, or a checkbox flipped.
+    fn set_setting(&mut self, setting: usize, index: usize, cx: &mut Context<Self>) {
+        match setting {
             SOUNDS => self.sounds = !self.sounds,
             SCROLLBACK => {
                 self.scrollback = SCROLLBACKS[index % SCROLLBACKS.len()];
@@ -83,27 +174,17 @@ impl Root {
             WORKTREE => self.close_removes_worktree = WORKTREES[index % WORKTREES.len()],
             _ => {}
         }
+        if let Some(settings) = &mut self.settings {
+            settings.pick = Pick::Setting(setting);
+        }
         self.save(cx);
         cx.notify();
     }
 
-    /// A row's choice moved by `step`, or its checkbox flipped.
-    fn step_setting(
-        &mut self,
-        row: usize,
-        step: isize,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    /// A setting's choice moved by `step`, or its checkbox flipped.
+    fn step_setting(&mut self, setting: usize, step: isize, cx: &mut Context<Self>) {
         let moved = |at: usize, n: usize| (at as isize + step).rem_euclid(n as isize) as usize;
-        let index = match row {
-            THEME => moved(self.theme_pair as usize, Pair::ALL.len()),
-            APPEARANCE => moved(
-                (APPEARANCES.iter())
-                    .position(|c| *c == self.appearance)
-                    .unwrap_or(0),
-                APPEARANCES.len(),
-            ),
+        let index = match setting {
             SCROLLBACK => {
                 let at = SCROLLBACKS
                     .iter()
@@ -119,7 +200,7 @@ impl Root {
             }
             _ => 0,
         };
-        self.set_setting(row, index, window, cx);
+        self.set_setting(setting, index, cx);
     }
 
     pub(super) fn settings_key(
@@ -128,179 +209,130 @@ impl Root {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(row) = self.settings else { return };
-        match ev.keystroke.key.as_str() {
+        let Some(settings) = &mut self.settings else {
+            return;
+        };
+        settings.keys = true;
+        let (tab, pick) = (settings.tab, settings.pick);
+        let key = ev.keystroke.key.as_str();
+        match key {
             "escape" => {
                 self.settings = None;
                 self.focus_active(window, cx);
             }
-            "up" => self.settings = Some((row + ROWS - 1) % ROWS),
-            "down" | "tab" => self.settings = Some((row + 1) % ROWS),
-            "left" => self.step_setting(row, -1, window, cx),
-            "right" | "space" | "enter" => self.step_setting(row, 1, window, cx),
-            _ => {}
+            "tab" => {
+                let other = match tab {
+                    Tab::General => Tab::Themes,
+                    Tab::Themes => Tab::General,
+                };
+                self.settings_tab(other, cx);
+            }
+            _ => match (tab, pick) {
+                (Tab::General, Pick::Setting(setting)) => {
+                    let at = GENERAL.iter().position(|s| *s == setting).unwrap_or(0);
+                    let n = GENERAL.len();
+                    match key {
+                        "up" => self.move_pick(Pick::Setting(GENERAL[(at + n - 1) % n])),
+                        "down" => self.move_pick(Pick::Setting(GENERAL[(at + 1) % n])),
+                        "left" => self.step_setting(setting, -1, cx),
+                        "right" | "space" | "enter" => self.step_setting(setting, 1, cx),
+                        _ => {}
+                    }
+                }
+                (Tab::Themes, Pick::Reset) => match key {
+                    "down" => self.move_pick(Pick::Theme(cell_of(&Theme::get(cx)))),
+                    "space" | "enter" => self.reset_theme(window, cx),
+                    _ => {}
+                },
+                (Tab::Themes, Pick::Theme(at)) => match key {
+                    // Reset, when a theme has been clicked.
+                    "up" if at < 2 && !self.follows_system() => self.move_pick(Pick::Reset),
+                    "up" if at < 2 => {}
+                    "up" => self.move_pick(Pick::Theme(at - 2)),
+                    "down" if at + 2 < CELLS => self.move_pick(Pick::Theme(at + 2)),
+                    "left" | "right" => self.move_pick(Pick::Theme(at ^ 1)),
+                    "space" | "enter" => self.pick_theme(at, window, cx),
+                    _ => {}
+                },
+                (Tab::General, _) | (Tab::Themes, Pick::Setting(_)) => {}
+            },
         }
         cx.notify();
     }
 
-    pub(super) fn settings_dialog(&self, t: &Theme, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let picked = self.settings?;
-        let t = *t;
-        let row = |i: usize, label: &'static str, cx: &mut Context<Self>| {
-            div()
-                .id(SharedString::from(format!("setting-{i}")))
-                .flex()
-                .items_center()
-                .gap(px(12.))
-                .px(px(10.))
-                .py(px(6.))
-                .rounded(px(6.))
-                .when(picked == i, |d| d.bg(t.hover))
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    this.settings = Some(i);
-                    cx.notify();
-                }))
-                .child(
-                    div()
-                        .w(px(160.))
-                        .flex_none()
-                        .text_color(t.muted)
-                        .child(label),
-                )
-        };
-        let segment = |r: usize, labels: &[&'static str], on: usize, cx: &mut Context<Self>| {
-            let mut seg = div()
-                .flex_none()
-                .flex()
-                .border_1()
-                .border_color(t.border)
-                .rounded(px(6.))
-                .overflow_hidden();
-            for (i, label) in labels.iter().enumerate() {
-                seg = seg.child(
-                    div()
-                        .id(SharedString::from(format!("setting-{r}-{i}")))
-                        .px(px(10.))
-                        .py(px(3.))
-                        .text_size(px(12.))
-                        .cursor_pointer()
-                        .when(i > 0, |d| d.border_l_1().border_color(t.border))
-                        .text_color(if i == on { t.bright } else { t.muted })
-                        .when(i == on, |d| d.bg(t.select))
-                        .when(i != on, |d| d.hover(|s| s.bg(t.hover).text_color(t.text)))
-                        .on_click(cx.listener(move |this, _, window, cx| {
-                            this.settings = Some(r);
-                            this.set_setting(r, i, window, cx);
-                        }))
-                        .child(*label),
-                );
+    /// A click, after which nothing is marked as where the keys are.
+    fn clicked(&mut self) {
+        if let Some(settings) = &mut self.settings {
+            settings.keys = false;
+        }
+    }
+
+    /// The keys moved to a row or a cell, scrolled into view.
+    fn move_pick(&mut self, pick: Pick) {
+        if let Some(settings) = &mut self.settings {
+            settings.pick = pick;
+            if let Pick::Theme(at) = pick {
+                settings.scroll.scroll_to_item(at / 2);
             }
-            seg
-        };
-        let check = |r: usize, on: bool, label: &'static str, cx: &mut Context<Self>| {
+        }
+    }
+
+    pub(super) fn settings_dialog(
+        &self,
+        t: &Theme,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let settings = self.settings.as_ref()?;
+        let t = *t;
+        let tab_button = |tab: Tab, label: &'static str, cx: &mut Context<Self>| {
+            let on = settings.tab == tab;
             div()
-                .id(SharedString::from(format!("setting-{r}-check")))
-                .flex()
-                .items_center()
-                .gap(px(8.))
+                .id(label)
+                .pb(px(6.))
+                .border_b_2()
+                .border_color(if on {
+                    t.accent
+                } else {
+                    gpui::transparent_black()
+                })
+                .text_color(if on { t.bright } else { t.muted })
                 .cursor_pointer()
-                .on_click(cx.listener(move |this, _, window, cx| {
-                    this.settings = Some(r);
-                    this.set_setting(r, 0, window, cx);
-                }))
-                .child(
-                    div()
-                        .size(px(10.))
-                        .flex_none()
-                        .rounded(px(2.))
-                        .border_1()
-                        .border_color(if on { t.accent } else { t.muted })
-                        .when(on, |d| d.bg(t.accent)),
-                )
-                .child(div().text_color(t.text).child(label))
+                .when(!on, |d| d.hover(|s| s.text_color(t.text)))
+                .on_click(cx.listener(move |this, _, _, cx| this.settings_tab(tab, cx)))
+                .child(label)
         };
-        let appearance_at = (APPEARANCES.iter())
-            .position(|c| *c == self.appearance)
-            .unwrap_or(0);
-        let pairs = Pair::ALL.map(Pair::label);
-        let (dark_name, light_name) = self.theme_pair.names();
-        let scroll_at = SCROLLBACKS
-            .iter()
-            .position(|s| *s == self.scrollback)
-            .unwrap_or(1);
-        let tree_at = (WORKTREES.iter())
-            .position(|w| *w == self.close_removes_worktree)
-            .unwrap_or(0);
-        let c = self.container_defaults;
-        let card = dialog_card(&t, 600.)
+        let tabs = div()
+            .flex()
+            .gap(px(18.))
+            .border_b_1()
+            .border_color(t.border)
+            .child(tab_button(Tab::General, "General", cx))
+            .child(tab_button(Tab::Themes, "Themes", cx));
+        let page = match settings.tab {
+            Tab::General => self.general_page(&t, settings.pick, cx),
+            Tab::Themes => self.themes_page(&t, settings, cx),
+        };
+        // One height for both tabs, so switching doesn't move the dialog: as
+        // much of the window as the rest of it leaves, up to the whole grid.
+        let height = (window.viewport_size().height - px(250.))
+            .min(px(640.))
+            .max(px(260.));
+        let page = div().h(height).min_h_0().flex().flex_col().child(page);
+        let hint = match settings.tab {
+            Tab::General => "↑↓ moves · ←→ or Space changes · Tab switches tabs · Esc closes",
+            Tab::Themes => "Arrows move · Space or Enter uses one · Tab switches tabs · Esc closes",
+        };
+        let card = dialog_card(&t, 680.)
             .text_size(px(13.))
             .child(dialog_title(&t, "Settings"))
-            .child(row(THEME, "Theme", cx).child(segment(
-                THEME,
-                &pairs,
-                self.theme_pair as usize,
-                cx,
-            )))
-            .child(
-                row(APPEARANCE, "Appearance", cx)
-                    .child(segment(
-                        APPEARANCE,
-                        &["System", "Light", "Dark"],
-                        appearance_at,
-                        cx,
-                    ))
-                    .child(
-                        div()
-                            .text_size(px(12.))
-                            .text_color(t.faint)
-                            .child(format!("{dark_name} and {light_name}")),
-                    ),
-            )
-            .child(row(SOUNDS, "Sounds", cx).child(check(
-                SOUNDS,
-                self.sounds,
-                "For runs off screen that need you or finish",
-                cx,
-            )))
-            .child(
-                row(SCROLLBACK, "Scrollback", cx)
-                    .child(segment(
-                        SCROLLBACK,
-                        &["5,000", "10,000", "50,000", "100,000"],
-                        scroll_at,
-                        cx,
-                    ))
-                    .child(
-                        div()
-                            .text_size(px(12.))
-                            .text_color(t.faint)
-                            .child("lines, new terminals"),
-                    ),
-            )
-            .child(row(CLAUDE, "New containers get", cx).child(check(
-                CLAUDE,
-                c.claude,
-                "The shared Claude Code sign-in",
-                cx,
-            )))
-            .child(row(SSH_AGENT, "", cx).child(check(SSH_AGENT, c.ssh_agent, "The SSH agent", cx)))
-            .child(row(GH, "", cx).child(check(GH, c.gh, "gh's sign-in", cx)))
-            .child(row(WORKTREE, "Closing a run's worktree", cx).child(segment(
-                WORKTREE,
-                &["Ask", "Keep", "Remove"],
-                tree_at,
-                cx,
-            )))
+            .child(tabs)
+            .child(page)
             .child(
                 div()
                     .flex()
                     .items_center()
-                    .child(
-                        div()
-                            .text_color(t.faint)
-                            .text_size(px(12.))
-                            .child("↑↓ moves · ←→ or Space changes · Esc closes"),
-                    )
+                    .child(div().text_color(t.faint).text_size(px(12.)).child(hint))
                     .child(div().flex_1())
                     .child(
                         button(&t, "settings-done", "Done", true).on_click(cx.listener(
@@ -313,5 +345,399 @@ impl Root {
                     ),
             );
         Some(overlay(card))
+    }
+
+    /// A setting's row: its label, then what's added to it.
+    fn setting_row(
+        &self,
+        t: &Theme,
+        pick: Pick,
+        setting: usize,
+        label: &'static str,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        div()
+            .id(SharedString::from(format!("setting-{setting}")))
+            .flex()
+            .items_center()
+            .gap(px(12.))
+            .px(px(10.))
+            .py(px(6.))
+            .rounded(px(6.))
+            .when(pick == Pick::Setting(setting), |d| d.bg(t.hover))
+            .on_click(cx.listener(move |this, _, _, cx| {
+                this.move_pick(Pick::Setting(setting));
+                cx.notify();
+            }))
+            .child(
+                div()
+                    .w(px(160.))
+                    .flex_none()
+                    .text_color(t.muted)
+                    .child(label),
+            )
+    }
+
+    /// A choice of several, side by side.
+    fn segment(
+        &self,
+        t: &Theme,
+        setting: usize,
+        labels: &[&'static str],
+        on: usize,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let mut seg = div()
+            .flex_none()
+            .flex()
+            .border_1()
+            .border_color(t.border)
+            .rounded(px(6.))
+            .overflow_hidden();
+        for (i, label) in labels.iter().enumerate() {
+            seg = seg.child(
+                div()
+                    .id(SharedString::from(format!("setting-{setting}-{i}")))
+                    .px(px(10.))
+                    .py(px(3.))
+                    .text_size(px(12.))
+                    .cursor_pointer()
+                    .when(i > 0, |d| d.border_l_1().border_color(t.border))
+                    .text_color(if i == on { t.bright } else { t.muted })
+                    .when(i == on, |d| d.bg(t.select))
+                    .when(i != on, |d| d.hover(|s| s.bg(t.hover).text_color(t.text)))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.set_setting(setting, i, cx);
+                    }))
+                    .child(*label),
+            );
+        }
+        seg
+    }
+
+    fn general_page(&self, t: &Theme, pick: Pick, cx: &mut Context<Self>) -> Div {
+        let t = *t;
+        let check = |setting: usize, on: bool, label: &'static str, cx: &mut Context<Self>| {
+            div()
+                .id(SharedString::from(format!("setting-{setting}-check")))
+                .flex()
+                .items_center()
+                .gap(px(8.))
+                .cursor_pointer()
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.set_setting(setting, 0, cx);
+                }))
+                .child(
+                    div()
+                        .size(px(10.))
+                        .flex_none()
+                        .rounded(px(2.))
+                        .border_1()
+                        .border_color(if on { t.accent } else { t.muted })
+                        .when(on, |d| d.bg(t.accent)),
+                )
+                .child(div().text_color(t.text).child(label))
+        };
+        let scroll_at = SCROLLBACKS
+            .iter()
+            .position(|s| *s == self.scrollback)
+            .unwrap_or(1);
+        let tree_at = (WORKTREES.iter())
+            .position(|w| *w == self.close_removes_worktree)
+            .unwrap_or(0);
+        let c = self.container_defaults;
+        let row =
+            |setting, label, cx: &mut Context<Self>| self.setting_row(&t, pick, setting, label, cx);
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(12.))
+            .child(row(SOUNDS, "Sounds", cx).child(check(
+                SOUNDS,
+                self.sounds,
+                "For runs off screen that need you or finish",
+                cx,
+            )))
+            .child({
+                let seg = self.segment(
+                    &t,
+                    SCROLLBACK,
+                    &["5,000", "10,000", "50,000", "100,000"],
+                    scroll_at,
+                    cx,
+                );
+                row(SCROLLBACK, "Scrollback", cx).child(seg).child(
+                    div()
+                        .text_size(px(12.))
+                        .text_color(t.faint)
+                        .child("lines, new terminals"),
+                )
+            })
+            .child(row(CLAUDE, "New containers get", cx).child(check(
+                CLAUDE,
+                c.claude,
+                "The shared Claude Code sign-in",
+                cx,
+            )))
+            .child(row(SSH_AGENT, "", cx).child(check(SSH_AGENT, c.ssh_agent, "The SSH agent", cx)))
+            .child(row(GH, "", cx).child(check(GH, c.gh, "gh's sign-in", cx)))
+            .child({
+                let seg = self.segment(&t, WORKTREE, &["Ask", "Keep", "Remove"], tree_at, cx);
+                row(WORKTREE, "Closing a run's worktree", cx).child(seg)
+            })
+    }
+
+    fn themes_page(&self, t: &Theme, settings: &Settings, cx: &mut Context<Self>) -> Div {
+        let t = *t;
+        // A theme is ringed only while it's chosen over the system's.
+        let chosen = (self.appearance != Appearance::System).then(|| cell_of(&t));
+        let following = self.follows_system();
+        let note = if following {
+            let pair = Pair::default();
+            format!(
+                "Following the system: {} when it's dark, {} when it's light",
+                Theme::new(pair, true).name,
+                Theme::new(pair, false).name
+            )
+        } else if self.appearance == Appearance::System {
+            // Only from a state saved before themes were chosen by clicking.
+            format!("{}, as the system's set", t.name)
+        } else {
+            format!("{}, whatever the system's setting", t.name)
+        };
+        // Its place is kept while it's hidden, so the grid stays put.
+        let reset = button(&t, "theme-reset", "Reset to system", false)
+            .flex_none()
+            .when(settings.keys && settings.pick == Pick::Reset, |d| {
+                d.bg(t.hover)
+            })
+            .when(following, |d| d.invisible())
+            .when(!following, |d| {
+                d.on_click(cx.listener(|this, _, window, cx| {
+                    this.clicked();
+                    this.reset_theme(window, cx)
+                }))
+            });
+        let header = |label: &'static str| {
+            div()
+                .flex_1()
+                .px(px(4.))
+                .text_size(px(12.))
+                .text_color(t.faint)
+                .child(label)
+        };
+        let mut grid = div()
+            .id("theme-grid")
+            .size_full()
+            .track_scroll(&settings.scroll)
+            .overflow_y_scroll()
+            .flex()
+            .flex_col()
+            .gap(px(8.))
+            // A gutter for the scrollbar.
+            .pr(px(14.));
+        for row in 0..Pair::ALL.len() {
+            let mut cells = div().flex_none().flex().gap(px(10.));
+            for at in [row * 2, row * 2 + 1] {
+                let (pair, dark) = cell(at);
+                let theme = Theme::new(pair, dark);
+                let picked = settings.keys && settings.pick == Pick::Theme(at);
+                cells = cells.child(
+                    theme_cell(&t, &theme, chosen == Some(at), picked)
+                        .id(SharedString::from(format!("theme-{at}")))
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.clicked();
+                            this.pick_theme(at, window, cx);
+                        })),
+                );
+            }
+            grid = grid.child(cells);
+        }
+        // Beside the grid rather than in it, so it stays put as the rows
+        // scroll; always shown, so it's plain there's more below.
+        let grid = div().relative().flex_1().min_h_0().child(grid).child(
+            Scrollbar::vertical(&settings.scroll)
+                .id("theme-grid-scrollbar")
+                .mode(ScrollbarMode::Always),
+        );
+        div()
+            .flex_1()
+            .min_h_0()
+            .flex()
+            .flex_col()
+            .gap(px(10.))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(12.))
+                    .child(
+                        div()
+                            .flex_1()
+                            .text_size(px(12.))
+                            .text_color(t.muted)
+                            .child(note),
+                    )
+                    .child(reset),
+            )
+            .child(
+                div()
+                    .flex()
+                    .gap(px(10.))
+                    .pr(px(14.))
+                    .child(header("Dark"))
+                    .child(header("Light")),
+            )
+            .child(grid)
+    }
+}
+
+/// A theme's cell: a small window drawn in its colors, with its name. Ringed
+/// in the accent when it's chosen over the system's; `picked` is where the
+/// keys are.
+fn theme_cell(t: &Theme, s: &Theme, chosen: bool, picked: bool) -> Div {
+    let line = |text: &'static str, color: Hsla| {
+        div()
+            .px(px(4.))
+            .rounded(px(2.))
+            .text_color(color)
+            .child(text)
+    };
+    let run = |state: Hsla, name: &'static str, on: bool| {
+        div()
+            .flex()
+            .items_center()
+            .gap(px(5.))
+            .px(px(5.))
+            .py(px(1.))
+            .rounded(px(3.))
+            .when(on, |d| d.bg(s.select))
+            .text_color(if on { s.bright } else { s.muted })
+            .child(div().size(px(5.)).flex_none().rounded_full().bg(state))
+            .child(name)
+    };
+    let tab = |name: &'static str, on: bool| {
+        div()
+            .px(px(6.))
+            .h_full()
+            .flex()
+            .items_center()
+            .border_b_1()
+            .border_color(if on {
+                s.accent
+            } else {
+                gpui::transparent_black()
+            })
+            .when(on, |d| d.bg(s.raised))
+            .text_color(if on { s.bright } else { s.muted })
+            .child(name)
+    };
+    let title_bar = div()
+        .h(px(18.))
+        .flex()
+        .items_center()
+        .gap(px(2.))
+        .pl(px(6.))
+        .bg(s.chrome)
+        .border_b_1()
+        .border_color(s.border)
+        .text_size(px(9.))
+        .child(div().size(px(6.)).mr(px(4.)).rounded(px(1.)).bg(s.blaze))
+        .child(tab("api", true))
+        .child(tab("web", false));
+    let sidebar = div()
+        .w(px(84.))
+        .flex_none()
+        .flex()
+        .flex_col()
+        .gap(px(2.))
+        .p(px(4.))
+        .bg(s.chrome)
+        .border_r_1()
+        .border_color(s.border)
+        .text_size(px(9.))
+        .child(run(s.input, "review", true))
+        .child(run(s.working, "tests", false))
+        .child(run(s.done, "docs", false));
+    let terminal = div()
+        .flex_1()
+        .flex()
+        .flex_col()
+        .gap(px(1.))
+        .p(px(4.))
+        .font_family(theme::mono())
+        .text_size(px(9.))
+        .line_height(px(12.))
+        .child(
+            div()
+                .flex()
+                .px(px(4.))
+                .child(div().text_color(s.accent).child("❯ "))
+                .child(div().text_color(s.text).child("cargo test")),
+        )
+        .child(line("+ fn ridge() {", s.added).bg(s.added_bg))
+        .child(line("- fn hollow() {", s.deleted).bg(s.deleted_bg))
+        .child(line("~ src/trail.rs", s.modified));
+    let name_bar = div()
+        .flex()
+        .items_center()
+        .px(px(8.))
+        .py(px(4.))
+        .bg(s.raised)
+        .border_t_1()
+        .border_color(s.border)
+        .child(div().text_size(px(12.)).text_color(s.bright).child(s.name))
+        .child(div().flex_1())
+        .child(
+            div()
+                .px(px(6.))
+                .rounded(px(3.))
+                .bg(s.accent)
+                .text_color(s.bg)
+                .text_size(px(10.))
+                .child("Run"),
+        );
+    div()
+        .flex_1()
+        .flex_basis(px(0.))
+        .p(px(2.))
+        .rounded(px(9.))
+        .border_2()
+        .border_color(if chosen {
+            t.accent
+        } else {
+            gpui::transparent_black()
+        })
+        .cursor_pointer()
+        .when(picked, |d| d.bg(t.hover))
+        .hover(|d| d.bg(t.hover))
+        .child(
+            div()
+                .flex()
+                .flex_col()
+                .rounded(px(6.))
+                .overflow_hidden()
+                .border_1()
+                .border_color(s.border)
+                .bg(s.bg)
+                .child(title_bar)
+                .child(div().h(px(56.)).flex().child(sidebar).child(terminal))
+                .child(name_bar),
+        )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn each_cell_is_its_own_theme() {
+        for at in 0..CELLS {
+            let (pair, dark) = cell(at);
+            assert_eq!(cell_of(&Theme::new(pair, dark)), at);
+        }
+        // Dark on the left, light on the right.
+        assert!(Theme::new(cell(0).0, cell(0).1).dark);
+        assert!(!Theme::new(cell(1).0, cell(1).1).dark);
     }
 }

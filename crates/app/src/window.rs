@@ -76,8 +76,8 @@ pub struct Root {
     scrollback: u32,
     /// What a new worktree's container gets, to start.
     container_defaults: Credentials,
-    /// The settings dialog, open, with its picked row.
-    settings: Option<usize>,
+    /// The settings dialog, when open.
+    settings: Option<settings::Settings>,
     /// The agents' pages, driven through WebDriver.
     agent_browser: agent_browser::AgentBrowser,
     /// The window, for what arrives outside a render: an agent's page.
@@ -2022,7 +2022,7 @@ impl Render for Root {
             .children(self.add_workspace_dialog(&t, cx))
             .children(self.close_dialog(&t, cx))
             .children(self.discard_dialog(&t, cx))
-            .children(self.settings_dialog(&t, cx))
+            .children(self.settings_dialog(&t, window, cx))
             .children(self.tab_menu(&t, cx))
     }
 }
