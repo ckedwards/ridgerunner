@@ -6,6 +6,7 @@ use crate::changes::ChangesView;
 use crate::file::FileView;
 use crate::host::Host;
 use crate::link::{Hop, Target};
+use crate::state::{SavedRun, SavedTab, from_epoch, to_epoch};
 use gpui::{App, AppContext, Entity};
 use proto::{AgentState, Container};
 use serde::{Deserialize, Serialize};
@@ -16,7 +17,31 @@ use term::{Colors, TerminalView};
 /// Code, with hooks that report its state to `ridged`, which put
 /// `RIDGED` and `RIDGE_SESSION` in the session's environment. The hooks
 /// add to the user's own; outside a session they do nothing.
-pub fn agent_command() -> String {
+/// Starts the agent in conversation `id`: resumed if it has one under that
+/// id, as after a restart, else new. Claude Code keeps each conversation in
+/// its config folder as `projects/<folder>/<id>.jsonl`, written once the
+/// first prompt is sent; `--resume` before then fails, and `--session-id`
+/// after it. The choice is made by `sh`, whatever the user's shell.
+pub fn agent_command(id: &str) -> String {
+    let settings = format!("--settings {}", quote(&hooks()));
+    let script = format!(
+        r#"if [ -e "${{CLAUDE_CONFIG_DIR:-$HOME/.claude}}"/projects/*/{id}.jsonl ]; then exec claude --resume {id} {settings}; else exec claude --session-id {id} {settings}; fi"#
+    );
+    format!("sh -c {}", quote(&script))
+}
+
+/// One word for any shell: single quotes, a quote inside as `'\''`.
+fn quote(s: &str) -> String {
+    format!("'{}'", s.replace('\'', r"'\''"))
+}
+
+/// A new conversation's id.
+pub fn new_conversation() -> String {
+    uuid::Uuid::new_v4().to_string()
+}
+
+/// The settings that add the app's hooks, as JSON.
+fn hooks() -> String {
     let hook = |word: &str| {
         format!(
             r#"[{{"hooks":[{{"type":"command","command":"\"${{RIDGED:-true}}\" hook {word}","timeout":5}}]}}]"#
@@ -40,7 +65,7 @@ pub fn agent_command() -> String {
         .iter()
         .map(|(event, entry)| format!(r#""{event}":{entry}"#))
         .collect();
-    format!(r#"claude --settings '{{"hooks":{{{}}}}}'"#, hooks.join(","))
+    format!(r#"{{"hooks":{{{}}}}}"#, hooks.join(","))
 }
 
 pub struct Workspace {
@@ -68,6 +93,8 @@ pub struct Pending {
     pub credentials: Credentials,
     /// It didn't come up: why.
     pub error: Option<String>,
+    /// What was saved of it, to restore it with once up.
+    pub saved: SavedRun,
 }
 
 /// Where a run's terminals live: the workspace's host and the run's folder,
@@ -129,6 +156,8 @@ pub struct Run {
     pub path: String,
     pub place: Place,
     pub agent: Terminal,
+    /// The agent's conversation, to resume it by.
+    pub conversation: String,
     /// The changes tab, first among the run's tabs.
     pub changes: Entity<ChangesView>,
     /// The changes tab is shown, rather than the active one of `tabs`.
@@ -173,10 +202,11 @@ pub struct Terminal {
 #[derive(Clone)]
 pub enum Tab {
     Terminal(Terminal),
-    /// A file of the run's worktree, by its path in it.
+    /// A file of the run's worktree, by its path in it, with its view once
+    /// shown.
     File {
         path: String,
-        view: Entity<FileView>,
+        view: Option<Entity<FileView>>,
     },
 }
 
@@ -232,12 +262,25 @@ impl Workspace {
             .chain(self.pending.iter().map(|p| p.id))
             .max()
             .map_or(1, |id| id + 1);
-        self.open_run(id, path, place, colors, cx);
+        self.open_run(id, path, place, None, colors, cx);
     }
 
-    /// A run with its agent and one shell, under the id that names its
-    /// sessions: a saved run's id attaches to the sessions `ridged` kept.
-    pub fn open_run(&mut self, id: u32, path: String, place: Place, colors: Colors, cx: &mut App) {
+    /// A run under the id that names its sessions: a new one, with its agent
+    /// and one shell, or a saved one, with its tabs, attaching to the
+    /// sessions `ridged` kept. Those it lost start when the run is shown.
+    pub fn open_run(
+        &mut self,
+        id: u32,
+        path: String,
+        place: Place,
+        saved: Option<SavedRun>,
+        colors: Colors,
+        cx: &mut App,
+    ) {
+        let restoring = saved.is_some();
+        let conversation = (saved.as_ref())
+            .and_then(|s| s.conversation.clone())
+            .unwrap_or_else(new_conversation);
         if path != self.path {
             self.host
                 .update(cx, |host, _| host.watch_branch(path.clone()));
@@ -247,7 +290,8 @@ impl Workspace {
             &self.path,
             id,
             "agent",
-            Some(agent_command()),
+            Some(agent_command(&conversation)),
+            restoring,
             colors,
             cx,
         );
@@ -262,6 +306,7 @@ impl Workspace {
             path,
             place,
             agent,
+            conversation,
             changes,
             showing_changes: false,
             tabs: Vec::new(),
@@ -269,7 +314,30 @@ impl Workspace {
             next_shell: 1,
             seen: None,
         };
-        run.add_shell(&self.path, colors, cx);
+        match saved {
+            Some(SavedRun {
+                tabs: Some(tabs),
+                active_tab,
+                showing_changes,
+                seen,
+                ..
+            }) => {
+                for tab in tabs {
+                    match tab {
+                        SavedTab::Shell(n) => run.open_shell(&self.path, n, true, colors, cx),
+                        SavedTab::File(path) => run.tabs.push(Tab::File { path, view: None }),
+                    }
+                }
+                run.active_tab = active_tab.min(run.tabs.len().saturating_sub(1));
+                run.showing_changes = showing_changes || run.tabs.is_empty();
+                run.seen = seen.map(from_epoch);
+            }
+            Some(saved) => {
+                run.open_shell(&self.path, 1, true, colors, cx);
+                run.seen = saved.seen.map(from_epoch);
+            }
+            None => run.add_shell(&self.path, colors, cx),
+        }
         // In id order: runs restored as their containers come up arrive in
         // any order.
         let at = self.runs.partition_point(|r| r.id < id);
@@ -335,12 +403,51 @@ impl Workspace {
             None => {
                 let (root, full) = (run.path.clone(), format!("{}/{file}", run.path));
                 let view = cx.new(|cx| FileView::new(host, root, full, window, cx));
-                run.tabs.push(Tab::File { path: file, view });
+                run.tabs.push(Tab::File {
+                    path: file,
+                    view: Some(view),
+                });
                 run.tabs.len() - 1
             }
         };
         run.active_tab = index;
         run.showing_changes = false;
+    }
+
+    /// The active run is on screen: the sessions `ridged` lost start again,
+    /// and the shown file tab gets its view.
+    pub fn show_active(&mut self, window: &mut gpui::Window, cx: &mut App) {
+        let host = self.host.clone();
+        let Some(run) = self.runs.get_mut(self.active_run) else {
+            return;
+        };
+        let sessions: Vec<String> = std::iter::once(run.agent.session.clone())
+            .chain(run.tabs.iter().filter_map(|t| match t {
+                Tab::Terminal(t) => Some(t.session.clone()),
+                Tab::File { .. } => None,
+            }))
+            .collect();
+        let asleep = sessions
+            .iter()
+            .any(|s| run.place.host.read(cx).session(s).is_some_and(|s| s.asleep));
+        if asleep {
+            run.place.host.update(cx, |h, _| {
+                for session in &sessions {
+                    h.wake(session);
+                }
+            });
+        }
+        if run.showing_changes {
+            return;
+        }
+        if let Some(Tab::File {
+            path,
+            view: view @ None,
+        }) = run.tabs.get_mut(run.active_tab)
+        {
+            let (root, full) = (run.path.clone(), format!("{}/{path}", run.path));
+            *view = Some(cx.new(|cx| FileView::new(host, root, full, window, cx)));
+        }
     }
 
     /// How many runs need you, and whether one finished unseen.
@@ -374,18 +481,63 @@ impl Workspace {
 
 impl Run {
     fn add_shell(&mut self, workspace: &str, colors: Colors, cx: &mut App) {
-        let n = self.next_shell;
-        self.next_shell += 1;
+        self.open_shell(workspace, self.next_shell, false, colors, cx);
+        self.active_tab = self.tabs.len() - 1;
+        self.showing_changes = false;
+    }
+
+    /// Shell `n`, at the end of the tabs: attaching only, for a saved run.
+    fn open_shell(
+        &mut self,
+        workspace: &str,
+        n: u32,
+        attach_only: bool,
+        colors: Colors,
+        cx: &mut App,
+    ) {
+        self.next_shell = self.next_shell.max(n + 1);
         let name = format!("shell{n}");
-        let mut tab = open(&self.place, workspace, self.id, &name, None, colors, cx);
+        let mut tab = open(
+            &self.place,
+            workspace,
+            self.id,
+            &name,
+            None,
+            attach_only,
+            colors,
+            cx,
+        );
         tab.title = if n == 1 {
             "shell".into()
         } else {
             format!("shell {n}")
         };
         self.tabs.push(Tab::Terminal(tab));
-        self.active_tab = self.tabs.len() - 1;
-        self.showing_changes = false;
+    }
+
+    /// What the state file keeps of it.
+    pub fn saved(&self) -> SavedRun {
+        SavedRun {
+            id: self.id,
+            path: self.path.clone(),
+            container: self.place.container.as_ref().map(|(_, c)| *c),
+            conversation: Some(self.conversation.clone()),
+            tabs: Some(
+                (self.tabs.iter())
+                    .map(|t| match t {
+                        Tab::Terminal(t) => SavedTab::Shell(
+                            (t.session.rsplit("/shell").next())
+                                .and_then(|n| n.parse().ok())
+                                .unwrap_or(1),
+                        ),
+                        Tab::File { path, .. } => SavedTab::File(path.clone()),
+                    })
+                    .collect(),
+            ),
+            active_tab: self.active_tab,
+            showing_changes: self.showing_changes,
+            seen: self.seen.map(to_epoch),
+        }
     }
 
     pub fn active(&self) -> Option<&Tab> {
@@ -421,6 +573,7 @@ fn open(
     run: u32,
     what: &str,
     command: Option<String>,
+    attach_only: bool,
     colors: Colors,
     cx: &mut App,
 ) -> Terminal {
@@ -431,6 +584,7 @@ fn open(
             place.cwd.clone(),
             command,
             place.env.clone(),
+            attach_only,
             colors,
             cx,
         )
@@ -447,13 +601,62 @@ mod tests {
     use super::*;
 
     #[test]
-    fn agent_hooks_are_one_shell_word_of_json() {
-        let command = agent_command();
-        let json = command
-            .strip_prefix("claude --settings '")
-            .and_then(|rest| rest.strip_suffix('\''))
-            .unwrap();
+    fn agent_hooks_are_json_without_quotes_to_break() {
+        let json = hooks();
         assert!(!json.contains('\''));
         assert!(json.contains(r#""Stop":[{"hooks":[{"type":"command","command":"\"${RIDGED:-true}\" hook done","timeout":5}]}]"#));
+    }
+
+    /// The command through a shell, as a session's login shell runs it,
+    /// with a `claude` that prints its arguments.
+    fn run_agent(shell: &str, config: &std::path::Path) -> String {
+        let bin = config.join("bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        let fake = bin.join("claude");
+        std::fs::write(&fake, "#!/bin/sh\nprintf '%s\\n' \"$@\"\n").unwrap();
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let out = std::process::Command::new(shell)
+            .arg("-c")
+            .arg(agent_command("1234-abcd"))
+            .env("PATH", format!("{}:/usr/bin:/bin", bin.display()))
+            .env("CLAUDE_CONFIG_DIR", config)
+            .output()
+            .unwrap();
+        String::from_utf8(out.stdout).unwrap()
+    }
+
+    #[test]
+    fn the_agent_resumes_a_conversation_it_has() {
+        let config = std::env::temp_dir().join(format!("ridge-agent-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&config);
+        let shells = ["sh", "bash", "fish"].into_iter().filter(|s| {
+            std::process::Command::new(s)
+                .arg("-c")
+                .arg("true")
+                .output()
+                .is_ok()
+        });
+        for shell in shells {
+            let _ = std::fs::remove_dir_all(config.join("projects"));
+            let new = run_agent(shell, &config);
+            assert!(
+                new.starts_with("--session-id\n1234-abcd\n--settings\n{"),
+                "{shell}: {new}"
+            );
+            assert!(
+                new.contains(r#"\"${RIDGED:-true}\" hook done"#),
+                "{shell}: {new}"
+            );
+            let folder = config.join("projects/-srv-api");
+            std::fs::create_dir_all(&folder).unwrap();
+            std::fs::write(folder.join("1234-abcd.jsonl"), "{}").unwrap();
+            let resumed = run_agent(shell, &config);
+            assert!(
+                resumed.starts_with("--resume\n1234-abcd\n--settings\n{"),
+                "{shell}: {resumed}"
+            );
+        }
+        std::fs::remove_dir_all(&config).unwrap();
     }
 }

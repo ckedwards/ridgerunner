@@ -44,6 +44,10 @@ pub enum Request {
         term: String,
         cols: u16,
         rows: u16,
+        /// Only attach: if there's no session of that name, start none and
+        /// answer `PtyMissing`. A restored run attaches this way, and starts
+        /// its sessions again when first shown.
+        attach_only: bool,
     },
     PtyInput {
         session: String,
@@ -128,6 +132,9 @@ pub enum Request {
     AgentState {
         session: String,
         state: AgentState,
+        /// The agent's conversation, as its hook input names it, for
+        /// resuming it after a restart.
+        conversation: Option<String>,
     },
 }
 
@@ -180,6 +187,12 @@ pub enum Event {
         /// The agent's last reported state, if it runs one that reports,
         /// and how many seconds ago it was reported.
         agent: Option<(AgentState, u64)>,
+        /// The agent's conversation, as last reported.
+        conversation: Option<String>,
+    },
+    /// No session of that name, for a `PtyOpen` that only attaches.
+    PtyMissing {
+        session: String,
     },
     /// What `Request::Probe` found: the path made absolute, or why not.
     Probed {
@@ -237,6 +250,7 @@ pub enum Event {
     AgentState {
         session: String,
         state: AgentState,
+        conversation: Option<String>,
     },
     PtyOutput {
         session: String,

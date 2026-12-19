@@ -39,13 +39,55 @@ pub struct SavedWorkspace {
     pub active_run: usize,
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Serialize, Deserialize, Clone)]
 pub struct SavedRun {
     pub id: u32,
     pub path: String,
     /// In a container of its own, given these: brought up again at launch.
     #[serde(default)]
     pub container: Option<Credentials>,
+    /// The agent's conversation, resumed when `ridged` has lost the agent.
+    #[serde(default)]
+    pub conversation: Option<String>,
+    /// The tabs after the changes tab, in order; none saved means one shell.
+    #[serde(default)]
+    pub tabs: Option<Vec<SavedTab>>,
+    #[serde(default)]
+    pub active_tab: usize,
+    #[serde(default)]
+    pub showing_changes: bool,
+    /// When it was last on screen, in seconds since the epoch.
+    #[serde(default)]
+    pub seen: Option<u64>,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(rename_all = "lowercase")]
+pub enum SavedTab {
+    /// A shell, by the number that names its session.
+    Shell(u32),
+    /// A file, by its path in the run's folder.
+    File(String),
+}
+
+/// A moment, as seconds since the epoch, to keep in the file.
+pub fn to_epoch(at: std::time::Instant) -> u64 {
+    let ago = at.elapsed();
+    let now = std::time::SystemTime::now();
+    (now - ago)
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs())
+}
+
+/// A moment kept in the file, back as an `Instant`; one in the future, as
+/// a changed clock makes, is now.
+pub fn from_epoch(secs: u64) -> std::time::Instant {
+    let then = std::time::UNIX_EPOCH + std::time::Duration::from_secs(secs);
+    let ago = std::time::SystemTime::now()
+        .duration_since(then)
+        .unwrap_or_default();
+    let now = std::time::Instant::now();
+    now.checked_sub(ago).unwrap_or(now)
 }
 
 /// `$XDG_STATE_HOME/ridgerunner/state.json`, or under `~/.local/state`; on
@@ -94,5 +136,25 @@ pub fn save(state: &State) {
     };
     if let Err(e) = write() {
         eprintln!("ridge: can't save {}: {e}", file.display());
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::{Duration, Instant};
+
+    #[test]
+    fn moments_keep_to_the_second() {
+        let at = Instant::now() - Duration::from_secs(90);
+        let back = from_epoch(to_epoch(at));
+        let off = back.max(at) - back.min(at);
+        assert!(off <= Duration::from_secs(1), "{off:?}");
+    }
+
+    #[test]
+    fn a_moment_in_the_future_is_now() {
+        let later = to_epoch(Instant::now()) + 3600;
+        assert!(from_epoch(later) <= Instant::now());
     }
 }

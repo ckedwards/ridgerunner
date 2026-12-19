@@ -12,12 +12,13 @@
 use crate::{
     attention::{self, Sound},
     changes::{ChangesView, OpenFile},
-    host::{AgentChanged, Branches, Host},
+    host::{AgentChanged, Branches, ConversationChanged, Host},
     link::{Daemon, Target, parse_place},
     state::{self, SavedRun, SavedWorkspace, State},
     theme::Theme,
     workspace::{
-        Credentials, Pending, Place as RunPlace, Run, RunState, Tab, Workspace, container_target,
+        Credentials, Pending, Place as RunPlace, Run, RunState, Tab, Workspace, agent_command,
+        container_target,
     },
 };
 use gpui::{
@@ -127,6 +128,10 @@ impl Root {
     ) -> Self {
         cx.observe_window_activation(window, |this, window, cx| {
             this.in_front = window.is_window_active();
+            // When it was last looked at, kept for the next launch.
+            if !this.in_front {
+                this.save(cx);
+            }
             cx.notify();
         })
         .detach();
@@ -185,13 +190,14 @@ impl Root {
                 match run.container {
                     None => {
                         let place = ws.plain(&run.path);
-                        ws.open_run(run.id, run.path, place, colors, cx);
+                        ws.open_run(run.id, run.path.clone(), place, Some(run), colors, cx);
                     }
                     Some(credentials) => ws.pending.push(Pending {
                         id: run.id,
-                        path: run.path,
+                        path: run.path.clone(),
                         credentials,
                         error: None,
+                        saved: run,
                     }),
                 }
             }
@@ -257,6 +263,10 @@ impl Root {
             this.agent_changed(host, ev, cx)
         })
         .detach();
+        cx.subscribe(&host, |this, host, ev: &ConversationChanged, cx| {
+            this.conversation_changed(host, ev, cx)
+        })
+        .detach();
         self.hosts.push(host.clone());
         host
     }
@@ -272,16 +282,8 @@ impl Root {
                 devcontainer: ws.devcontainer,
                 runs: {
                     let mut runs: Vec<SavedRun> = (ws.runs.iter())
-                        .map(|run| SavedRun {
-                            id: run.id,
-                            path: run.path.clone(),
-                            container: run.place.container.as_ref().map(|(_, c)| *c),
-                        })
-                        .chain(ws.pending.iter().map(|p| SavedRun {
-                            id: p.id,
-                            path: p.path.clone(),
-                            container: Some(p.credentials),
-                        }))
+                        .map(|run| run.saved())
+                        .chain(ws.pending.iter().map(|p| p.saved.clone()))
                         .collect();
                     runs.sort_by_key(|r| r.id);
                     runs
@@ -372,7 +374,13 @@ impl Root {
         let focus = match (run.showing_changes, run.active()) {
             (true, _) => run.changes.read(cx).focus.clone(),
             (false, Some(Tab::Terminal(tab))) => tab.view.read(cx).focus.clone(),
-            (false, Some(Tab::File { view, .. })) => view.read(cx).focus(cx),
+            (
+                false,
+                Some(Tab::File {
+                    view: Some(view), ..
+                }),
+            ) => view.read(cx).focus(cx),
+            (false, Some(Tab::File { view: None, .. })) => return,
             (false, None) => run.agent.view.read(cx).focus.clone(),
         };
         window.focus(&focus, cx);
@@ -418,6 +426,26 @@ impl Root {
             AgentState::Done if self.sounds => attention::play(Sound::Done),
             _ => {}
         }
+    }
+
+    /// Keeps a run's conversation as its agent reports it, to resume by.
+    fn conversation_changed(
+        &mut self,
+        host: Entity<Host>,
+        ev: &ConversationChanged,
+        cx: &mut Context<Self>,
+    ) {
+        let run = (self.workspaces.iter_mut())
+            .flat_map(|ws| ws.runs.iter_mut())
+            .find(|r| r.agent.session == ev.session && r.place.host == host);
+        let Some(run) = run else { return };
+        if run.conversation == ev.conversation {
+            return;
+        }
+        run.conversation = ev.conversation.clone();
+        let command = agent_command(&run.conversation);
+        host.update(cx, |h, _| h.set_command(&ev.session, command));
+        self.save(cx);
     }
 
     /// The run is the one shown, though the window may be behind.
@@ -613,7 +641,8 @@ impl Root {
         match id {
             Some(id) => {
                 let before = ws.run().map(|r| r.id);
-                ws.open_run(id, path, place, colors, cx);
+                let saved = (ws.pending.iter().find(|p| p.id == id)).map(|p| p.saved.clone());
+                ws.open_run(id, path, place, saved, colors, cx);
                 ws.settle(before);
             }
             None => ws.add_run(path, place, colors, cx),
@@ -1482,6 +1511,12 @@ impl Root {
         if std::mem::take(&mut self.refocus) {
             self.focus_active(window, cx);
         }
+        // The run on screen starts what `ridged` lost, and opens its file.
+        if !self.overview {
+            if let Some(ws) = self.workspaces.get_mut(self.active) {
+                ws.show_active(window, cx);
+            }
+        }
         // The run on screen, in a window in front, has been looked at.
         if !self.overview && window.is_window_active() {
             if let Some(run) = self
@@ -1581,7 +1616,7 @@ impl Root {
         let content = match (run.showing_changes, run.active()) {
             (true, _) => div().size_full().child(run.changes.clone()),
             (false, Some(Tab::Terminal(tab))) => div().size_full().child(tab.view.clone()),
-            (false, Some(Tab::File { view, .. })) => div().size_full().child(view.clone()),
+            (false, Some(Tab::File { view, .. })) => div().size_full().children(view.clone()),
             (false, None) => div()
                 .size_full()
                 .flex()

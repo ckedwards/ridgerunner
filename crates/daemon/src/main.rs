@@ -155,11 +155,27 @@ fn hook(build: &str, word: &str) {
     let (Ok(session), Some(state)) = (std::env::var("RIDGE_SESSION"), state) else {
         return;
     };
+    let conversation = conversation(&input);
     let uid = unsafe { libc::getuid() };
     let socket = PathBuf::from(format!("/tmp/ridgerunner-{uid}/ridged-{build}.sock"));
     if let Ok(mut stream) = UnixStream::connect(socket) {
-        let _ = write_frame(&mut stream, &Request::AgentState { session, state });
+        let request = Request::AgentState {
+            session,
+            state,
+            conversation,
+        };
+        let _ = write_frame(&mut stream, &request);
     }
+}
+
+/// The conversation a hook's input names, as `"session_id":"…"`: it changes
+/// with `/clear`, so each hook reports the one in use.
+fn conversation(input: &str) -> Option<String> {
+    let compact: String = input.chars().filter(|c| !c.is_whitespace()).collect();
+    let (_, rest) = compact.split_once(r#""session_id":""#)?;
+    let id: String = rest.chars().take_while(|c| *c != '"').collect();
+    let valid = !id.is_empty() && id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-');
+    valid.then_some(id)
 }
 
 /// A tool about to run means work, except the tools that wait on the user:
@@ -227,6 +243,8 @@ struct SessionState {
     replay: VecDeque<u8>,
     /// The agent's last reported state, and when.
     agent: Option<(AgentState, Instant)>,
+    /// The agent's conversation, as last reported.
+    conversation: Option<String>,
     /// The client the output goes to, if one is attached.
     attached: Option<(u64, Sender<Event>)>,
 }
@@ -335,9 +353,19 @@ fn handle(
             term,
             cols,
             rows,
+            attach_only,
         } => {
             if let Err(e) = pty_open(
-                server, client, tx, &session, &cwd, command, env, &term, cols, rows,
+                server,
+                client,
+                tx,
+                &session,
+                &cwd,
+                command,
+                env,
+                &term,
+                (cols, rows),
+                attach_only,
             ) {
                 send(Event::Error {
                     message: format!("can't start the terminal: {e}"),
@@ -463,12 +491,24 @@ fn handle(
                 });
             });
         }
-        Request::AgentState { session, state } => {
+        Request::AgentState {
+            session,
+            state,
+            conversation,
+        } => {
             if let Some(s) = server.sessions.lock().unwrap().get(&session).cloned() {
                 let mut s = s.state.lock().unwrap();
                 s.agent = Some((state, Instant::now()));
+                if conversation.is_some() {
+                    s.conversation = conversation;
+                }
                 if let Some((_, tx)) = &s.attached {
-                    let _ = tx.send(Event::AgentState { session, state });
+                    let conversation = s.conversation.clone();
+                    let _ = tx.send(Event::AgentState {
+                        session,
+                        state,
+                        conversation,
+                    });
                 }
             }
         }
@@ -494,8 +534,8 @@ fn pty_open(
     line: Option<String>,
     env: Vec<(String, String)>,
     term: &str,
-    cols: u16,
-    rows: u16,
+    (cols, rows): (u16, u16),
+    attach_only: bool,
 ) -> Result<(), Box<dyn std::error::Error>> {
     // Attach to it if it exists: its replay first, under the lock, so no
     // output is lost or sent twice.
@@ -509,10 +549,17 @@ fn pty_open(
                 agent: state
                     .agent
                     .map(|(agent, at)| (agent, at.elapsed().as_secs())),
+                conversation: state.conversation.clone(),
             });
             state.attached = Some((client, tx.clone()));
         }
         session.master.lock().unwrap().resize(size(cols, rows))?;
+        return Ok(());
+    }
+    if attach_only {
+        let _ = tx.send(Event::PtyMissing {
+            session: name.into(),
+        });
         return Ok(());
     }
 
@@ -546,6 +593,7 @@ fn pty_open(
         state: Mutex::new(SessionState {
             replay: VecDeque::new(),
             agent: None,
+            conversation: None,
             attached: Some((client, tx.clone())),
         }),
     });
@@ -559,6 +607,7 @@ fn pty_open(
         attached: false,
         replay: Vec::new(),
         agent: None,
+        conversation: None,
     });
 
     let server = server.clone();
@@ -1322,5 +1371,17 @@ mod tests {
         assert_eq!(tool_state(ask), AgentState::NeedsYou);
         let bash = r#"{"hook_event_name":"PreToolUse","tool_name":"Bash"}"#;
         assert_eq!(tool_state(bash), AgentState::Working);
+    }
+
+    #[test]
+    fn hooks_name_their_conversation() {
+        let input = r#"{"session_id": "3f2a-9c", "hook_event_name": "Stop"}"#;
+        assert_eq!(conversation(input).as_deref(), Some("3f2a-9c"));
+        assert_eq!(
+            conversation(r#"{"session_id":"a b"}"#).as_deref(),
+            Some("ab")
+        );
+        assert_eq!(conversation(r#"{"session_id":"$(x)"}"#), None);
+        assert_eq!(conversation("{}"), None);
     }
 }

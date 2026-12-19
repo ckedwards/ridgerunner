@@ -59,7 +59,20 @@ pub struct Session {
     pub exited: Option<Option<u32>>,
     /// The agent's last reported state, and when it was reported.
     pub agent: Option<(AgentState, Instant)>,
+    /// Only attach to it, starting nothing, until it is woken.
+    attach_only: bool,
+    /// `ridged` had no such session to attach to: it starts when woken.
+    pub asleep: bool,
 }
+
+/// An agent's conversation changed, as its hooks report: a new one, or
+/// another after `/clear`.
+pub struct ConversationChanged {
+    pub session: String,
+    pub conversation: String,
+}
+
+impl gpui::EventEmitter<ConversationChanged> for Host {}
 
 /// An agent's state changed while the app was attached: to `state`, in the
 /// session named.
@@ -166,6 +179,7 @@ impl Host {
         cwd: String,
         command: Option<String>,
         env: Vec<(String, String)>,
+        attach_only: bool,
         colors: Colors,
         cx: &mut Context<Self>,
     ) -> Entity<TerminalView> {
@@ -182,6 +196,8 @@ impl Host {
             env,
             exited: None,
             agent: None,
+            attach_only,
+            asleep: false,
         };
         self.send_open(&name, &session);
         self.sessions.insert(name, session);
@@ -199,6 +215,25 @@ impl Host {
 
     pub fn session(&self, name: &str) -> Option<&Session> {
         self.sessions.get(name)
+    }
+
+    /// Starts a session `ridged` didn't have to attach to.
+    pub fn wake(&mut self, name: &str) {
+        let Some(session) = self.sessions.get_mut(name) else {
+            return;
+        };
+        session.attach_only = false;
+        if std::mem::take(&mut session.asleep) {
+            let session = &self.sessions[name];
+            self.send_open(name, session);
+        }
+    }
+
+    /// What a session runs when it starts again, as after `ridged` restarts.
+    pub fn set_command(&mut self, name: &str, command: String) {
+        if let Some(session) = self.sessions.get_mut(name) {
+            session.command = Some(command);
+        }
     }
 
     /// Asks for a folder's branch; it arrives in [`Host::branch`].
@@ -491,6 +526,7 @@ impl Host {
             term: term::TERM.into(),
             cols,
             rows,
+            attach_only: session.attach_only,
         });
     }
 
@@ -649,14 +685,24 @@ impl Host {
                 }
             }
             Event::PtyOpened {
-                session,
+                session: name,
                 replay,
                 agent,
+                conversation,
                 ..
             } => {
                 // Attached or new, the screen starts over, from the
                 // session's recent output if it has any.
-                if let Some(session) = self.sessions.get_mut(&session) {
+                if let Some(conversation) = conversation {
+                    cx.emit(ConversationChanged {
+                        session: name.clone(),
+                        conversation,
+                    });
+                }
+                if let Some(session) = self.sessions.get_mut(&name) {
+                    // Attached, it starts again if `ridged` restarts.
+                    session.attach_only = false;
+                    session.asleep = false;
                     session.exited = None;
                     session.agent = agent.map(|(state, secs)| {
                         let at = Instant::now()
@@ -680,7 +726,22 @@ impl Host {
                     session.exited = Some(code);
                 }
             }
-            Event::AgentState { session, state } => {
+            Event::PtyMissing { session } => {
+                if let Some(s) = self.sessions.get_mut(&session) {
+                    s.asleep = true;
+                }
+            }
+            Event::AgentState {
+                session,
+                state,
+                conversation,
+            } => {
+                if let Some(conversation) = conversation {
+                    cx.emit(ConversationChanged {
+                        session: session.clone(),
+                        conversation,
+                    });
+                }
                 if let Some(s) = self.sessions.get_mut(&session) {
                     let before = s.agent.map(|(state, _)| state);
                     s.agent = Some((state, Instant::now()));

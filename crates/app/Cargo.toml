@@ -25,3 +25,5 @@ similar = "2.7"
 # The app's sounds, made in code and played through the system's audio.
 rodio = { version = "0.23.0", default-features = false, features = ["playback"] }
 notify-rust = "4.19.0"
+# The id an agent's conversation starts under, to resume it by.
+uuid = { version = "1", features = ["v4"] }
