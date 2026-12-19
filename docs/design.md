@@ -495,9 +495,20 @@ Editing is required for 1.0. The viewer came first and editing is layered on it.
   numbers and no wrapping. A tab with unsaved edits has a dot after its name. Ctrl+S saves
   (Cmd+S on macOS); Ctrl+Shift+Enter and Ctrl+Alt+Enter are the find bar's replace and
   replace all. A file that isn't UTF-8 opens to view only, as saving it would change its bytes.
-- **Markdown, for now:** a `.md` file opens rendered, by gpui-component, with "Source" to see
-  its text; tables, task lists and code blocks, but no mermaid. It gives way to the Ladybird
-  view when the browser host comes into the app.
+- **Markdown:** a `.md` file opens rendered, as a page in the browser, with "Source" to see and
+  edit its text. The page shows the buffer, unsaved edits included, and takes each change in
+  place, so it keeps its scroll position.
+  - **Rendering:** GitHub-flavored, by pulldown-cmark in the app: tables, task lists,
+    strikethrough, footnotes, and headings with GitHub's ids. Code is highlighted by highlight.js
+    and diagrams drawn by mermaid, both bundled in the app and written beside the page.
+  - **Untrusted:** raw HTML is cleaned to an allowlist by ammonia, as GitHub does, and the page's
+    content security policy runs only the app's scripts. The page shares the profile that holds
+    the GitHub sign-in.
+  - **Links:** a `#` link scrolls the page; a link to a file in the run opens it in a tab; a web
+    link opens a page tab in the run.
+  - **Images:** relative ones show for workspaces on this machine. On a remote host or in a
+    container only web images show, until the page can fetch through `ridged`.
+  - **A hidden tab drops its page,** which is made again when shown, as the resource rules ask.
 
 - **In for 1.0:** typing, undo and redo, find and replace, indentation, save, and syntax
   highlighting while editing.
@@ -910,6 +921,7 @@ one 908-byte version from January 2021, a library only, with no command and no r
 | 2026-12-19 | A run's pull request is looked up through `gh pr view` when the run is shown, at most once a minute |
 | 2026-12-19 | Pages are told light or dark through Ladybird's own appearance setting, by a message added to the host |
 | 2026-12-19 | Branch mode compares with the base of the run's open pull request when there is one, else the default branch |
+| 2026-12-19 | Markdown renders in Ladybird: pulldown-cmark to HTML, cleaned by ammonia, with mermaid and highlight.js bundled; relative images only on this machine for now |
 | 2026-12-19 | Containers share one Claude Code sign-in, in a volume, not the host's: copying its credentials is discouraged, and macOS keeps them in the Keychain. Rejected: a `setup-token` token kept by the app |
 
 ## References

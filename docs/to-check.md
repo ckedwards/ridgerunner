@@ -56,8 +56,16 @@ Tested with a hack that typed and saved for the test, so the keys themselves are
 - [ ] **A double click** on a file in the changes view opens it in a tab; a click on a deleted
       file's ghost does nothing. A test trigger stood in for the click.
 - [ ] **"Open ›"** over a diff opens the file.
-- [ ] **"Source" and "Rendered"** switch a markdown tab between its text and its rendering.
-- [ ] **Bold in a markdown quote** looked no heavier than the text around it.
+- [ ] **"Source" and "Rendered"** switch a markdown tab between its text and its rendering,
+      and edits made in Source show when you switch back.
+- [ ] **Markdown's links:** a `#` link scrolls to its heading, a link to another file in the
+      run opens it in a tab, and a web link opens a page tab.
+- [ ] **Live reload keeps your place:** scrolled down a long file, an agent's edit updates the
+      page without jumping to the top.
+- [ ] **Selecting and copying** text from rendered markdown.
+- [ ] **Light theme:** markdown, its code and its mermaid diagrams turn light with the app.
+- [ ] **A README on a remote host or in a container** renders, with its web images but not its
+      relative ones.
 
 ## Browser pages and pull requests
 
