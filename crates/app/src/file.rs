@@ -1,11 +1,17 @@
 //! A file of the run, in a tab: gpui-component's code editor, read-only
 //! until editing comes with the eighth step, as the second spike chose it.
-//! It follows the file: a change on disk is shown as it happens.
+//! It follows the file: a change on disk is shown as it happens. Markdown
+//! opens rendered, by gpui-component, with its source a click away, until
+//! the browser host renders it as the design has it.
 
 use crate::host::Host;
 use crate::theme::Theme;
-use gpui::{AnyWindowHandle, Context, Entity, FocusHandle, Focusable, Window, div, prelude::*, px};
+use gpui::{
+    AnyWindowHandle, Context, Entity, FocusHandle, Focusable, SharedString, Window, div,
+    prelude::*, px,
+};
 use gpui_kit::component::input::{Editor, EditorState, TabSize};
+use gpui_kit::component::text::TextView;
 
 pub struct FileView {
     host: Entity<Host>,
@@ -17,6 +23,8 @@ pub struct FileView {
     text: Option<String>,
     error: Option<String>,
     window: AnyWindowHandle,
+    /// Markdown, shown rendered rather than as its source.
+    rendered: Option<bool>,
 }
 
 impl FileView {
@@ -54,6 +62,7 @@ impl FileView {
             text: None,
             error: None,
             window: window.window_handle(),
+            rendered: (language == "markdown").then_some(true),
         };
         this.read(cx);
         this
@@ -97,10 +106,69 @@ impl FileView {
 impl Render for FileView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = Theme::get(cx);
+        let name = self.path.rsplit('/').next().unwrap_or("").to_string();
+        let bar = self.rendered.map(|rendered| {
+            div()
+                .h(px(30.))
+                .flex_none()
+                .flex()
+                .items_center()
+                .gap(px(10.))
+                .px(px(12.))
+                .bg(t.chrome)
+                .border_b_1()
+                .border_color(t.border)
+                .text_size(px(12.))
+                .text_color(t.muted)
+                .child(format!("↻ live · {name}"))
+                .child(div().flex_1())
+                .child(
+                    div()
+                        .id("markdown-toggle")
+                        .cursor_pointer()
+                        .hover(|s| s.text_color(t.bright))
+                        .on_click(cx.listener(|v, _, _, cx| {
+                            v.rendered = v.rendered.map(|r| !r);
+                            cx.notify();
+                        }))
+                        .child(if rendered { "Source" } else { "Rendered" }),
+                )
+        });
+        let body = match (self.rendered, &self.text) {
+            (Some(true), Some(text)) => div()
+                .id("markdown")
+                .flex_1()
+                .min_h_0()
+                .overflow_y_scroll()
+                .flex()
+                .justify_center()
+                .child(
+                    div()
+                        .w_full()
+                        .max_w(px(860.))
+                        .px(px(32.))
+                        .py(px(24.))
+                        .text_color(t.text)
+                        .child(
+                            TextView::markdown(
+                                SharedString::from(format!("md-{}", self.path)),
+                                text.clone(),
+                            )
+                            .selectable(true),
+                        ),
+                )
+                .into_any_element(),
+            _ => Editor::new(&self.editor)
+                .bordered(false)
+                .readonly(true)
+                .flex_1()
+                .into_any_element(),
+        };
         div()
             .size_full()
             .flex()
             .flex_col()
+            .children(bar)
             .when_some(self.error.clone(), |d, e| {
                 d.child(
                     div()
@@ -111,12 +179,7 @@ impl Render for FileView {
                         .child(e),
                 )
             })
-            .child(
-                Editor::new(&self.editor)
-                    .bordered(false)
-                    .readonly(true)
-                    .flex_1(),
-            )
+            .child(body)
     }
 }
 
