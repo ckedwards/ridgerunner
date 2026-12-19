@@ -104,10 +104,39 @@ pub struct FileView {
     sticky_x: f32,
     /// Highlights the pinned lines, made when first needed.
     sticky_highlighter: Option<SyntaxHighlighter>,
-    /// The top left of the editor's area, in the window, as last drawn: its
-    /// text starts below it, by the editor's padding.
-    editor_at: std::rc::Rc<std::cell::Cell<Option<gpui::Point<gpui::Pixels>>>>,
+    /// Where the editor drew its text and line numbers, as last laid out.
+    gutter: std::rc::Rc<std::cell::Cell<Option<Gutter>>>,
     _scroll: gpui::Subscription,
+}
+
+/// Where the editor draws, from the top left of its area, measured as it's
+/// laid out, for the pinned lines to line up with it.
+#[derive(Clone, Copy)]
+struct Gutter {
+    /// Where its text starts, scrolled back to the start.
+    text: gpui::Pixels,
+    /// Where its line numbers end, short of the text by the gutter's other
+    /// columns: the fold arrows and change marks.
+    numbers: gpui::Pixels,
+    /// How far down its first line starts: its padding.
+    top: gpui::Pixels,
+}
+
+impl Gutter {
+    /// Measured just after the editor is laid out, with `area` its area:
+    /// the text's place includes the scroll it was laid out with, which is
+    /// the one in effect only until the next scroll.
+    fn measure(e: &EditorState, area: gpui::Bounds<gpui::Pixels>) -> Option<Self> {
+        let bounds = e.text_bounds()?;
+        let text = bounds.origin.x + e.text_origin_offset()? - e.scroll_offset().x - area.origin.x;
+        Some(Self {
+            text,
+            numbers: numbers_end(e, area.origin.x)
+                .unwrap_or(e.line_number_width())
+                .min(text),
+            top: bounds.origin.y - area.origin.y,
+        })
+    }
 }
 
 /// A line pinned over the editor.
@@ -203,7 +232,7 @@ impl FileView {
             sticky: Vec::new(),
             sticky_x: 0.,
             sticky_highlighter: None,
-            editor_at: Default::default(),
+            gutter: Default::default(),
             _scroll: scroll,
         };
         this.restore_unsaved(window, cx);
@@ -336,7 +365,7 @@ impl FileView {
         // Rows scrolled past the top of the editor's area, where the pinned
         // lines are drawn, rather than past the top of its text: a line
         // reaches its place under them when it's drawn there.
-        let padding = text_padding(self.editor_at.get().map(|at| at.y), e);
+        let padding = self.padding();
         let scrolled = ((-e.scroll_y_f64() - padding) / f64::from(f32::from(height))) as f32;
         let map = e.display_map();
         let lines = crate::sticky::lines(
@@ -383,19 +412,26 @@ impl FileView {
         cx.notify();
     }
 
+    /// How far below the top of the editor's area its text starts.
+    fn padding(&self) -> f64 {
+        self.gutter
+            .get()
+            .map_or(0., |g| f64::from(f32::from(g.top)))
+    }
+
     /// Scrolls to a pinned line, clicked: it comes to just under the lines
     /// pinned over it.
     fn scroll_to_pinned(&mut self, at: usize, cx: &mut Context<Self>) {
         let Some(line) = self.sticky.get(at).map(|p| p.line) else {
             return;
         };
-        let top = self.editor_at.get().map(|at| at.y);
+        let padding = self.padding();
         self.editor.update(cx, |e, cx| {
             let Some(height) = e.line_height() else {
                 return;
             };
             let row = e.display_map().buffer_line_to_display_row(line) as f64 - at as f64;
-            let y = row * f64::from(f32::from(height)) + text_padding(top, e);
+            let y = row * f64::from(f32::from(height)) + padding;
             e.set_scroll_y_f64(-y.max(0.), cx);
         });
     }
@@ -408,13 +444,11 @@ impl FileView {
         }
         let e = self.editor.read(cx);
         let height = e.line_height()?;
-        let origin = e.text_origin_offset().unwrap_or(px(0.));
-        // Where the editor's line numbers end, so the pinned ones end there
-        // too, short of the text by the gutter's other columns.
-        let numbers = (self.editor_at.get())
-            .and_then(|at| numbers_end(e, at.x))
-            .unwrap_or(e.line_number_width())
-            .min(origin);
+        let Gutter {
+            text: origin,
+            numbers,
+            ..
+        } = self.gutter.get()?;
         let bottom = (self.sticky.iter()).fold(0f32, |most, p| most.max(p.at + 1.));
         // Drawn innermost first, so a line pushed away slides under the
         // lines over it.
@@ -854,9 +888,10 @@ impl Render for FileView {
                         .flex_1(),
                 )
                 .child({
-                    let at = self.editor_at.clone();
+                    // Drawn after the editor, so it's laid out by then.
+                    let (gutter, editor) = (self.gutter.clone(), self.editor.clone());
                     gpui::canvas(
-                        move |bounds, _, _| at.set(Some(bounds.origin)),
+                        move |area, _, cx| gutter.set(Gutter::measure(editor.read(cx), area)),
                         |_, _, _, _| {},
                     )
                     .absolute()
@@ -899,15 +934,6 @@ fn numbers_end(e: &EditorState, left: gpui::Pixels) -> Option<gpui::Pixels> {
         )
         .then(|| x + px(0.5) - left)
     })
-}
-
-/// How far below the top of the editor's area, at `top` in the window, its
-/// text starts: the editor's padding.
-fn text_padding(top: Option<gpui::Pixels>, e: &EditorState) -> f64 {
-    match (top, e.text_bounds()) {
-        (Some(top), Some(text)) => f64::from(f32::from(text.origin.y - top)),
-        _ => 0.,
-    }
 }
 
 /// Applies the difference between the buffer and `new` as edits, one per
