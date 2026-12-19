@@ -9,7 +9,7 @@
 //! | Uncommitted | `git diff HEAD`                       |
 //! | Branch      | `git diff <merge-base of HEAD, base>` |
 
-use proto::{Change, ChangeSet, Changed, DiffLine, LineKind, Mode, TreeEntry};
+use proto::{Change, ChangeSet, Changed, DiffLine, LineKind, Mode, TreeEntry, WriteRefused};
 use std::{
     collections::{HashMap, HashSet},
     path::{Path, PathBuf},
@@ -171,7 +171,7 @@ impl Look {
 }
 
 /// A file's contents, for viewing, up to 64 MiB.
-pub fn read_file(path: &str) -> Result<String> {
+pub fn read_file(path: &str) -> Result<proto::FileText> {
     const LIMIT: u64 = 64 << 20;
     let meta = std::fs::metadata(path).map_err(|e| format!("{path}: {e}"))?;
     if meta.len() > LIMIT {
@@ -181,7 +181,51 @@ pub fn read_file(path: &str) -> Result<String> {
     if bytes.iter().take(8000).any(|b| *b == 0) {
         return Err("a binary file".into());
     }
-    Ok(String::from_utf8_lossy(&bytes).into_owned())
+    let digest = proto::digest(&bytes);
+    let (text, exact) = match String::from_utf8(bytes) {
+        Ok(text) => (text, true),
+        Err(e) => (String::from_utf8_lossy(e.as_bytes()).into_owned(), false),
+    };
+    Ok(proto::FileText {
+        text,
+        digest,
+        exact,
+    })
+}
+
+/// Writes `text` over the file at `path`, unless its bytes no longer have
+/// digest `base`: an agent's change since the app read it is never written
+/// over. A file that already holds `text`, as after a save sent again on a
+/// new connection, is saved. Written beside it and renamed over it, keeping
+/// its permissions, so a crash leaves the old file or the new one; through
+/// a link, the file it links to.
+pub fn write_file(path: &str, text: &str, base: u64) -> std::result::Result<u64, WriteRefused> {
+    let failed = |e: std::io::Error| WriteRefused::Failed(format!("{path}: {e}"));
+    let target = std::fs::canonicalize(path).map_err(failed)?;
+    let current = std::fs::read(&target).map_err(failed)?;
+    let new = proto::digest(text.as_bytes());
+    let now = proto::digest(&current);
+    if now == new {
+        return Ok(new);
+    }
+    if now != base {
+        return Err(WriteRefused::Changed);
+    }
+    let permissions = std::fs::metadata(&target).map_err(failed)?.permissions();
+    let name = target.file_name().map(|n| n.to_string_lossy().into_owned());
+    let temp = target.with_file_name(format!(
+        ".{}.ridged-{}",
+        name.unwrap_or_default(),
+        std::process::id()
+    ));
+    let written = std::fs::write(&temp, text.as_bytes())
+        .and_then(|()| std::fs::set_permissions(&temp, permissions))
+        .and_then(|()| std::fs::rename(&temp, &target));
+    if let Err(e) = written {
+        let _ = std::fs::remove_file(&temp);
+        return Err(failed(e));
+    }
+    Ok(new)
 }
 
 /// Lines in a new file, for its count; none for a binary or a large one.
@@ -498,6 +542,59 @@ mod tests {
         assert_eq!((body[1].old, body[1].new), (Some(3), Some(3)));
         assert_eq!((body[2].kind, body[2].old), (LineKind::Removed, Some(4)));
         assert_eq!((body[4].kind, body[4].new), (LineKind::Added, Some(5)));
+    }
+
+    #[test]
+    fn saves_never_write_over_a_change_unseen() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("ridged-write-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("a.sh");
+        std::fs::write(&file, "one\n").unwrap();
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o750)).unwrap();
+        let path = file.to_str().unwrap();
+
+        let read = read_file(path).unwrap();
+        assert!(read.exact);
+        let saved = write_file(path, "two\n", read.digest).unwrap();
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "two\n");
+        assert_eq!(saved, proto::digest(b"two\n"));
+        let mode = std::fs::metadata(&file).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o750);
+
+        // Sent again, as after a reconnect: already saved.
+        assert_eq!(write_file(path, "two\n", read.digest), Ok(saved));
+        // An agent wrote meanwhile: refused, and the agent's text stays.
+        std::fs::write(&file, "agent\n").unwrap();
+        assert_eq!(
+            write_file(path, "three\n", saved),
+            Err(WriteRefused::Changed)
+        );
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "agent\n");
+
+        // Through a link, the file linked to is written, and the link stays.
+        let link = dir.join("link");
+        std::os::unix::fs::symlink(&file, &link).unwrap();
+        let base = proto::digest(b"agent\n");
+        write_file(link.to_str().unwrap(), "four\n", base).unwrap();
+        assert!(
+            std::fs::symlink_metadata(&link)
+                .unwrap()
+                .file_type()
+                .is_symlink()
+        );
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "four\n");
+
+        // Not UTF-8: read for viewing, marked as not exact.
+        std::fs::write(&file, b"caf\xe9\n").unwrap();
+        assert!(!read_file(path).unwrap().exact);
+        assert_eq!(
+            std::fs::read_dir(&dir).unwrap().count(),
+            2,
+            "no temporary file left"
+        );
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

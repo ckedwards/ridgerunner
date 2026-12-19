@@ -211,6 +211,11 @@ pub enum Tab {
 }
 
 impl Tab {
+    /// A file with edits not saved.
+    pub fn dirty(&self, cx: &App) -> bool {
+        matches!(self, Tab::File { view: Some(v), .. } if v.read(cx).dirty())
+    }
+
     pub fn title(&self) -> String {
         match self {
             Tab::Terminal(t) => t.title.clone(),

@@ -98,6 +98,13 @@ pub enum Request {
         file: String,
     },
     /// A file's contents, for viewing.
+    /// Write a file over the one the app read, unless it changed since: its
+    /// bytes must still have digest `base`.
+    WriteFile {
+        path: String,
+        text: String,
+        base: u64,
+    },
     ReadFile {
         path: String,
     },
@@ -230,7 +237,12 @@ pub enum Event {
     },
     FileRead {
         path: String,
-        result: Result<String, String>,
+        result: Result<FileText, String>,
+    },
+    /// A `WriteFile` done, with the file's new digest, or refused.
+    FileWritten {
+        path: String,
+        result: Result<u64, WriteRefused>,
     },
     WorktreeRemoved {
         path: String,
@@ -381,6 +393,32 @@ pub struct Place {
     /// Has a devcontainer: `.devcontainer/devcontainer.json` or
     /// `.devcontainer.json`.
     pub devcontainer: bool,
+}
+
+/// A file's text, as read.
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
+pub struct FileText {
+    pub text: String,
+    /// [`digest`] of the file's bytes, which a save names as its base.
+    pub digest: u64,
+    /// The bytes were UTF-8, so the text is the file exactly and can be
+    /// saved; otherwise it was read lossily, for viewing only.
+    pub exact: bool,
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
+pub enum WriteRefused {
+    /// The file isn't the one the save is based on any more.
+    Changed,
+    Failed(String),
+}
+
+/// A file's bytes, summed: FNV-1a, to tell whether they changed. App and
+/// daemon are the same build, but it must not vary between processes.
+pub fn digest(bytes: &[u8]) -> u64 {
+    bytes.iter().fold(0xcbf2_9ce4_8422_2325, |hash, b| {
+        (hash ^ *b as u64).wrapping_mul(0x0100_0000_01b3)
+    })
 }
 
 /// What an agent is doing, as its hooks report it. Idle, before any report

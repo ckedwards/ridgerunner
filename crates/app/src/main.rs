@@ -68,6 +68,7 @@ fn main() {
 
     application().run(move |cx: &mut App| {
         gpui_kit::init(cx);
+        file::bind_keys(cx);
         let theme = Theme::for_appearance(cx.window_appearance());
         cx.set_global(theme);
         theme.apply_to_components(None, cx);

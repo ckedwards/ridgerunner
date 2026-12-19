@@ -442,6 +442,13 @@ fn handle(
                 let _ = tx.send(Event::FileDiff { path, file, result });
             });
         }
+        Request::WriteFile { path, text, base } => {
+            let tx = tx.clone();
+            std::thread::spawn(move || {
+                let result = changes::write_file(&path, &text, base);
+                let _ = tx.send(Event::FileWritten { path, result });
+            });
+        }
         Request::ReadFile { path } => {
             let tx = tx.clone();
             std::thread::spawn(move || {

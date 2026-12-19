@@ -118,6 +118,7 @@ fn answer_key(event: &Event) -> Option<String> {
         Event::Children { path, folder, .. } => format!("children {path}\0{folder}"),
         Event::FileDiff { path, file, .. } => format!("diff {path}\0{file}"),
         Event::FileRead { path, .. } => format!("read {path}"),
+        Event::FileWritten { path, .. } => format!("write {path}"),
         _ => return None,
     })
 }
@@ -324,6 +325,25 @@ impl Host {
         entry.1.push(Box::new(then));
     }
 
+    /// Writes a file over the one with digest `base`. Asked again on a new
+    /// connection, which `ridged` answers as saved if it was. One at a time
+    /// per file: a second before the answer gets the first's.
+    pub fn write_file(
+        &mut self,
+        path: String,
+        text: String,
+        base: u64,
+        then: impl FnOnce(Result<u64, proto::WriteRefused>, &mut App) + 'static,
+    ) {
+        let key = format!("write {path}");
+        let request = Request::WriteFile { path, text, base };
+        self.ask(key, request, move |event, cx| {
+            if let Event::FileWritten { result, .. } = event {
+                then(result, cx)
+            }
+        });
+    }
+
     /// A mode's changes in the folder at `path`.
     pub fn changes(
         &mut self,
@@ -373,7 +393,7 @@ impl Host {
     pub fn read_file(
         &mut self,
         path: String,
-        then: impl FnOnce(Result<String, String>, &mut App) + 'static,
+        then: impl FnOnce(Result<proto::FileText, String>, &mut App) + 'static,
     ) {
         let key = format!("read {path}");
         self.ask(key, Request::ReadFile { path }, move |event, cx| {
@@ -813,7 +833,8 @@ impl Host {
             event @ (Event::Changes { .. }
             | Event::Children { .. }
             | Event::FileDiff { .. }
-            | Event::FileRead { .. }) => {
+            | Event::FileRead { .. }
+            | Event::FileWritten { .. }) => {
                 let key = answer_key(&event).unwrap();
                 if let Some((_, waiting)) = self.asked.remove(&key) {
                     let mut waiting = waiting.into_iter();

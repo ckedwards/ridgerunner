@@ -63,6 +63,9 @@ pub struct Root {
     /// Something that went wrong out of sight, such as a worktree that
     /// couldn't be removed, until dismissed.
     notice: Option<String>,
+    /// A file tab with unsaved edits, by index in the active run, asked
+    /// about before it closes.
+    discard: Option<usize>,
     /// Each run's changes view, listened to for the files it opens.
     listening: std::collections::HashMap<gpui::EntityId, gpui::Subscription>,
 }
@@ -176,6 +179,7 @@ impl Root {
             in_front: window.is_window_active(),
             notice: None,
             listening: std::collections::HashMap::new(),
+            discard: None,
         };
         let colors = Theme::get(cx).terminal;
         for saved in state.workspaces {
@@ -547,6 +551,15 @@ impl Root {
     }
 
     fn close_tab(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let dirty = (self.workspace().and_then(|ws| ws.run()))
+            .and_then(|run| run.tabs.get(index))
+            .is_some_and(|tab| tab.dirty(cx));
+        if dirty && self.discard != Some(index) {
+            self.discard = Some(index);
+            cx.notify();
+            return;
+        }
+        self.discard = None;
         if let Some(ws) = self.workspaces.get_mut(self.active) {
             ws.close_tab(index, cx);
             self.focus_active(window, cx);
@@ -1078,6 +1091,19 @@ impl Root {
 
     /// The app's keys, before the terminal sees them.
     fn capture_key(&mut self, ev: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(index) = self.discard {
+            match ev.keystroke.key.as_str() {
+                "enter" => self.close_tab(index, window, cx),
+                "escape" => {
+                    self.discard = None;
+                    self.focus_active(window, cx);
+                    cx.notify();
+                }
+                _ => {}
+            }
+            cx.stop_propagation();
+            return;
+        }
         if self.closing.is_some() {
             self.close_key(ev, window, cx);
             cx.stop_propagation();
@@ -1352,6 +1378,7 @@ impl Root {
             };
             let title = match exited {
                 Some(_) => format!("{} (ended)", tab.title()),
+                None if tab.dirty(cx) => format!("{} •", tab.title()),
                 None => tab.title(),
             };
             row = row.child(
@@ -1501,6 +1528,7 @@ impl Render for Root {
             .children(self.new_run_dialog(&t, cx))
             .children(self.add_workspace_dialog(&t, cx))
             .children(self.close_dialog(&t, cx))
+            .children(self.discard_dialog(&t, cx))
     }
 }
 
@@ -2564,6 +2592,45 @@ impl Root {
         cx.notify();
     }
 
+    /// Asks before a file tab's unsaved edits go with it.
+    fn discard_dialog(&self, t: &Theme, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let index = self.discard?;
+        let tab = self.workspace()?.run()?.tabs.get(index)?;
+        let card = dialog_card(t, 460.)
+            .child(dialog_title(t, &format!("Close {}?", tab.title())))
+            .child(
+                div()
+                    .text_color(t.muted)
+                    .child("Its unsaved edits are lost."),
+            )
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(8.))
+                    .child(
+                        div()
+                            .text_color(t.faint)
+                            .text_size(px(12.))
+                            .child("Enter closes · Esc cancels"),
+                    )
+                    .child(div().flex_1())
+                    .child(
+                        button(t, "discard-cancel", "Cancel", false).on_click(cx.listener(
+                            |this, _, window, cx| {
+                                this.discard = None;
+                                this.focus_active(window, cx);
+                                cx.notify();
+                            },
+                        )),
+                    )
+                    .child(button(t, "discard-confirm", "Close", true).on_click(
+                        cx.listener(move |this, _, window, cx| this.close_tab(index, window, cx)),
+                    )),
+            );
+        Some(overlay(card))
+    }
+
     fn close_dialog(&self, t: &Theme, cx: &mut Context<Self>) -> Option<AnyElement> {
         let closing = self.closing.as_ref().filter(|c| !c.quiet)?;
         let ws = self.workspaces.iter().find(|w| w.id == closing.ws)?;
@@ -2589,9 +2656,20 @@ impl Root {
                 "Every run in it ends: agents, terminals and containers.",
             ),
         };
+        let unsaved: Vec<String> = (ws.runs.iter())
+            .filter(|r| closing.run.is_none_or(|id| r.id == id))
+            .flat_map(|r| r.tabs.iter().filter(|t| t.dirty(cx)).map(|t| t.title()))
+            .collect();
         let mut card = dialog_card(t, 560.)
             .child(dialog_title(t, &title))
-            .child(div().text_color(t.muted).child(what));
+            .child(div().text_color(t.muted).child(what))
+            .when(!unsaved.is_empty(), |card| {
+                card.child(
+                    div()
+                        .text_color(t.input)
+                        .child(format!("Unsaved edits are lost: {}.", unsaved.join(", "))),
+                )
+            });
         if !closing.worktrees.is_empty() {
             let pick = |remove: bool| {
                 cx.listener(move |this: &mut Self, _: &gpui::ClickEvent, _, cx| {

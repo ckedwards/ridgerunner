@@ -1,30 +1,71 @@
-//! A file of the run, in a tab: gpui-component's code editor, read-only
-//! until editing comes with the eighth step, as the second spike chose it.
-//! It follows the file: a change on disk is shown as it happens. Markdown
-//! opens rendered, by gpui-component, with its source a click away, until
-//! the browser host renders it as the design has it.
+//! A file of the run, in a tab: gpui-component's code editor, as the second
+//! spike chose it. Markdown opens rendered, by gpui-component, with its
+//! source a click away, until the browser host renders it as the design has
+//! it.
+//!
+//! Agents edit the same files, so the file is followed on disk. A buffer
+//! without edits takes each change as it comes, as edits from a line diff.
+//! One with edits is never written over: a bar says the file changed, with
+//! a diff, a reload and a save over it. A save names the file it is based
+//! on, and `ridged` refuses it if that changed since.
 
 use crate::host::Host;
 use crate::theme::Theme;
 use gpui::{
-    AnyWindowHandle, Context, Entity, FocusHandle, Focusable, SharedString, Window, div,
-    prelude::*, px,
+    AnyWindowHandle, App, Context, Entity, FocusHandle, Focusable, KeyBinding, SharedString,
+    Window, actions, div, prelude::*, px, uniform_list,
 };
-use gpui_kit::component::input::{Editor, EditorState, TabSize};
+use gpui_kit::component::input::{
+    Editor, EditorState, InputEvent, ReplaceAll, ReplaceNext, Rope, TabSize,
+};
 use gpui_kit::component::text::TextView;
+use proto::{FileText, WriteRefused};
+
+actions!(file, [Save]);
+
+/// Cmd+S on macOS, Ctrl+S elsewhere: GPUI 0.3.0 has no `secondary-`.
+const SAVE: &str = if cfg!(target_os = "macos") {
+    "cmd-s"
+} else {
+    "ctrl-s"
+};
+
+/// Save, and the find bar's replace buttons, which have no keys of their
+/// own, as the second spike found.
+pub fn bind_keys(cx: &mut App) {
+    cx.bind_keys([
+        KeyBinding::new(SAVE, Save, Some("FileView")),
+        KeyBinding::new("ctrl-shift-enter", ReplaceNext, Some("FileView")),
+        KeyBinding::new("ctrl-alt-enter", ReplaceAll, Some("FileView")),
+    ]);
+}
 
 pub struct FileView {
     host: Entity<Host>,
     /// The file's path on the host.
     path: String,
     editor: Entity<EditorState>,
-    /// What was shown last, so a change elsewhere in the worktree doesn't
-    /// reset the view.
-    text: Option<String>,
-    error: Option<String>,
     window: AnyWindowHandle,
     /// Markdown, shown rendered rather than as its source.
     rendered: Option<bool>,
+    /// Why it couldn't be read.
+    error: Option<String>,
+    /// The file the buffer is based on: as last read or saved.
+    base: Option<FileText>,
+    /// The buffer as it was at `base`, to tell whether it has edits.
+    clean: Rope,
+    dirty: bool,
+    /// A newer file on disk, held back while the buffer has edits.
+    disk: Option<FileText>,
+    /// The digest of the text being saved, whose change on disk isn't news.
+    saving: Option<u64>,
+    /// Saved again once the save in flight is answered.
+    save_again: bool,
+    /// The buffer against the file on disk, while shown.
+    diff: Option<Vec<(char, String)>>,
+    /// The last save's trouble.
+    message: Option<String>,
+    _edits: gpui::Subscription,
 }
 
 impl FileView {
@@ -49,6 +90,15 @@ impl FileView {
                     hard_tabs: false,
                 })
         });
+        let edits = cx.subscribe(&editor, |this, editor, event: &InputEvent, cx| {
+            if let InputEvent::Change = event {
+                let dirty = *editor.read(cx).text() != this.clean;
+                if dirty != this.dirty {
+                    this.dirty = dirty;
+                    cx.notify();
+                }
+            }
+        });
         let view = cx.entity().downgrade();
         host.update(cx, |h, _| {
             h.watch(root, move |cx| {
@@ -59,17 +109,30 @@ impl FileView {
             host,
             path,
             editor,
-            text: None,
-            error: None,
             window: window.window_handle(),
             rendered: (language == "markdown").then_some(true),
+            error: None,
+            base: None,
+            clean: Rope::new(),
+            dirty: false,
+            disk: None,
+            saving: None,
+            save_again: false,
+            diff: None,
+            message: None,
+            _edits: edits,
         };
         this.read(cx);
         this
     }
 
-    pub fn focus(&self, cx: &gpui::App) -> FocusHandle {
+    pub fn focus(&self, cx: &App) -> FocusHandle {
         self.editor.read(cx).focus_handle(cx)
+    }
+
+    /// The buffer has edits not saved.
+    pub fn dirty(&self) -> bool {
+        self.dirty
     }
 
     fn read(&mut self, cx: &mut Context<Self>) {
@@ -81,25 +144,187 @@ impl FileView {
         });
     }
 
-    fn loaded(&mut self, result: Result<String, String>, cx: &mut Context<Self>) {
-        match result {
-            Ok(text) if self.text.as_ref() != Some(&text) => {
-                let editor = self.editor.clone();
-                let shown = text.clone();
-                let first = self.text.is_none();
-                let _ = cx.update_window(self.window, |_, window, cx| {
-                    editor.update(cx, |e, cx| match first {
-                        true => e.set_value(shown, window, cx),
-                        false => apply_change(e, &shown, window, cx),
-                    });
-                });
-                self.text = Some(text);
-                self.error = None;
+    fn loaded(&mut self, result: Result<FileText, String>, cx: &mut Context<Self>) {
+        let file = match result {
+            Ok(file) => file,
+            Err(e) => {
+                self.error = Some(e);
+                cx.notify();
+                return;
             }
-            Ok(_) => {}
-            Err(e) => self.error = Some(e),
+        };
+        self.error = None;
+        if self.saving == Some(file.digest) {
+            return;
+        }
+        match &self.base {
+            None => {
+                self.show(&file.text, true, cx);
+                self.base = Some(file);
+            }
+            Some(base) if base.digest == file.digest => {
+                self.disk = None;
+                self.diff = None;
+            }
+            Some(_) if !self.dirty => {
+                self.show(&file.text, false, cx);
+                self.base = Some(file);
+                self.disk = None;
+            }
+            Some(_) => {
+                self.disk = Some(file);
+                if self.diff.is_some() {
+                    self.diff = Some(self.conflict(cx));
+                }
+            }
         }
         cx.notify();
+    }
+
+    /// Puts `text` in the buffer, whole the first time, after that as edits,
+    /// and takes it as the buffer without edits.
+    fn show(&mut self, text: &str, first: bool, cx: &mut Context<Self>) {
+        let editor = self.editor.clone();
+        let text = text.to_string();
+        let _ = cx.update_window(self.window, |_, window, cx| {
+            editor.update(cx, |e, cx| match first {
+                true => e.set_value(text, window, cx),
+                false => apply_change(e, &text, window, cx),
+            });
+        });
+        self.clean = self.editor.read(cx).text().clone();
+        self.dirty = false;
+    }
+
+    fn save(&mut self, _: &Save, _: &mut Window, cx: &mut Context<Self>) {
+        let Some(base) = &self.base else { return };
+        if !base.exact {
+            self.message = Some("Not saved: the file isn't UTF-8, so it opens to view only".into());
+        } else if self.disk.is_some() {
+            self.message =
+                Some("Not saved: the file changed on disk. Reload, or keep yours over it".into());
+        } else if self.saving.is_some() {
+            self.save_again = true;
+        } else if self.dirty {
+            self.write(base.digest, cx);
+        }
+        cx.notify();
+    }
+
+    /// Writes the buffer over the file with digest `base`.
+    fn write(&mut self, base: u64, cx: &mut Context<Self>) {
+        let editor = self.editor.read(cx);
+        let (text, rope) = (editor.value().to_string(), editor.text().clone());
+        let digest = proto::digest(text.as_bytes());
+        self.saving = Some(digest);
+        self.message = None;
+        let view = cx.entity().downgrade();
+        self.host.update(cx, |h, _| {
+            h.write_file(self.path.clone(), text.clone(), base, move |result, cx| {
+                let _ = view.update(cx, |v, cx| v.written(result, text, rope, cx));
+            })
+        });
+    }
+
+    fn written(
+        &mut self,
+        result: Result<u64, WriteRefused>,
+        text: String,
+        rope: Rope,
+        cx: &mut Context<Self>,
+    ) {
+        self.saving = None;
+        match result {
+            Ok(digest) => {
+                self.base = Some(FileText {
+                    text,
+                    digest,
+                    exact: true,
+                });
+                self.dirty = *self.editor.read(cx).text() != rope;
+                self.clean = rope;
+                self.disk = None;
+                self.diff = None;
+                if std::mem::take(&mut self.save_again) && self.dirty {
+                    self.write(digest, cx);
+                }
+            }
+            Err(WriteRefused::Changed) => {
+                self.save_again = false;
+                self.message = Some("Not saved: the file changed on disk".into());
+                self.read(cx);
+            }
+            Err(WriteRefused::Failed(e)) => {
+                self.save_again = false;
+                self.message = Some(format!("Not saved: {e}"));
+            }
+        }
+        cx.notify();
+    }
+
+    /// Takes the file on disk, dropping the buffer's edits; an undo brings
+    /// them back.
+    fn reload(&mut self, cx: &mut Context<Self>) {
+        if let Some(disk) = self.disk.take() {
+            self.show(&disk.text, false, cx);
+            self.base = Some(disk);
+            self.diff = None;
+            self.message = None;
+            cx.notify();
+        }
+    }
+
+    /// Saves the buffer over the file on disk, as seen.
+    fn keep_mine(&mut self, cx: &mut Context<Self>) {
+        if let Some(disk) = self.disk.take() {
+            self.diff = None;
+            self.write(disk.digest, cx);
+            cx.notify();
+        }
+    }
+
+    fn toggle_diff(&mut self, cx: &mut Context<Self>) {
+        self.diff = match self.diff {
+            Some(_) => None,
+            None => Some(self.conflict(cx)),
+        };
+        cx.notify();
+    }
+
+    /// The buffer against the file on disk.
+    fn conflict(&self, cx: &App) -> Vec<(char, String)> {
+        let mine = self.editor.read(cx).value().to_string();
+        let theirs = self.disk.as_ref().map_or("", |d| d.text.as_str());
+        diff_lines(&mine, theirs)
+    }
+}
+
+/// Two texts' differing lines, with three around each change: `-` only in
+/// `a`, `+` only in `b`, `@` a group's first line number in `a`.
+fn diff_lines(a: &str, b: &str) -> Vec<(char, String)> {
+    let diff = similar::TextDiff::from_lines(a, b);
+    let mut out = Vec::new();
+    for group in diff.grouped_ops(3) {
+        let line = group.first().map_or(0, |op| op.old_range().start + 1);
+        out.push(('@', format!("line {line}")));
+        for op in &group {
+            for change in diff.iter_changes(op) {
+                let tag = match change.tag() {
+                    similar::ChangeTag::Delete => '-',
+                    similar::ChangeTag::Insert => '+',
+                    similar::ChangeTag::Equal => ' ',
+                };
+                let text = change.value().trim_end_matches(['\n', '\r']).to_string();
+                out.push((tag, text));
+            }
+        }
+    }
+    out
+}
+
+impl Focusable for FileView {
+    fn focus_handle(&self, cx: &App) -> FocusHandle {
+        self.focus(cx)
     }
 }
 
@@ -107,26 +332,59 @@ impl Render for FileView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = Theme::get(cx);
         let name = self.path.rsplit('/').next().unwrap_or("").to_string();
-        let bar = self.rendered.map(|rendered| {
+        let link = |id: &'static str| {
             div()
-                .h(px(30.))
+                .id(id)
+                .cursor_pointer()
+                .text_color(t.bright)
+                .hover(|s| s.text_color(t.input))
+        };
+        let bar = |d: gpui::Div| {
+            d.h(px(30.))
                 .flex_none()
                 .flex()
                 .items_center()
-                .gap(px(10.))
+                .gap(px(14.))
                 .px(px(12.))
-                .bg(t.chrome)
                 .border_b_1()
                 .border_color(t.border)
                 .text_size(px(12.))
+        };
+        let changed = self.disk.as_ref().map(|_| {
+            bar(div())
+                .bg(t.chrome)
+                .text_color(t.input)
+                .child("Changed on disk while you were editing.")
+                .child(div().flex_1())
+                .child(
+                    link("conflict-diff")
+                        .on_click(cx.listener(|v, _, _, cx| v.toggle_diff(cx)))
+                        .child(if self.diff.is_some() {
+                            "Hide diff"
+                        } else {
+                            "Show diff"
+                        }),
+                )
+                .child(
+                    link("conflict-reload")
+                        .on_click(cx.listener(|v, _, _, cx| v.reload(cx)))
+                        .child("Reload"),
+                )
+                .child(
+                    link("conflict-keep")
+                        .on_click(cx.listener(|v, _, _, cx| v.keep_mine(cx)))
+                        .child("Keep mine"),
+                )
+        });
+        let markdown = self.rendered.map(|rendered| {
+            bar(div())
+                .bg(t.chrome)
                 .text_color(t.muted)
                 .child(format!("↻ live · {name}"))
                 .child(div().flex_1())
                 .child(
-                    div()
-                        .id("markdown-toggle")
-                        .cursor_pointer()
-                        .hover(|s| s.text_color(t.bright))
+                    link("markdown-toggle")
+                        .text_color(t.muted)
                         .on_click(cx.listener(|v, _, _, cx| {
                             v.rendered = v.rendered.map(|r| !r);
                             cx.notify();
@@ -134,8 +392,64 @@ impl Render for FileView {
                         .child(if rendered { "Source" } else { "Rendered" }),
                 )
         });
-        let body = match (self.rendered, &self.text) {
-            (Some(true), Some(text)) => div()
+        let problem = self.error.clone().or(self.message.clone()).map(|text| {
+            div()
+                .px(px(12.))
+                .py(px(6.))
+                .flex_none()
+                .text_size(px(12.))
+                .text_color(t.deleted)
+                .child(text)
+        });
+        let editable = self.base.as_ref().is_some_and(|b| b.exact);
+        let body = match (&self.diff, self.rendered) {
+            (Some(rows), _) => {
+                let rows = rows.clone();
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .flex()
+                    .flex_col()
+                    .font_family(crate::changes::mono())
+                    .text_size(px(12.))
+                    .child(
+                        div()
+                            .px(px(12.))
+                            .py(px(4.))
+                            .flex_none()
+                            .text_color(t.muted)
+                            .child("− yours   + on disk"),
+                    )
+                    .child(
+                        uniform_list(
+                            "conflict-rows",
+                            rows.len(),
+                            cx.processor(move |_, range: std::ops::Range<usize>, _, _| {
+                                rows[range]
+                                    .iter()
+                                    .map(|(tag, text)| {
+                                        let row = div().px(px(12.)).h(px(18.)).whitespace_nowrap();
+                                        match tag {
+                                            '@' => row.text_color(t.muted).child(text.clone()),
+                                            '-' => row
+                                                .bg(t.deleted_bg)
+                                                .text_color(t.text)
+                                                .child(format!("− {text}")),
+                                            '+' => row
+                                                .bg(t.added_bg)
+                                                .text_color(t.text)
+                                                .child(format!("+ {text}")),
+                                            _ => row.text_color(t.muted).child(format!("  {text}")),
+                                        }
+                                    })
+                                    .collect()
+                            }),
+                        )
+                        .flex_1(),
+                    )
+                    .into_any_element()
+            }
+            (None, Some(true)) => div()
                 .id("markdown")
                 .flex_1()
                 .min_h_0()
@@ -152,7 +466,7 @@ impl Render for FileView {
                         .child(
                             TextView::markdown(
                                 SharedString::from(format!("md-{}", self.path)),
-                                text.clone(),
+                                self.editor.read(cx).value(),
                             )
                             .selectable(true),
                         ),
@@ -160,7 +474,7 @@ impl Render for FileView {
                 .into_any_element(),
             _ => Editor::new(&self.editor)
                 .bordered(false)
-                .readonly(true)
+                .readonly(!editable)
                 .flex_1()
                 .into_any_element(),
         };
@@ -168,17 +482,11 @@ impl Render for FileView {
             .size_full()
             .flex()
             .flex_col()
-            .children(bar)
-            .when_some(self.error.clone(), |d, e| {
-                d.child(
-                    div()
-                        .px(px(12.))
-                        .py(px(4.))
-                        .text_size(px(12.))
-                        .text_color(t.error)
-                        .child(e),
-                )
-            })
+            .key_context("FileView")
+            .on_action(cx.listener(Self::save))
+            .children(changed)
+            .children(markdown)
+            .children(problem)
             .child(body)
     }
 }
@@ -280,5 +588,22 @@ fn language_for(path: &str) -> &'static str {
         "html" => "html",
         "css" => "css",
         _ => "text",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_conflict_shows_yours_against_the_disk() {
+        let mine = "a\nb\nmine\nc\n";
+        let theirs = "a\nb\ntheirs\nc\nd\n";
+        let rows = diff_lines(mine, theirs);
+        assert_eq!(rows[0], ('@', "line 1".into()));
+        assert!(rows.contains(&('-', "mine".into())));
+        assert!(rows.contains(&('+', "theirs".into())));
+        assert!(rows.contains(&('+', "d".into())));
+        assert!(diff_lines(mine, mine).is_empty());
     }
 }
