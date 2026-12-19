@@ -76,6 +76,11 @@ pub struct Host {
     wanted_probes: HashMap<String, Vec<Then<Result<Place, String>>>>,
     wanted_worktrees: HashMap<(String, String), Then<Result<String, String>>>,
     wanted_containers: HashMap<String, Vec<(Request, Then<Result<Container, String>>)>>,
+    wanted_dirty: HashMap<String, Vec<Then<Result<usize, String>>>>,
+    /// Removals asked for, by `worktree:<path>` or `container:<id>`.
+    wanted_removals: HashMap<String, Then<Result<(), String>>>,
+    /// Stopped for good: its container is gone.
+    stopped: bool,
 }
 
 impl Host {
@@ -117,6 +122,9 @@ impl Host {
             wanted_probes: HashMap::new(),
             wanted_worktrees: HashMap::new(),
             wanted_containers: HashMap::new(),
+            wanted_dirty: HashMap::new(),
+            wanted_removals: HashMap::new(),
+            stopped: false,
         };
         host.connect(Duration::ZERO);
         host
@@ -243,6 +251,75 @@ impl Host {
         (self.wanted_containers.entry(path).or_default()).push((request, Box::new(then)));
     }
 
+    /// How many uncommitted changes the folder at `path` has.
+    pub fn dirty(
+        &mut self,
+        path: String,
+        then: impl FnOnce(Result<usize, String>, &mut App) + 'static,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.is_up() {
+            cx.defer(move |cx| then(Err("not connected".into()), cx));
+            return;
+        }
+        if !self.wanted_dirty.contains_key(&path) {
+            self.send(Request::Dirty { path: path.clone() });
+        }
+        (self.wanted_dirty.entry(path).or_default()).push(Box::new(then));
+    }
+
+    /// Removes the worktree at `path`, changes and all.
+    pub fn remove_worktree(
+        &mut self,
+        path: String,
+        then: impl FnOnce(Result<(), String>, &mut App) + 'static,
+        cx: &mut Context<Self>,
+    ) {
+        let request = Request::WorktreeRemove { path: path.clone() };
+        self.removal(format!("worktree:{path}"), request, then, cx);
+    }
+
+    /// Removes a container, ending everything in it.
+    pub fn remove_container(
+        &mut self,
+        container: &Container,
+        then: impl FnOnce(Result<(), String>, &mut App) + 'static,
+        cx: &mut Context<Self>,
+    ) {
+        let request = Request::ContainerRemove {
+            engine: container.engine.clone(),
+            id: container.id.clone(),
+        };
+        self.removal(format!("container:{}", container.id), request, then, cx);
+    }
+
+    fn removal(
+        &mut self,
+        key: String,
+        request: Request,
+        then: impl FnOnce(Result<(), String>, &mut App) + 'static,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.is_up() {
+            cx.defer(move |cx| then(Err("not connected".into()), cx));
+            return;
+        }
+        self.send(request);
+        self.wanted_removals.insert(key, Box::new(then));
+    }
+
+    /// Stops for good, as for a container that is gone: the link ends, and
+    /// it isn't tried again.
+    pub fn stop(&mut self) {
+        self.stopped = true;
+        self.generation += 1;
+        self.sessions.clear();
+        self.link = LinkState::Connecting {
+            attempt: 0,
+            last_error: Some("stopped".into()),
+        };
+    }
+
     pub fn branch(&self, path: &str) -> Option<&str> {
         self.branches.get(path)?.as_deref()
     }
@@ -303,6 +380,9 @@ impl Host {
 
     /// Starts a connection on a thread of its own, after `delay`.
     fn connect(&mut self, delay: Duration) {
+        if self.stopped {
+            return;
+        }
         self.generation += 1;
         let generation = self.generation;
         let (target, daemon, tx) = (self.target.clone(), self.daemon.clone(), self.tx.clone());
@@ -324,6 +404,14 @@ impl Host {
         // A worktree asked of the dropped link may or may not have been
         // made: say so, rather than make it twice.
         for (_, then) in self.wanted_worktrees.drain() {
+            let why = why.clone();
+            cx.defer(move |cx| then(Err(why), cx));
+        }
+        for (_, then) in self.wanted_removals.drain() {
+            let why = why.clone();
+            cx.defer(move |cx| then(Err(why), cx));
+        }
+        for then in self.wanted_dirty.drain().flat_map(|(_, t)| t) {
             let why = why.clone();
             cx.defer(move |cx| then(Err(why), cx));
         }
@@ -485,6 +573,22 @@ impl Host {
             Event::DevcontainerUp { path, result } => {
                 for (_, then) in self.wanted_containers.remove(&path).unwrap_or_default() {
                     let result = result.clone();
+                    cx.defer(move |cx| then(result, cx));
+                }
+            }
+            Event::Dirty { path, result } => {
+                for then in self.wanted_dirty.remove(&path).unwrap_or_default() {
+                    let result = result.clone();
+                    cx.defer(move |cx| then(result, cx));
+                }
+            }
+            Event::WorktreeRemoved { path, result } => {
+                if let Some(then) = self.wanted_removals.remove(&format!("worktree:{path}")) {
+                    cx.defer(move |cx| then(result, cx));
+                }
+            }
+            Event::ContainerRemoved { id, result } => {
+                if let Some(then) = self.wanted_removals.remove(&format!("container:{id}")) {
                     cx.defer(move |cx| then(result, cx));
                 }
             }

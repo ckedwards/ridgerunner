@@ -76,6 +76,20 @@ pub enum Request {
         /// host, in a volume of their own.
         claude: bool,
     },
+    /// How many uncommitted changes the checkout or worktree at `path` has,
+    /// untracked files among them.
+    Dirty {
+        path: String,
+    },
+    /// Removes the worktree at `path`, changes and all; its branch stays.
+    WorktreeRemove {
+        path: String,
+    },
+    /// Removes a run's container, ending everything in it.
+    ContainerRemove {
+        engine: String,
+        id: String,
+    },
     /// The local branches of the repository holding `path`, most recently
     /// committed first, and the one checked out there.
     Branches {
@@ -158,6 +172,18 @@ pub enum Event {
     DevcontainerUp {
         path: String,
         result: Result<Container, String>,
+    },
+    Dirty {
+        path: String,
+        result: Result<usize, String>,
+    },
+    WorktreeRemoved {
+        path: String,
+        result: Result<(), String>,
+    },
+    ContainerRemoved {
+        id: String,
+        result: Result<(), String>,
     },
     /// The worktree made, at `worktree`, or why not.
     WorktreeAdded {

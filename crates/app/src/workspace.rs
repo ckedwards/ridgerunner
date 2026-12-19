@@ -42,6 +42,9 @@ pub fn agent_command() -> String {
 }
 
 pub struct Workspace {
+    /// Unique while the app runs: answers that arrive later find their
+    /// workspace by it, as others may have closed meanwhile.
+    pub id: u64,
     pub name: String,
     /// Where the folder is.
     pub host: Entity<Host>,
@@ -171,7 +174,9 @@ impl Workspace {
             .unwrap_or("/")
             .to_string();
         host.update(cx, |host, _| host.watch_branch(path.clone()));
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
         Self {
+            id: NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
             name,
             host,
             path,

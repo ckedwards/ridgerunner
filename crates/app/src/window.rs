@@ -50,6 +50,27 @@ pub struct Root {
     daemon: Arc<Daemon>,
     /// Places added before, most recent first.
     recent: Vec<String>,
+    closing: Option<Closing>,
+    /// What closing a run does with its worktree, when remembered.
+    close_removes_worktree: Option<bool>,
+    /// Something that went wrong out of sight, such as a worktree that
+    /// couldn't be removed, until dismissed.
+    notice: Option<String>,
+}
+
+/// The close dialog: for a run, or a workspace and all its runs.
+struct Closing {
+    ws: u64,
+    /// The run, by id; None for the whole workspace.
+    run: Option<u32>,
+    /// The worktrees that would go, with their uncommitted changes once
+    /// counted.
+    worktrees: Vec<(String, Option<Result<usize, String>>)>,
+    remove: bool,
+    remember: bool,
+    /// Removal was remembered: close without asking, unless a worktree has
+    /// changes. Nothing is drawn while they are counted.
+    quiet: bool,
 }
 
 /// The add-workspace dialog: one field for the place, over the places added
@@ -130,6 +151,9 @@ impl Root {
             hosts: Vec::new(),
             daemon,
             recent: state.recent,
+            closing: None,
+            close_removes_worktree: state.close_removes_worktree,
+            notice: None,
         };
         let colors = Theme::get(cx).terminal;
         for saved in state.workspaces {
@@ -155,22 +179,20 @@ impl Root {
                 }
             }
             ws.settle(None);
-            root.workspaces.push(ws);
-            let index = root.workspaces.len() - 1;
-            let pending: Vec<_> = root.workspaces[index]
-                .pending
-                .iter()
+            let ws_id = ws.id;
+            let pending: Vec<_> = (ws.pending.iter())
                 .map(|p| (p.id, p.path.clone(), p.credentials))
                 .collect();
+            root.workspaces.push(ws);
             for (id, path, credentials) in pending {
                 root.container_run(
-                    index,
+                    ws_id,
                     Some(id),
                     path,
                     credentials,
                     cx,
                     move |root, result, _| {
-                        if let (Err(e), Some(ws)) = (result, root.workspaces.get_mut(index)) {
+                        if let (Err(e), Some(ws)) = (result, root.workspace_by_id(ws_id)) {
                             if let Some(p) = ws.pending.iter_mut().find(|p| p.id == id) {
                                 p.error = Some(e);
                             }
@@ -258,7 +280,12 @@ impl Root {
             workspaces,
             active: self.active,
             recent: self.recent.clone(),
+            close_removes_worktree: self.close_removes_worktree,
         });
+    }
+
+    fn workspace_by_id(&mut self, id: u64) -> Option<&mut Workspace> {
+        self.workspaces.iter_mut().find(|ws| ws.id == id)
     }
 
     fn workspace(&self) -> Option<&Workspace> {
@@ -365,14 +392,14 @@ impl Root {
     /// saved run, else as a new one. `done` hears how it went.
     fn container_run(
         &mut self,
-        ws: usize,
+        ws: u64,
         id: Option<u32>,
         path: String,
         credentials: Credentials,
         cx: &mut Context<Self>,
         done: impl FnOnce(&mut Self, Result<(), String>, &mut Context<Self>) + 'static,
     ) {
-        let Some(host) = self.workspaces.get(ws).map(|w| w.host.clone()) else {
+        let Some(host) = self.workspace_by_id(ws).map(|w| w.host.clone()) else {
             return;
         };
         let this = cx.entity().downgrade();
@@ -401,7 +428,7 @@ impl Root {
 
     fn open_in_container(
         &mut self,
-        ws: usize,
+        ws: u64,
         id: Option<u32>,
         path: String,
         container: Container,
@@ -411,7 +438,8 @@ impl Root {
         let colors = Theme::get(cx).terminal;
         let Some(target) = self
             .workspaces
-            .get(ws)
+            .iter()
+            .find(|w| w.id == ws)
             .map(|w| w.host.read(cx).target.clone())
         else {
             return;
@@ -423,7 +451,9 @@ impl Root {
             env: container.env.clone(),
             container: Some((container, credentials)),
         };
-        let ws = &mut self.workspaces[ws];
+        let Some(ws) = self.workspace_by_id(ws) else {
+            return;
+        };
         match id {
             Some(id) => {
                 let before = ws.run().map(|r| r.id);
@@ -687,10 +717,10 @@ impl Root {
         let Some(dialog) = self.new_run.as_mut().filter(|d| !d.busy) else {
             return;
         };
-        let ws_index = dialog.ws;
-        let Some(ws) = self.workspaces.get_mut(ws_index) else {
+        let Some(ws) = self.workspaces.get_mut(dialog.ws) else {
             return;
         };
+        let ws_id = ws.id;
         if !dialog.worktree {
             let path = ws.path.clone();
             if ws.devcontainer {
@@ -698,7 +728,7 @@ impl Root {
                 dialog.busy = true;
                 dialog.error = None;
                 return self.container_run(
-                    ws_index,
+                    ws_id,
                     None,
                     path,
                     Credentials::default(),
@@ -734,7 +764,7 @@ impl Root {
         dialog.error = None;
         if let (Some(folder), Some(credentials)) = (dialog.made.clone(), credentials) {
             return self.container_run(
-                ws_index,
+                ws_id,
                 None,
                 folder,
                 credentials,
@@ -757,7 +787,7 @@ impl Root {
                                     dialog.made = Some(folder.clone());
                                 }
                                 root.container_run(
-                                    ws_index,
+                                    ws_id,
                                     None,
                                     folder,
                                     credentials,
@@ -766,7 +796,7 @@ impl Root {
                                 );
                             }
                             (Ok(folder), None) => {
-                                if let Some(ws) = root.workspaces.get_mut(ws_index) {
+                                if let Some(ws) = root.workspace_by_id(ws_id) {
                                     let place = ws.plain(&folder);
                                     ws.add_run(folder, place, colors, cx);
                                 }
@@ -863,6 +893,11 @@ impl Root {
 
     /// The app's keys, before the terminal sees them.
     fn capture_key(&mut self, ev: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if self.closing.is_some() {
+            self.close_key(ev, window, cx);
+            cx.stop_propagation();
+            return;
+        }
         if self.add_workspace.is_some() {
             self.add_workspace_key(ev, window, cx);
             cx.stop_propagation();
@@ -979,9 +1014,18 @@ impl Root {
             if !host.is_up() {
                 tab = tab.child(dot(t.faint, true));
             }
+            let ws_id = ws.id;
             bar = bar.child(
                 tab.child(div().truncate().child(label))
-                    .children(badges(t, need, done)),
+                    .children(badges(t, need, done))
+                    .child(
+                        close_x(t, SharedString::from(format!("ws-close-{i}"))).on_click(
+                            cx.listener(move |this, _, window, cx| {
+                                cx.stop_propagation();
+                                this.ask_close(ws_id, None, window, cx);
+                            }),
+                        ),
+                    ),
             );
         }
         bar.child(
@@ -1044,7 +1088,16 @@ impl Root {
                     .text_color(if selected { t.bright } else { t.muted })
                     .when(selected, |d| d.bg(t.raised))
                     .child(state_dot(t, state))
-                    .child(branch),
+                    .child(branch)
+                    .child(
+                        close_x(t, SharedString::from(format!("run-close-{i}"))).on_click({
+                            let (ws_id, run_id) = (ws.id, run.id);
+                            cx.listener(move |this, _, window, cx| {
+                                cx.stop_propagation();
+                                this.ask_close(ws_id, Some(run_id), window, cx);
+                            })
+                        }),
+                    ),
             );
         }
         Some(strip.child(add_run_button(t, "+", cx)))
@@ -1060,9 +1113,7 @@ impl Root {
             .border_color(t.border);
         for (i, tab) in run.tabs.iter().enumerate() {
             let selected = i == run.active_tab;
-            let exited = ws
-                .host
-                .read(cx)
+            let exited = (run.place.host.read(cx))
                 .session(&tab.session)
                 .and_then(|s| s.exited);
             let title = match exited {
@@ -1094,8 +1145,25 @@ impl Root {
                 .child("+"),
         )
         .when(ws.runs.len() < 2, |row| {
+            let (ws_id, run_id) = (ws.id, run.id);
             row.child(div().flex_1())
-                .child(add_run_button(t, "+ run", cx).mr(px(8.)))
+                .child(add_run_button(t, "+ run", cx))
+                .child(
+                    div()
+                        .id("close-run")
+                        .flex()
+                        .items_center()
+                        .px(px(10.))
+                        .mr(px(4.))
+                        .text_size(px(12.5))
+                        .text_color(t.muted)
+                        .cursor_pointer()
+                        .hover(|s| s.text_color(t.bright))
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.ask_close(ws_id, Some(run_id), window, cx)
+                        }))
+                        .child("close run"),
+                )
         })
     }
 
@@ -1198,6 +1266,7 @@ impl Render for Root {
             .child(body)
             .children(self.new_run_dialog(&t, cx))
             .children(self.add_workspace_dialog(&t, cx))
+            .children(self.close_dialog(&t, cx))
     }
 }
 
@@ -1227,6 +1296,29 @@ impl Root {
             .track_focus(&self.focus)
             .capture_key_down(cx.listener(Self::capture_key))
             .child(self.title_bar(&t, cx));
+        if let Some(notice) = &self.notice {
+            root = root.child(
+                div()
+                    .flex_none()
+                    .flex()
+                    .items_center()
+                    .gap(px(8.))
+                    .px(px(12.))
+                    .py(px(4.))
+                    .bg(t.chrome)
+                    .border_b_1()
+                    .border_color(t.border)
+                    .text_size(px(12.))
+                    .text_color(t.error)
+                    .child(div().flex_1().child(notice.clone()))
+                    .child(close_x(&t, "notice-close".into()).on_click(cx.listener(
+                        |this, _, _, cx| {
+                            this.notice = None;
+                            cx.notify();
+                        },
+                    ))),
+            );
+        }
         if self.overview {
             return root.child(self.overview(&t, cx));
         }
@@ -1965,6 +2057,436 @@ impl Root {
     }
 }
 
+impl Root {
+    /// Asks before closing a run, or a whole workspace with `run` None:
+    /// whether its worktrees go too, with their uncommitted changes counted.
+    /// A remembered answer skips the question, but removal still asks when
+    /// a worktree has changes.
+    fn ask_close(
+        &mut self,
+        ws: u64,
+        run: Option<u32>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(workspace) = self.workspaces.iter().find(|w| w.id == ws) else {
+            return;
+        };
+        let paths: Vec<String> = (workspace.runs.iter().map(|r| (r.id, &r.path)))
+            .chain(workspace.pending.iter().map(|p| (p.id, &p.path)))
+            .filter(|(id, path)| run.is_none_or(|r| r == *id) && **path != workspace.path)
+            .map(|(_, path)| path.clone())
+            .collect();
+        let quiet = !paths.is_empty() && self.close_removes_worktree == Some(true);
+        if workspace.runs.is_empty() && workspace.pending.is_empty()
+            || (!paths.is_empty() && self.close_removes_worktree == Some(false))
+        {
+            // Nothing to lose, or keeping was remembered.
+            self.closing = Some(Closing {
+                ws,
+                run,
+                worktrees: Vec::new(),
+                remove: false,
+                remember: false,
+                quiet: true,
+            });
+            return self.finish_close(window, cx);
+        }
+        let host = workspace.host.clone();
+        self.closing = Some(Closing {
+            ws,
+            run,
+            worktrees: paths.iter().map(|p| (p.clone(), None)).collect(),
+            remove: quiet,
+            remember: false,
+            quiet,
+        });
+        let this = cx.entity().downgrade();
+        for path in paths {
+            let this = this.clone();
+            host.update(cx, |h, cx| {
+                h.dirty(
+                    path.clone(),
+                    move |result, cx| {
+                        let _ = this.update(cx, |root, cx| root.counted(path, result, cx));
+                    },
+                    cx,
+                )
+            });
+        }
+        window.focus(&self.focus, cx);
+        cx.notify();
+    }
+
+    /// A worktree's changes, counted.
+    fn counted(&mut self, path: String, result: Result<usize, String>, cx: &mut Context<Self>) {
+        let Some(closing) = self.closing.as_mut() else {
+            return;
+        };
+        for (p, count) in closing.worktrees.iter_mut() {
+            if *p == path {
+                *count = Some(result.clone());
+            }
+        }
+        if closing.quiet && closing.worktrees.iter().all(|(_, c)| c.is_some()) {
+            if closing
+                .worktrees
+                .iter()
+                .all(|(_, c)| matches!(c, Some(Ok(0))))
+            {
+                self.refocus = true;
+                self.finish_close_now(cx);
+            } else {
+                // Changes would be lost: ask after all, keeping them.
+                closing.quiet = false;
+                closing.remove = false;
+            }
+        }
+        cx.notify();
+    }
+
+    fn finish_close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.finish_close_now(cx);
+        self.focus_active(window, cx);
+    }
+
+    /// Closes what the close dialog was for, as answered.
+    fn finish_close_now(&mut self, cx: &mut Context<Self>) {
+        let Some(closing) = self.closing.take() else {
+            return;
+        };
+        if closing.remember && !closing.worktrees.is_empty() {
+            self.close_removes_worktree = Some(closing.remove);
+        }
+        let Some(index) = self.workspaces.iter().position(|w| w.id == closing.ws) else {
+            return;
+        };
+        let ids: Vec<u32> = match closing.run {
+            Some(id) => vec![id],
+            None => self.workspaces[index].runs.iter().map(|r| r.id).collect(),
+        };
+        for id in ids {
+            self.close_run(index, id, closing.remove, cx);
+        }
+        let ws = &mut self.workspaces[index];
+        let dropped: Vec<_> = match closing.run {
+            Some(id) => ws.pending.extract_if(.., |p| p.id == id).collect(),
+            None => ws.pending.drain(..).collect(),
+        };
+        // A run whose container never came up: only its worktree is left.
+        if closing.remove {
+            let (host, checkout) = (ws.host.clone(), ws.path.clone());
+            for p in dropped.into_iter().filter(|p| p.path != checkout) {
+                self.remove_worktree(&host, p.path, cx);
+            }
+        }
+        if closing.run.is_none() {
+            self.workspaces.remove(index);
+            if self.active > index || self.active >= self.workspaces.len() {
+                self.active = self.active.saturating_sub(1);
+            }
+            self.drop_unused_hosts(cx);
+            if self.workspaces.is_empty() {
+                self.add_workspace = Some(AddWorkspace {
+                    text: String::new(),
+                    pick: None,
+                    error: None,
+                    busy: false,
+                    choose: None,
+                });
+            }
+        }
+        self.save(cx);
+        cx.notify();
+    }
+
+    /// Ends a run: its terminals and agent, its container if no other run
+    /// shares it, and its worktree if asked.
+    fn close_run(&mut self, index: usize, id: u32, remove_worktree: bool, cx: &mut Context<Self>) {
+        let ws = &mut self.workspaces[index];
+        let Some(at) = ws.runs.iter().position(|r| r.id == id) else {
+            return;
+        };
+        let run = ws.runs.remove(at);
+        if ws.active_run > at || ws.active_run >= ws.runs.len() {
+            ws.active_run = ws.active_run.saturating_sub(1);
+        }
+        let (host, checkout) = (ws.host.clone(), ws.path.clone());
+        let shared = |c: &Container| {
+            ws.runs
+                .iter()
+                .any(|r| (r.place.container.as_ref()).is_some_and(|(other, _)| other.id == c.id))
+        };
+        let container = match &run.place.container {
+            Some((c, _)) if !shared(c) => Some(c.clone()),
+            _ => None,
+        };
+        run.place.host.update(cx, |h, _| {
+            h.close_session(&run.agent.session);
+            for tab in &run.tabs {
+                h.close_session(&tab.session);
+            }
+        });
+        let worktree = (remove_worktree && run.path != checkout).then(|| run.path.clone());
+        match container {
+            Some(container) => {
+                run.place.host.update(cx, |h, _| h.stop());
+                let this = cx.entity().downgrade();
+                let host2 = host.clone();
+                host.update(cx, |h, cx| {
+                    h.remove_container(
+                        &container,
+                        move |result, cx| {
+                            let _ = this.update(cx, |root, cx| {
+                                if let Err(e) = result {
+                                    root.notice =
+                                        Some(format!("The run's container wasn't removed: {e}"));
+                                }
+                                // Its folder is free once nothing in the
+                                // container holds it.
+                                if let Some(path) = worktree {
+                                    root.remove_worktree(&host2, path, cx);
+                                }
+                                cx.notify();
+                            });
+                        },
+                        cx,
+                    )
+                });
+            }
+            None => {
+                if let Some(path) = worktree {
+                    self.remove_worktree(&host, path, cx);
+                }
+            }
+        }
+        self.drop_unused_hosts(cx);
+    }
+
+    fn remove_worktree(&mut self, host: &Entity<Host>, path: String, cx: &mut Context<Self>) {
+        let this = cx.entity().downgrade();
+        let name = path.clone();
+        host.update(cx, |h, cx| {
+            h.remove_worktree(
+                path,
+                move |result, cx| {
+                    if let Err(e) = result {
+                        let _ = this.update(cx, |root, cx| {
+                            root.notice = Some(format!("{name} wasn't removed: {e}"));
+                            cx.notify();
+                        });
+                    }
+                },
+                cx,
+            )
+        });
+    }
+
+    /// Stops and forgets the hosts no workspace or run uses any more: those
+    /// of containers that are gone.
+    fn drop_unused_hosts(&mut self, cx: &mut Context<Self>) {
+        let used: Vec<Entity<Host>> = (self.workspaces.iter())
+            .flat_map(|ws| {
+                std::iter::once(ws.host.clone()).chain(ws.runs.iter().map(|r| r.place.host.clone()))
+            })
+            .collect();
+        let (keep, unused): (Vec<_>, Vec<_>) = self.hosts.drain(..).partition(|h| used.contains(h));
+        self.hosts = keep;
+        for host in unused {
+            host.update(cx, |h, _| h.stop());
+        }
+    }
+
+    /// Keys while the close dialog is open: it takes them all.
+    fn close_key(&mut self, ev: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(closing) = self.closing.as_mut() else {
+            return;
+        };
+        if closing.quiet {
+            return;
+        }
+        let ask = !closing.worktrees.is_empty();
+        match ev.keystroke.key.as_str() {
+            "escape" => {
+                self.closing = None;
+                self.focus_active(window, cx);
+            }
+            "enter" => return self.finish_close(window, cx),
+            "up" | "down" | "tab" if ask => closing.remove = !closing.remove,
+            "space" if ask => closing.remember = !closing.remember,
+            _ => {}
+        }
+        cx.notify();
+    }
+
+    fn close_dialog(&self, t: &Theme, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let closing = self.closing.as_ref().filter(|c| !c.quiet)?;
+        let ws = self.workspaces.iter().find(|w| w.id == closing.ws)?;
+        let host = ws.host.read(cx);
+        let (title, what) = match closing.run {
+            Some(id) => {
+                let run = ws.runs.iter().find(|r| r.id == id);
+                let name = run
+                    .and_then(|r| host.branch(&r.path))
+                    .unwrap_or("the run")
+                    .to_string();
+                let container = run.is_some_and(|r| r.place.container.is_some());
+                (
+                    format!("Close {name}?"),
+                    match container {
+                        true => "Its agent and terminals end, and its container is removed.",
+                        false => "Its agent and terminals end.",
+                    },
+                )
+            }
+            None => (
+                format!("Close {}?", ws.name),
+                "Every run in it ends: agents, terminals and containers.",
+            ),
+        };
+        let mut card = dialog_card(t, 560.)
+            .child(dialog_title(t, &title))
+            .child(div().text_color(t.muted).child(what));
+        if !closing.worktrees.is_empty() {
+            let pick = |remove: bool| {
+                cx.listener(move |this: &mut Self, _: &gpui::ClickEvent, _, cx| {
+                    if let Some(c) = this.closing.as_mut() {
+                        c.remove = remove;
+                    }
+                    cx.notify();
+                })
+            };
+            let changes: Vec<String> = (closing.worktrees.iter())
+                .map(|(path, count)| {
+                    let name = path.rsplit('/').next().unwrap_or(path);
+                    match count {
+                        None => format!("{name}: counting changes…"),
+                        Some(Ok(0)) => format!("{name}: no uncommitted changes"),
+                        Some(Ok(1)) => format!("{name}: 1 uncommitted change"),
+                        Some(Ok(n)) => format!("{name}: {n} uncommitted changes"),
+                        Some(Err(e)) => format!("{name}: changes unknown ({e})"),
+                    }
+                })
+                .collect();
+            let losing = closing
+                .worktrees
+                .iter()
+                .any(|(_, c)| !matches!(c, Some(Ok(0))));
+            let several = closing.worktrees.len() > 1;
+            card = card
+                .child(
+                    option_card(
+                        t,
+                        "keep-worktree",
+                        !closing.remove,
+                        false,
+                        if several {
+                            "Keep the worktrees"
+                        } else {
+                            "Keep the worktree"
+                        },
+                        "The folder and its branch stay, changes and all.",
+                    )
+                    .on_click(pick(false)),
+                )
+                .child(
+                    option_card(
+                        t,
+                        "remove-worktree",
+                        closing.remove,
+                        false,
+                        if several {
+                            "Remove the worktrees"
+                        } else {
+                            "Remove the worktree"
+                        },
+                        "The folder goes, with any uncommitted changes. The branch stays.",
+                    )
+                    .on_click(pick(true)),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .text_size(px(12.))
+                        .text_color(if closing.remove && losing {
+                            t.error
+                        } else {
+                            t.muted
+                        })
+                        .children(changes.into_iter().map(|c| div().child(c))),
+                )
+                .child(
+                    div()
+                        .id("remember")
+                        .flex()
+                        .items_center()
+                        .gap(px(8.))
+                        .cursor_pointer()
+                        .text_size(px(12.))
+                        .text_color(t.text)
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            if let Some(c) = this.closing.as_mut() {
+                                c.remember = !c.remember;
+                            }
+                            cx.notify();
+                        }))
+                        .child(
+                            div()
+                                .size(px(10.))
+                                .rounded(px(2.))
+                                .border_1()
+                                .border_color(if closing.remember { t.accent } else { t.muted })
+                                .when(closing.remember, |d| d.bg(t.accent)),
+                        )
+                        .child("Remember this decision"),
+                );
+        }
+        card = card.child(
+            div()
+                .flex()
+                .items_center()
+                .gap(px(8.))
+                .child(div().text_color(t.faint).text_size(px(12.)).child(
+                    if closing.worktrees.is_empty() {
+                        "Enter closes · Esc cancels"
+                    } else {
+                        "Enter closes · ↑↓ switches · Space remembers · Esc cancels"
+                    },
+                ))
+                .child(div().flex_1())
+                .child(
+                    button(t, "close-cancel", "Cancel", false).on_click(cx.listener(
+                        |this, _, window, cx| {
+                            this.closing = None;
+                            this.focus_active(window, cx);
+                            cx.notify();
+                        },
+                    )),
+                )
+                .child(
+                    button(t, "close-confirm", "Close", true)
+                        .on_click(cx.listener(|this, _, window, cx| this.finish_close(window, cx))),
+                ),
+        );
+        Some(overlay(card))
+    }
+}
+
+/// A small "×" that closes something, without selecting what it sits on.
+fn close_x(t: &Theme, id: SharedString) -> Stateful<Div> {
+    div()
+        .id(id)
+        .flex_none()
+        .px(px(4.))
+        .rounded(px(3.))
+        .text_size(px(12.))
+        .text_color(t.faint)
+        .cursor_pointer()
+        .hover(|s| s.text_color(t.bright).bg(t.hover))
+        .child("×")
+}
+
 fn dialog_card(t: &Theme, width: f32) -> Div {
     div()
         .w(px(width))
@@ -1996,6 +2518,7 @@ fn overlay(card: Div) -> AnyElement {
         .items_center()
         .justify_center()
         .bg(gpui::hsla(0., 0., 0., 0.45))
+        .occlude()
         .child(card)
         .into_any_element()
 }

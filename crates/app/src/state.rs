@@ -13,6 +13,10 @@ pub struct State {
     pub active: usize,
     /// Places added before, most recent first, as typed in the field.
     pub recent: Vec<String>,
+    /// What closing a run does with its worktree, when remembered: remove it
+    /// (true) or keep it.
+    #[serde(default)]
+    pub close_removes_worktree: Option<bool>,
 }
 
 #[derive(Serialize, Deserialize)]

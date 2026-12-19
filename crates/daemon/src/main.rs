@@ -375,6 +375,31 @@ fn handle(
                 let _ = tx.send(Event::DevcontainerUp { path, result });
             });
         }
+        Request::Dirty { path } => {
+            let tx = tx.clone();
+            std::thread::spawn(move || {
+                let result = git(&path, &["status", "--porcelain"]).map(|out| out.lines().count());
+                let _ = tx.send(Event::Dirty { path, result });
+            });
+        }
+        Request::WorktreeRemove { path } => {
+            let tx = tx.clone();
+            std::thread::spawn(move || {
+                let result = worktree_remove(&path);
+                let _ = tx.send(Event::WorktreeRemoved { path, result });
+            });
+        }
+        Request::ContainerRemove { engine, id } => {
+            let tx = tx.clone();
+            std::thread::spawn(move || {
+                let result = match Command::new(&engine).args(["rm", "-f", &id]).output() {
+                    Ok(o) if o.status.success() => Ok(()),
+                    Ok(o) => Err(String::from_utf8_lossy(&o.stderr).trim().to_string()),
+                    Err(e) => Err(format!("can't run {engine}: {e}")),
+                };
+                let _ = tx.send(Event::ContainerRemoved { id, result });
+            });
+        }
         Request::Branches { path } => {
             let tx = tx.clone();
             std::thread::spawn(move || {
@@ -810,6 +835,30 @@ fn rootless_docker() -> bool {
         .is_ok_and(|o| String::from_utf8_lossy(&o.stdout).contains("rootless"))
 }
 
+/// Removes a worktree the app made, changes and all, from its repository:
+/// unlocked first, as the app locks them. Its branch stays.
+fn worktree_remove(path: &str) -> Result<(), String> {
+    let common = git(
+        path,
+        &["rev-parse", "--path-format=absolute", "--git-common-dir"],
+    )?;
+    let in_repo = |args: &[&str]| {
+        let output = Command::new("git")
+            .arg("--git-dir")
+            .arg(&common)
+            .args(args)
+            .stdin(Stdio::null())
+            .output()
+            .map_err(|e| format!("can't run git: {e}"))?;
+        match output.status.success() {
+            true => Ok(()),
+            false => Err(String::from_utf8_lossy(&output.stderr).trim().to_string()),
+        }
+    };
+    let _ = in_repo(&["worktree", "unlock", path]);
+    in_repo(&["worktree", "remove", "--force", path])
+}
+
 /// Runs git in `path`, for its output, or what it said on failing.
 fn git(path: &str, args: &[&str]) -> Result<String, String> {
     let output = Command::new("git")
@@ -1132,6 +1181,38 @@ mod tests {
     #[test]
     fn worktree_folders_are_one_name() {
         assert_eq!(worktree_folder("feat/cart-total"), "feat-cart-total");
+    }
+
+    #[test]
+    fn worktrees_are_removed_with_their_changes() {
+        let dir = std::env::temp_dir().join(format!("ridged-remove-{}", std::process::id()));
+        let repo = dir.join("repo");
+        std::fs::create_dir_all(&repo).unwrap();
+        let repo_path = repo.to_str().unwrap();
+        let identity = [
+            "-c",
+            "user.name=Test",
+            "-c",
+            "user.email=test@example.invalid",
+        ];
+        git(repo_path, &["init", "-q", "-b", "main"]).unwrap();
+        let mut commit = identity.to_vec();
+        commit.extend(["commit", "-q", "--allow-empty", "-m", "first"]);
+        git(repo_path, &commit).unwrap();
+        let folder = worktree_add(repo_path, "feat/x", "main").unwrap();
+        std::fs::write(Path::new(&folder).join("new.txt"), "uncommitted").unwrap();
+        assert_eq!(
+            git(&folder, &["status", "--porcelain"])
+                .unwrap()
+                .lines()
+                .count(),
+            1
+        );
+        worktree_remove(&folder).unwrap();
+        assert!(!Path::new(&folder).exists());
+        // The branch stays.
+        assert!(git(repo_path, &["rev-parse", "--verify", "feat/x"]).is_ok());
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
