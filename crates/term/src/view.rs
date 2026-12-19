@@ -40,7 +40,14 @@ type Result<T, E = Box<dyn std::error::Error>> = std::result::Result<T, E>;
 pub const TERM: &str = "xterm-256color";
 /// Space between the window edge and the grid, in logical pixels.
 const PADDING: f32 = 4.0;
-const SCROLLBACK_LINES: usize = 10_000;
+/// Lines of scrollback each new terminal keeps: a setting, 10,000 to start.
+static SCROLLBACK_LINES: std::sync::atomic::AtomicUsize =
+    std::sync::atomic::AtomicUsize::new(10_000);
+
+/// Sets the scrollback of terminals opened from now on.
+pub fn set_scrollback_lines(lines: usize) {
+    SCROLLBACK_LINES.store(lines, std::sync::atomic::Ordering::Relaxed);
+}
 
 // ---------------------------------------------------------------------------
 // The terminal's effects: what libghostty asks of its embedder
@@ -931,7 +938,8 @@ fn new_terminal(
     rows: u16,
 ) -> Result<Terminal<'static>> {
     let mut term = Terminal::new(cols, rows)?;
-    term.set_scrollback_max_lines(Some(SCROLLBACK_LINES))?
+    let lines = SCROLLBACK_LINES.load(std::sync::atomic::Ordering::Relaxed);
+    term.set_scrollback_max_lines(Some(lines))?
         .set_terminfo_name(TERM)?;
     // Width by grapheme cluster, as Ghostty does by default: without it a
     // flag or a skin-toned emoji splits into its codepoints.

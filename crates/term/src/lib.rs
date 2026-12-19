@@ -10,7 +10,7 @@ mod view;
 use libghostty_vt::{Terminal, color::Palette};
 
 pub use libghostty_vt::color::Rgb;
-pub use view::{TERM, TerminalView};
+pub use view::{TERM, TerminalView, set_scrollback_lines};
 
 /// Where a terminal's input goes, and the size it was last given.
 pub trait Pty: Send + Sync + 'static {

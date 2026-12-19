@@ -1,0 +1,280 @@
+//! The settings dialog: one card, opened with Ctrl+, or the gear in the
+//! title bar. A change applies at once and is saved with the state.
+
+use super::*;
+use crate::state::{SCROLLBACKS, ThemeChoice};
+
+/// The rows, in order, for the keys.
+const THEME: usize = 0;
+const SOUNDS: usize = 1;
+const SCROLLBACK: usize = 2;
+const CLAUDE: usize = 3;
+const SSH_AGENT: usize = 4;
+const GH: usize = 5;
+const WORKTREE: usize = 6;
+const ROWS: usize = 7;
+
+const THEMES: [ThemeChoice; 3] = [ThemeChoice::System, ThemeChoice::Light, ThemeChoice::Dark];
+const WORKTREES: [Option<bool>; 3] = [None, Some(false), Some(true)];
+
+impl Root {
+    pub(super) fn open_settings(&mut self, cx: &mut Context<Self>) {
+        self.settings = Some(THEME);
+        cx.notify();
+    }
+
+    /// The theme the setting picks: the system's light or dark, or one.
+    pub(super) fn apply_theme(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let theme = match self.theme_choice {
+            ThemeChoice::System => Theme::for_appearance(window.appearance()),
+            ThemeChoice::Light => Theme::light(),
+            ThemeChoice::Dark => Theme::dark(),
+        };
+        cx.set_global(theme);
+        theme.apply_to_components(Some(window), cx);
+        for host in self.hosts.clone() {
+            host.update(cx, |host, cx| host.set_colors(theme.terminal, cx));
+        }
+        cx.notify();
+    }
+
+    /// A row's choice by index, or a checkbox flipped.
+    fn set_setting(
+        &mut self,
+        row: usize,
+        index: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match row {
+            THEME => {
+                self.theme_choice = THEMES[index % THEMES.len()];
+                self.apply_theme(window, cx);
+            }
+            SOUNDS => self.sounds = !self.sounds,
+            SCROLLBACK => {
+                self.scrollback = SCROLLBACKS[index % SCROLLBACKS.len()];
+                term::set_scrollback_lines(self.scrollback as usize);
+            }
+            CLAUDE => self.container_defaults.claude = !self.container_defaults.claude,
+            SSH_AGENT => self.container_defaults.ssh_agent = !self.container_defaults.ssh_agent,
+            GH => self.container_defaults.gh = !self.container_defaults.gh,
+            WORKTREE => self.close_removes_worktree = WORKTREES[index % WORKTREES.len()],
+            _ => {}
+        }
+        self.save(cx);
+        cx.notify();
+    }
+
+    /// A row's choice moved by `step`, or its checkbox flipped.
+    fn step_setting(
+        &mut self,
+        row: usize,
+        step: isize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let moved = |at: usize, n: usize| (at as isize + step).rem_euclid(n as isize) as usize;
+        let index = match row {
+            THEME => moved(
+                THEMES
+                    .iter()
+                    .position(|c| *c == self.theme_choice)
+                    .unwrap_or(0),
+                3,
+            ),
+            SCROLLBACK => {
+                let at = SCROLLBACKS
+                    .iter()
+                    .position(|s| *s == self.scrollback)
+                    .unwrap_or(1);
+                moved(at, SCROLLBACKS.len())
+            }
+            WORKTREE => {
+                let at = WORKTREES
+                    .iter()
+                    .position(|w| *w == self.close_removes_worktree);
+                moved(at.unwrap_or(0), 3)
+            }
+            _ => 0,
+        };
+        self.set_setting(row, index, window, cx);
+    }
+
+    pub(super) fn settings_key(
+        &mut self,
+        ev: &KeyDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(row) = self.settings else { return };
+        match ev.keystroke.key.as_str() {
+            "escape" => {
+                self.settings = None;
+                self.focus_active(window, cx);
+            }
+            "up" => self.settings = Some((row + ROWS - 1) % ROWS),
+            "down" | "tab" => self.settings = Some((row + 1) % ROWS),
+            "left" => self.step_setting(row, -1, window, cx),
+            "right" | "space" | "enter" => self.step_setting(row, 1, window, cx),
+            _ => {}
+        }
+        cx.notify();
+    }
+
+    pub(super) fn settings_dialog(&self, t: &Theme, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let picked = self.settings?;
+        let t = *t;
+        let row = |i: usize, label: &'static str, cx: &mut Context<Self>| {
+            div()
+                .id(SharedString::from(format!("setting-{i}")))
+                .flex()
+                .items_center()
+                .gap(px(12.))
+                .px(px(10.))
+                .py(px(6.))
+                .rounded(px(6.))
+                .when(picked == i, |d| d.bg(t.hover))
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.settings = Some(i);
+                    cx.notify();
+                }))
+                .child(
+                    div()
+                        .w(px(160.))
+                        .flex_none()
+                        .text_color(t.muted)
+                        .child(label),
+                )
+        };
+        let segment = |r: usize, labels: &[&'static str], on: usize, cx: &mut Context<Self>| {
+            let mut seg = div()
+                .flex_none()
+                .flex()
+                .border_1()
+                .border_color(t.border)
+                .rounded(px(6.))
+                .overflow_hidden();
+            for (i, label) in labels.iter().enumerate() {
+                seg = seg.child(
+                    div()
+                        .id(SharedString::from(format!("setting-{r}-{i}")))
+                        .px(px(10.))
+                        .py(px(3.))
+                        .text_size(px(12.))
+                        .cursor_pointer()
+                        .when(i > 0, |d| d.border_l_1().border_color(t.border))
+                        .text_color(if i == on { t.bright } else { t.muted })
+                        .when(i == on, |d| d.bg(t.select))
+                        .when(i != on, |d| d.hover(|s| s.bg(t.hover).text_color(t.text)))
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.settings = Some(r);
+                            this.set_setting(r, i, window, cx);
+                        }))
+                        .child(*label),
+                );
+            }
+            seg
+        };
+        let check = |r: usize, on: bool, label: &'static str, cx: &mut Context<Self>| {
+            div()
+                .id(SharedString::from(format!("setting-{r}-check")))
+                .flex()
+                .items_center()
+                .gap(px(8.))
+                .cursor_pointer()
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.settings = Some(r);
+                    this.set_setting(r, 0, window, cx);
+                }))
+                .child(
+                    div()
+                        .size(px(10.))
+                        .flex_none()
+                        .rounded(px(2.))
+                        .border_1()
+                        .border_color(if on { t.accent } else { t.muted })
+                        .when(on, |d| d.bg(t.accent)),
+                )
+                .child(div().text_color(t.text).child(label))
+        };
+        let theme_at = THEMES
+            .iter()
+            .position(|c| *c == self.theme_choice)
+            .unwrap_or(0);
+        let scroll_at = SCROLLBACKS
+            .iter()
+            .position(|s| *s == self.scrollback)
+            .unwrap_or(1);
+        let tree_at = (WORKTREES.iter())
+            .position(|w| *w == self.close_removes_worktree)
+            .unwrap_or(0);
+        let c = self.container_defaults;
+        let card = dialog_card(&t, 600.)
+            .text_size(px(13.))
+            .child(dialog_title(&t, "Settings"))
+            .child(row(THEME, "Theme", cx).child(segment(
+                THEME,
+                &["System", "Light", "Dark"],
+                theme_at,
+                cx,
+            )))
+            .child(row(SOUNDS, "Sounds", cx).child(check(
+                SOUNDS,
+                self.sounds,
+                "For runs off screen that need you or finish",
+                cx,
+            )))
+            .child(
+                row(SCROLLBACK, "Scrollback", cx)
+                    .child(segment(
+                        SCROLLBACK,
+                        &["5,000", "10,000", "50,000", "100,000"],
+                        scroll_at,
+                        cx,
+                    ))
+                    .child(
+                        div()
+                            .text_size(px(12.))
+                            .text_color(t.faint)
+                            .child("lines, new terminals"),
+                    ),
+            )
+            .child(row(CLAUDE, "New containers get", cx).child(check(
+                CLAUDE,
+                c.claude,
+                "The shared Claude Code sign-in",
+                cx,
+            )))
+            .child(row(SSH_AGENT, "", cx).child(check(SSH_AGENT, c.ssh_agent, "The SSH agent", cx)))
+            .child(row(GH, "", cx).child(check(GH, c.gh, "gh's sign-in", cx)))
+            .child(row(WORKTREE, "Closing a run's worktree", cx).child(segment(
+                WORKTREE,
+                &["Ask", "Keep", "Remove"],
+                tree_at,
+                cx,
+            )))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .child(
+                        div()
+                            .text_color(t.faint)
+                            .text_size(px(12.))
+                            .child("↑↓ moves · ←→ or Space changes · Esc closes"),
+                    )
+                    .child(div().flex_1())
+                    .child(
+                        button(&t, "settings-done", "Done", true).on_click(cx.listener(
+                            |this, _, window, cx| {
+                                this.settings = None;
+                                this.focus_active(window, cx);
+                                cx.notify();
+                            },
+                        )),
+                    ),
+            );
+        Some(overlay(card))
+    }
+}

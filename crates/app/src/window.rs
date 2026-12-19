@@ -7,14 +7,16 @@
 //! it, Ctrl+Shift+Tab and Ctrl+Tab move between the run's tabs, Ctrl+PageUp
 //! and Ctrl+PageDown between workspaces, and Ctrl+Shift+A shows, hides and
 //! focuses the agent. Ctrl+Shift+N starts a new run in the workspace, and
-//! Ctrl+Shift+O adds a workspace.
+//! Ctrl+Shift+O adds a workspace. Ctrl+, opens the settings.
+
+mod settings;
 
 use crate::{
     attention::{self, Sound},
     changes::{ChangesView, OpenFile},
     host::{AgentChanged, Branches, ConversationChanged, Host},
     link::{Daemon, Target, parse_place},
-    state::{self, SavedRun, SavedWorkspace, State},
+    state::{self, SavedRun, SavedWorkspace, State, ThemeChoice},
     theme::Theme,
     workspace::{
         Credentials, Pending, Place as RunPlace, Run, RunState, Tab, Workspace, agent_command,
@@ -58,6 +60,14 @@ pub struct Root {
     close_removes_worktree: Option<bool>,
     /// Sounds for runs off screen that need you or finish.
     sounds: bool,
+    /// Light or dark, or the system's.
+    theme_choice: ThemeChoice,
+    /// Lines each new terminal keeps.
+    scrollback: u32,
+    /// What a new worktree's container gets, to start.
+    container_defaults: Credentials,
+    /// The settings dialog, open, with its picked row.
+    settings: Option<usize>,
     /// The window is in front, as the system last said.
     in_front: bool,
     /// Something that went wrong out of sight, such as a worktree that
@@ -140,13 +150,9 @@ impl Root {
         .detach();
         // Follow the system between light and dark.
         cx.observe_window_appearance(window, |this, window, cx| {
-            let theme = Theme::for_appearance(window.appearance());
-            cx.set_global(theme);
-            theme.apply_to_components(Some(window), cx);
-            for host in this.hosts.clone() {
-                host.update(cx, |host, cx| host.set_colors(theme.terminal, cx));
+            if this.theme_choice == ThemeChoice::System {
+                this.apply_theme(window, cx);
             }
-            cx.notify();
         })
         .detach();
         // Times like "working · 4m" move on by themselves.
@@ -176,11 +182,20 @@ impl Root {
             closing: None,
             close_removes_worktree: state.close_removes_worktree,
             sounds: state.sounds,
+            theme_choice: state.theme,
+            scrollback: state.scrollback,
+            container_defaults: state.container,
+            settings: None,
             in_front: window.is_window_active(),
             notice: None,
             listening: std::collections::HashMap::new(),
             discard: None,
         };
+        // The settings, before any terminal opens.
+        term::set_scrollback_lines(root.scrollback as usize);
+        if root.theme_choice != ThemeChoice::System {
+            root.apply_theme(window, cx);
+        }
         let colors = Theme::get(cx).terminal;
         for saved in state.workspaces {
             let Ok(target) = Target::parse(&saved.target) else {
@@ -309,6 +324,9 @@ impl Root {
             recent: self.recent.clone(),
             close_removes_worktree: self.close_removes_worktree,
             sounds: self.sounds,
+            theme: self.theme_choice,
+            scrollback: self.scrollback,
+            container: self.container_defaults,
         });
     }
 
@@ -911,6 +929,7 @@ impl Root {
     /// worktree; in its container, in a devcontainer workspace, after the
     /// second page for a new worktree.
     fn start_run(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let defaults = self.container_defaults;
         let colors = Theme::get(cx).terminal;
         let Some(dialog) = self.new_run.as_mut().filter(|d| !d.busy) else {
             return;
@@ -929,7 +948,7 @@ impl Root {
                     ws_id,
                     None,
                     path,
-                    Credentials::default(),
+                    defaults,
                     cx,
                     Self::container_started,
                 );
@@ -952,7 +971,7 @@ impl Root {
             return;
         }
         if ws.devcontainer && dialog.credentials.is_none() {
-            dialog.credentials = Some(Credentials::default());
+            dialog.credentials = Some(defaults);
             dialog.error = None;
             cx.notify();
             return;
@@ -1091,6 +1110,17 @@ impl Root {
 
     /// The app's keys, before the terminal sees them.
     fn capture_key(&mut self, ev: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if self.settings.is_some() {
+            self.settings_key(ev, window, cx);
+            cx.stop_propagation();
+            return;
+        }
+        let m = ev.keystroke.modifiers;
+        if m.control && !m.shift && !m.alt && ev.keystroke.key == "," {
+            self.open_settings(cx);
+            cx.stop_propagation();
+            return;
+        }
         if let Some(index) = self.discard {
             match ev.keystroke.key.as_str() {
                 "enter" => self.close_tab(index, window, cx),
@@ -1285,6 +1315,22 @@ impl Root {
                 .on_click(cx.listener(|this, _, window, cx| this.open_add_workspace(window, cx)))
                 .child("+"),
         )
+        .child(self.settings_button(t, cx))
+    }
+
+    /// The gear, at the title bar's end: the settings.
+    fn settings_button(&self, t: &Theme, cx: &mut Context<Self>) -> Stateful<Div> {
+        div()
+            .id("settings")
+            .flex_none()
+            .flex()
+            .items_center()
+            .px(px(12.))
+            .text_color(t.muted)
+            .cursor_pointer()
+            .hover(|s| s.text_color(t.bright).bg(t.hover))
+            .on_click(cx.listener(|this, _, _, cx| this.open_settings(cx)))
+            .child("⚙")
     }
 
     /// The run strip: each run's state and branch. Hidden with one run.
@@ -1529,6 +1575,7 @@ impl Render for Root {
             .children(self.add_workspace_dialog(&t, cx))
             .children(self.close_dialog(&t, cx))
             .children(self.discard_dialog(&t, cx))
+            .children(self.settings_dialog(&t, cx))
     }
 }
 

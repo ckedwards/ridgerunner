@@ -7,7 +7,7 @@ use crate::workspace::Credentials;
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 
-#[derive(Serialize, Deserialize, Default)]
+#[derive(Serialize, Deserialize)]
 pub struct State {
     pub workspaces: Vec<SavedWorkspace>,
     pub active: usize,
@@ -21,6 +21,47 @@ pub struct State {
     /// until settings can.
     #[serde(default = "on")]
     pub sounds: bool,
+    #[serde(default)]
+    pub theme: ThemeChoice,
+    /// Lines each new terminal keeps.
+    #[serde(default = "scrollback")]
+    pub scrollback: u32,
+    /// What a new worktree's container gets of the host's, to start.
+    #[serde(default)]
+    pub container: Credentials,
+}
+
+/// As at a first launch: what the settings start from.
+impl Default for State {
+    fn default() -> Self {
+        Self {
+            workspaces: Vec::new(),
+            active: 0,
+            recent: Vec::new(),
+            close_removes_worktree: None,
+            sounds: true,
+            theme: ThemeChoice::System,
+            scrollback: scrollback(),
+            container: Credentials::default(),
+        }
+    }
+}
+
+/// Light or dark: the system's, or one chosen.
+#[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Debug, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum ThemeChoice {
+    #[default]
+    System,
+    Light,
+    Dark,
+}
+
+/// The scrollback the settings offer.
+pub const SCROLLBACKS: [u32; 4] = [5_000, 10_000, 50_000, 100_000];
+
+fn scrollback() -> u32 {
+    10_000
 }
 
 fn on() -> bool {
@@ -214,5 +255,18 @@ mod tests {
     fn a_moment_in_the_future_is_now() {
         let later = to_epoch(Instant::now()) + 3600;
         assert!(from_epoch(later) <= Instant::now());
+    }
+
+    #[test]
+    fn a_first_launch_starts_from_the_settings_defaults() {
+        let empty: State =
+            serde_json::from_str(r#"{"workspaces":[],"active":0,"recent":[]}"#).unwrap();
+        for state in [empty, State::default()] {
+            assert!(state.sounds);
+            assert_eq!(state.scrollback, 10_000);
+            assert_eq!(state.theme, ThemeChoice::System);
+            assert_eq!(state.container, Credentials::default());
+            assert_eq!(state.close_removes_worktree, None);
+        }
     }
 }
