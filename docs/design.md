@@ -103,8 +103,7 @@ When a run that isn't on screen needs you, or finishes:
   tab and in the overview.
 - **Sounds, as in Herdr:** one for a run that needs you, a softer one for a run that finishes,
   none for the run on screen. A setting turns them off. The sounds are the app's own, plucked
-  notes made in code rather than shipped as files; the setting is kept in the state file
-  (`"sounds": false`) until settings can change it.
+  notes made in code rather than shipped as files.
 
 ### Themes
 
@@ -120,6 +119,19 @@ changes; a setting picks light or dark instead.
 - **Two, not a theme system:** no theme files or editor for them.
 
 The mockups these came from, with the variants not chosen, are on the `test/mockups` branch.
+
+### Settings
+
+One dialog, opened with Ctrl+, or the gear at the end of the title bar, with every setting the
+design names and no others. A change applies at once and is kept in the state file. ↑ and ↓
+move between them; ← and → or Space change one; Esc closes.
+
+- **Theme:** System, Light or Dark.
+- **Sounds:** on or off.
+- **Scrollback:** 5,000, 10,000, 50,000 or 100,000 lines, for terminals opened after.
+- **New containers get:** the shared Claude Code sign-in, the SSH agent, `gh`'s sign-in; the
+  new-run dialog's second page starts from these.
+- **Closing a run's worktree:** Ask, Keep or Remove.
 
 ## Workspaces and runs
 
@@ -170,8 +182,8 @@ A run closes from the "×" on its place in the run strip, or, with one run and s
   changes it has. Keeping is the default; removing takes the changes with it, and the branch
   always stays. A container is removed before its worktree, as it holds the folder.
 - **Remember this decision:** a box in the same dialog, so later closes don't ask. A remembered
-  removal still asks when a worktree has uncommitted changes. The answer is kept in the state
-  file until settings can change it.
+  removal still asks when a worktree has uncommitted changes. Settings show the answer as
+  "Closing a run's worktree: Ask, Keep or Remove", and can change it.
 - **Closing the last workspace** opens the add-workspace field, as at a first launch.
 
 ### The agent
@@ -865,6 +877,7 @@ one 908-byte version from January 2021, a library only, with no command and no r
 | 2026-12-19 | Checkout runs in a devcontainer workspace share the checkout's container, with the default answers |
 | 2026-12-19 | Closing a run asks whether to keep or remove its worktree, with its uncommitted changes shown and a box to remember the answer; a remembered removal still asks for a worktree with changes |
 | 2026-12-19 | The changes view is the run's first tab, its tree beside the diff, as in the mockups; git for it runs on the workspace's host |
+| 2026-12-19 | Settings are one dialog, on Ctrl+, and a gear in the title bar, applied at once; scrollback is a choice of four sizes |
 | 2026-12-19 | Unsaved edits are kept across a quit or a restart, and come back over the file they were made on |
 | 2026-12-19 | Editing: a buffer with edits shows a file changed on disk in a bar, with its diff, Reload and Keep mine; `ridged` checks each save against the digest it is based on |
 | 2026-12-19 | A launch only attaches to the sessions `ridged` kept; a run's lost sessions start when it is first shown, its agent resuming the conversation its hooks last reported |

@@ -17,6 +17,15 @@ was wrong, if anything.
       trigger stood in for the key.
 - [ ] **Clicking "N need you ›"** does the same.
 
+## Settings
+
+Opened by a test hack; the keys and clicks are untried.
+
+- [ ] **Ctrl+,** and the gear open the dialog; ↑↓ move, ←→ and Space change, Esc closes.
+- [ ] **Theme:** Light and Dark apply at once; System follows the desktop again.
+- [ ] **Scrollback:** a new shell after a change keeps that many lines.
+- [ ] **New containers get:** the new-run dialog's second page starts from them.
+
 ## Restoring after a restart
 
 - [ ] **A real reboot:** after a conversation with an agent, restart the machine and open the
