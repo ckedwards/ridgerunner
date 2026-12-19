@@ -620,7 +620,9 @@ checks and, for a stack, its place in the stack.
   failed, ● how many are still running. Clicking it opens the page in a tab, or shows the tab
   it is already in.
 - **Right base for local changes:** the files tab's Branch mode compares against the pull
-  request's base, which in a stack is the branch below, not the trunk.
+  request's base, which in a stack is the branch below, not the trunk. Of the base's local
+  branch and the remote's, it compares from the nearer merge-base: the branch below is often
+  ahead of what was pushed, and the trunk behind what was fetched.
 - **Hands off the branches:** the app never rebases, restacks or merges. That stays with
   `gh stack` or whichever stacking tool is in use, run in a terminal.
 - **Sign-in:** the pull request is looked up through `gh`, so the app stores no tokens. The

@@ -48,11 +48,8 @@ pub fn look(path: &str, mode: Mode, base: Option<&str>) -> Result<(ChangeSet, Lo
                     let branch = repo
                         .base_branch(base)
                         .ok_or("no base branch: no origin/HEAD, main or master")?;
-                    let out = repo.run(&["merge-base", "HEAD", &branch], &[])?;
-                    (
-                        Some(String::from_utf8_lossy(&out).trim().to_string()),
-                        branch,
-                    )
+                    let fork = repo.fork_point(&branch)?;
+                    (Some(fork), branch)
                 }
             };
             let mut args = vec!["diff", "-z", "-M", "--no-ext-diff"];
@@ -288,43 +285,69 @@ impl Repo {
         Ok(split_z(&self.run(&all, &[])?))
     }
 
-    /// The branch a run is compared with: `wanted` on the remote, else
-    /// locally, if it is given and exists; else the remote's default branch,
-    /// as `origin/HEAD` names it, else a local `main` or `master`.
+    /// The branch a run is compared with: `wanted`, if it is given and
+    /// exists here or on the remote; else the remote's default branch, as
+    /// `origin/HEAD` names it, else a local `main` or `master`. Named
+    /// without the remote: [`Repo::fork_point`] looks at both copies.
     fn base_branch(&self, wanted: Option<&str>) -> Option<String> {
-        let exists = |name: &str| {
-            self.run(
-                &["rev-parse", "--verify", "-q", &format!("{name}^{{commit}}")],
-                &[],
-            )
-            .is_ok()
-        };
-        if let Some(found) = wanted
-            .into_iter()
-            .flat_map(|b| [format!("origin/{b}"), b.to_string()])
-            .find(|b| exists(b))
-        {
-            return Some(found);
+        if let Some(wanted) = wanted.filter(|b| !self.copies(b).is_empty()) {
+            return Some(wanted.to_string());
         }
         if let Ok(out) = self.run(
             &["symbolic-ref", "--short", "refs/remotes/origin/HEAD"],
             &[],
         ) {
             let name = String::from_utf8_lossy(&out).trim().to_string();
+            let name = name.strip_prefix("origin/").unwrap_or(&name);
             if !name.is_empty() {
-                return Some(name);
+                return Some(name.to_string());
             }
         }
         ["main", "master"]
             .into_iter()
-            .find(|b| {
-                self.run(
-                    &["rev-parse", "--verify", "-q", &format!("refs/heads/{b}")],
-                    &[],
-                )
-                .is_ok()
-            })
+            .find(|b| !self.copies(b).is_empty())
             .map(String::from)
+    }
+
+    /// The refs for `branch` that exist: the local one, then the remote's.
+    fn copies(&self, branch: &str) -> Vec<String> {
+        [
+            format!("refs/heads/{branch}"),
+            format!("refs/remotes/origin/{branch}"),
+        ]
+        .into_iter()
+        .filter(|r| {
+            self.run(
+                &["rev-parse", "--verify", "-q", &format!("{r}^{{commit}}")],
+                &[],
+            )
+            .is_ok()
+        })
+        .collect()
+    }
+
+    /// Where `HEAD` left `branch`: the nearer of its merge-bases with the
+    /// local branch and with the remote's. In a stack the local branch
+    /// below is often ahead of what was pushed, and the branch above was
+    /// restacked on it; the trunk is the other way round, the remote's
+    /// ahead of a local copy not pulled. Diverged, the local one wins.
+    fn fork_point(&self, branch: &str) -> Result<String> {
+        let mut forks = Vec::new();
+        for r in self.copies(branch) {
+            let out = self.run(&["merge-base", "HEAD", &r], &[])?;
+            forks.push(String::from_utf8_lossy(&out).trim().to_string());
+        }
+        match forks.as_slice() {
+            [] => Err(format!("no branch {branch}")),
+            [one] => Ok(one.clone()),
+            [local, remote, ..] => {
+                let remote_nearer = local != remote
+                    && self
+                        .run(&["merge-base", "--is-ancestor", local, remote], &[])
+                        .is_ok();
+                Ok(if remote_nearer { remote } else { local }.clone())
+            }
+        }
     }
 }
 
@@ -605,6 +628,30 @@ mod tests {
         );
         assert_eq!(names(None), ("main".into(), vec!["b".into(), "c".into()]));
         assert_eq!(names(Some("gone")).1, vec!["b", "c"]);
+
+        // The branch below has a commit not yet pushed, and the branch
+        // above was restacked on it: the local copy is the nearer.
+        git(&["update-ref", "refs/remotes/origin/below", "below"]);
+        git(&["checkout", "-q", "below"]);
+        std::fs::write(dir.join("d"), "d\n").unwrap();
+        git(&["add", "d"]);
+        git(&["commit", "-q", "-m", "d"]);
+        git(&["checkout", "-q", "above"]);
+        git(&["rebase", "-q", "below"]);
+        assert_eq!(names(Some("below")).1, vec!["c"]);
+
+        // The trunk's remote copy is ahead of the local one, not pulled,
+        // and the branch was rebased on it: the remote's is the nearer.
+        git(&["checkout", "-q", "-b", "trunk-ahead", "main"]);
+        std::fs::write(dir.join("e"), "e\n").unwrap();
+        git(&["add", "e"]);
+        git(&["commit", "-q", "-m", "e"]);
+        git(&["update-ref", "refs/remotes/origin/main", "HEAD"]);
+        git(&["checkout", "-q", "-b", "on-trunk"]);
+        std::fs::write(dir.join("f"), "f\n").unwrap();
+        git(&["add", "f"]);
+        git(&["commit", "-q", "-m", "f"]);
+        assert_eq!(names(Some("main")).1, vec!["f"]);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
