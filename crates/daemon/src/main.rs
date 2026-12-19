@@ -353,6 +353,23 @@ fn handle(
                 let _ = s.killer.lock().unwrap().kill();
             }
         }
+        Request::Branches { path } => {
+            let tx = tx.clone();
+            std::thread::spawn(move || {
+                let _ = tx.send(branches(&path));
+            });
+        }
+        Request::WorktreeAdd { path, branch, base } => {
+            let tx = tx.clone();
+            std::thread::spawn(move || {
+                let result = worktree_add(&path, &branch, &base);
+                let _ = tx.send(Event::WorktreeAdded {
+                    path,
+                    branch,
+                    result,
+                });
+            });
+        }
         Request::AgentState { session, state } => {
             if let Some(s) = server.sessions.lock().unwrap().get(&session).cloned() {
                 let mut s = s.state.lock().unwrap();
@@ -537,6 +554,76 @@ fn list_dir(path: &str) -> Event {
         entries,
         error: None,
     }
+}
+
+/// Runs git in `path`, for its output, or what it said on failing.
+fn git(path: &str, args: &[&str]) -> Result<String, String> {
+    let output = Command::new("git")
+        .arg("-C")
+        .arg(path)
+        .args(args)
+        .stdin(Stdio::null())
+        .output()
+        .map_err(|e| format!("can't run git: {e}"))?;
+    if output.status.success() {
+        Ok(String::from_utf8_lossy(&output.stdout)
+            .trim_end()
+            .to_string())
+    } else {
+        Err(String::from_utf8_lossy(&output.stderr).trim().to_string())
+    }
+}
+
+fn branches(path: &str) -> Event {
+    let listed = git(
+        path,
+        &[
+            "for-each-ref",
+            "--sort=-committerdate",
+            "--format=%(refname:short)",
+            "refs/heads",
+        ],
+    );
+    let current = git(path, &["symbolic-ref", "--short", "-q", "HEAD"])
+        .ok()
+        .filter(|b| !b.is_empty());
+    match listed {
+        Ok(text) => Event::Branches {
+            path: path.into(),
+            current,
+            branches: text.lines().map(str::to_string).collect(),
+            error: None,
+        },
+        Err(e) => Event::Branches {
+            path: path.into(),
+            current: None,
+            branches: Vec::new(),
+            error: Some(e),
+        },
+    }
+}
+
+/// `<repo>.worktrees/<branch>`, with the branch's slashes as dashes, made
+/// with `--lock` so git in another worktree's container never prunes it.
+fn worktree_add(path: &str, branch: &str, base: &str) -> Result<String, String> {
+    let repo = git(path, &["rev-parse", "--show-toplevel"])?;
+    let folder = format!("{repo}.worktrees/{}", worktree_folder(branch));
+    git(
+        &repo,
+        &["worktree", "add", "--lock", "-b", branch, &folder, base],
+    )?;
+    Ok(folder)
+}
+
+/// A branch's name as one folder name.
+fn worktree_folder(branch: &str) -> String {
+    branch
+        .chars()
+        .map(|c| match c {
+            '/' | '\\' | ':' => '-',
+            c => c,
+        })
+        .collect()
 }
 
 fn git_status(path: &str) -> Event {
@@ -787,6 +874,53 @@ fn count_dirs(root: &Path) -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn worktree_folders_are_one_name() {
+        assert_eq!(worktree_folder("feat/cart-total"), "feat-cart-total");
+    }
+
+    #[test]
+    fn worktrees_are_added_beside_the_repository() {
+        let root = std::env::temp_dir().join(format!("ridged-test-{}", std::process::id()));
+        let repo = root.join("shop");
+        std::fs::create_dir_all(&repo).unwrap();
+        let repo = repo.to_str().unwrap();
+        let run = |args: &[&str]| git(repo, args).unwrap();
+        run(&["init", "-q", "-b", "main"]);
+        run(&[
+            "-c",
+            "user.name=t",
+            "-c",
+            "user.email=t@example.com",
+            "commit",
+            "-q",
+            "--allow-empty",
+            "-m",
+            "start",
+        ]);
+        let folder = worktree_add(repo, "feat/cart", "main").unwrap();
+        assert_eq!(folder, format!("{repo}.worktrees/feat-cart"));
+        assert_eq!(
+            git(&folder, &["symbolic-ref", "--short", "HEAD"]).unwrap(),
+            "feat/cart"
+        );
+        assert!(
+            git(repo, &["worktree", "list", "--porcelain"])
+                .unwrap()
+                .contains("locked")
+        );
+        match branches(repo) {
+            Event::Branches {
+                current, branches, ..
+            } => {
+                assert_eq!(current.as_deref(), Some("main"));
+                assert_eq!(branches.len(), 2);
+            }
+            _ => unreachable!(),
+        }
+        std::fs::remove_dir_all(&root).unwrap();
+    }
 
     #[test]
     fn tools_that_wait_need_you() {

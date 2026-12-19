@@ -1,6 +1,6 @@
 //! Workspaces and runs. A workspace is a host and a folder; a run is an agent
-//! working there, with its terminals. For now a workspace has one run, in its
-//! checkout as it is: new runs and worktrees come with the new-run dialog.
+//! working there, with its terminals, in the workspace's checkout as it is or
+//! in a worktree of its own.
 
 use crate::host::Host;
 use gpui::{App, Entity};
@@ -50,6 +50,8 @@ pub struct Workspace {
 pub struct Run {
     /// Unique within the workspace, and part of its sessions' names.
     pub id: u32,
+    /// Where it works: the workspace's folder, or its worktree.
+    pub path: String,
     pub agent: Tab,
     pub tabs: Vec<Tab>,
     pub active_tab: usize,
@@ -104,16 +106,23 @@ impl Workspace {
             runs: Vec::new(),
             active_run: 0,
         };
-        workspace.add_run(colors, cx);
+        let path = workspace.path.clone();
+        workspace.add_run(path, colors, cx);
         workspace
     }
 
-    /// A run in the checkout as it is, with its agent and one shell.
-    fn add_run(&mut self, colors: Colors, cx: &mut App) {
+    /// A run in `path`, the checkout or a worktree, with its agent and one
+    /// shell; it becomes the active run.
+    pub fn add_run(&mut self, path: String, colors: Colors, cx: &mut App) {
         let id = self.runs.iter().map(|r| r.id + 1).max().unwrap_or(1);
+        if path != self.path {
+            self.host
+                .update(cx, |host, _| host.watch_branch(path.clone()));
+        }
         let agent = open(
             &self.host,
             &self.path,
+            &path,
             id,
             "agent",
             Some(agent_command()),
@@ -122,6 +131,7 @@ impl Workspace {
         );
         let mut run = Run {
             id,
+            path,
             agent,
             tabs: Vec::new(),
             active_tab: 0,
@@ -130,6 +140,7 @@ impl Workspace {
         };
         run.add_shell(&self.host, &self.path, colors, cx);
         self.runs.push(run);
+        self.active_run = self.runs.len() - 1;
     }
 
     pub fn run(&self) -> &Run {
@@ -172,16 +183,24 @@ impl Workspace {
         }
     }
 
+    /// The active run's branch.
     pub fn branch(&self, cx: &App) -> Option<String> {
-        self.host.read(cx).branch(&self.path).map(str::to_string)
+        self.run_branch(self.run(), cx)
+    }
+
+    pub fn run_branch(&self, run: &Run, cx: &App) -> Option<String> {
+        self.host.read(cx).branch(&run.path).map(str::to_string)
     }
 }
 
 impl Run {
-    fn add_shell(&mut self, host: &Entity<Host>, path: &str, colors: Colors, cx: &mut App) {
+    fn add_shell(&mut self, host: &Entity<Host>, workspace: &str, colors: Colors, cx: &mut App) {
         let n = self.next_shell;
         self.next_shell += 1;
-        let mut tab = open(host, path, self.id, &format!("shell{n}"), None, colors, cx);
+        let name = format!("shell{n}");
+        let mut tab = open(
+            host, workspace, &self.path, self.id, &name, None, colors, cx,
+        );
         tab.title = if n == 1 {
             "shell".into()
         } else {
@@ -215,8 +234,10 @@ impl Run {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn open(
     host: &Entity<Host>,
+    workspace: &str,
     path: &str,
     run: u32,
     what: &str,
@@ -226,7 +247,7 @@ fn open(
 ) -> Tab {
     // Named by folder, run and terminal, so opening the app again attaches
     // to the sessions `ridged` kept.
-    let session = format!("{path}#{run}/{what}");
+    let session = format!("{workspace}#{run}/{what}");
     let view = host.update(cx, |host, cx| {
         host.open_session(session.clone(), path.into(), command, colors, cx)
     });

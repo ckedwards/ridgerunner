@@ -55,6 +55,18 @@ pub enum Request {
     PtyClose {
         session: String,
     },
+    /// The local branches of the repository holding `path`, most recently
+    /// committed first, and the one checked out there.
+    Branches {
+        path: String,
+    },
+    /// A new worktree for the repository holding `path`, on a new branch
+    /// from `base`, beside the repository in `<repo>.worktrees/`, locked.
+    WorktreeAdd {
+        path: String,
+        branch: String,
+        base: String,
+    },
     /// From `ridged hook`, which an agent's hooks run: what the agent in
     /// that session is doing now.
     AgentState {
@@ -110,6 +122,18 @@ pub enum Event {
         /// The agent's last reported state, if it runs one that reports,
         /// and how many seconds ago it was reported.
         agent: Option<(AgentState, u64)>,
+    },
+    Branches {
+        path: String,
+        current: Option<String>,
+        branches: Vec<String>,
+        error: Option<String>,
+    },
+    /// The worktree made, at `worktree`, or why not.
+    WorktreeAdded {
+        path: String,
+        branch: String,
+        result: Result<String, String>,
     },
     /// An agent's hooks reported a new state.
     AgentState {

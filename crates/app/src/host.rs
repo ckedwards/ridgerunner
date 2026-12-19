@@ -5,7 +5,7 @@
 
 use crate::link::{Daemon, Delivery, Link, Sender, Target};
 use futures::{StreamExt, channel::mpsc};
-use gpui::{AppContext, Context, Entity};
+use gpui::{App, AppContext, Context, Entity};
 use proto::{AgentState, Event, Request};
 use std::{
     collections::HashMap,
@@ -39,6 +39,15 @@ pub enum LinkState {
     },
 }
 
+/// What a request's answer is handed to, once it arrives.
+type Then<T> = Box<dyn FnOnce(T, &mut App)>;
+
+/// A repository's local branches, newest first, and the one checked out.
+pub struct Branches {
+    pub current: Option<String>,
+    pub list: Vec<String>,
+}
+
 /// A terminal session in `ridged`, and the view that shows it.
 pub struct Session {
     pty: Arc<SessionPty>,
@@ -61,6 +70,9 @@ pub struct Host {
     /// Each workspace folder's branch, from `git status`; `None` when
     /// detached or not a repository.
     branches: HashMap<String, Option<String>>,
+    /// Requests waiting on their answers.
+    wanted_branches: HashMap<String, Vec<Then<Result<Branches, String>>>>,
+    wanted_worktrees: HashMap<(String, String), Then<Result<String, String>>>,
 }
 
 impl Host {
@@ -98,6 +110,8 @@ impl Host {
             },
             sessions: HashMap::new(),
             branches: HashMap::new(),
+            wanted_branches: HashMap::new(),
+            wanted_worktrees: HashMap::new(),
         };
         host.connect(Duration::ZERO);
         host
@@ -148,6 +162,41 @@ impl Host {
     pub fn watch_branch(&mut self, path: String) {
         self.branches.entry(path.clone()).or_insert(None);
         self.send(Request::GitStatus { path });
+    }
+
+    /// The branches of the repository holding `path`. Asked again on each
+    /// new link until answered: a harmless read.
+    pub fn list_branches(
+        &mut self,
+        path: String,
+        then: impl FnOnce(Result<Branches, String>, &mut App) + 'static,
+    ) {
+        self.send(Request::Branches { path: path.clone() });
+        self.wanted_branches
+            .entry(path)
+            .or_default()
+            .push(Box::new(then));
+    }
+
+    /// A new worktree on a new branch from `base`; `then` gets its folder.
+    pub fn add_worktree(
+        &mut self,
+        path: String,
+        branch: String,
+        base: String,
+        then: impl FnOnce(Result<String, String>, &mut App) + 'static,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.is_up() {
+            cx.defer(move |cx| then(Err("not connected".into()), cx));
+            return;
+        }
+        self.send(Request::WorktreeAdd {
+            path: path.clone(),
+            branch: branch.clone(),
+            base,
+        });
+        self.wanted_worktrees.insert((path, branch), Box::new(then));
     }
 
     pub fn branch(&self, path: &str) -> Option<&str> {
@@ -226,7 +275,13 @@ impl Host {
     }
 
     /// The link is gone: try again, backing off to every 5 s.
-    fn reconnect(&mut self, why: String) {
+    fn reconnect(&mut self, why: String, cx: &mut Context<Self>) {
+        // A worktree asked of the dropped link may or may not have been
+        // made: say so, rather than make it twice.
+        for (_, then) in self.wanted_worktrees.drain() {
+            let why = why.clone();
+            cx.defer(move |cx| then(Err(why), cx));
+        }
         let attempt = match &self.link {
             LinkState::Connecting { attempt, .. } => attempt + 1,
             LinkState::Up { .. } => 0,
@@ -252,7 +307,7 @@ impl Host {
         } = &self.link
         {
             if last_pong.elapsed() > DEAD {
-                self.reconnect(format!("no answer for {} s", DEAD.as_secs()));
+                self.reconnect(format!("no answer for {} s", DEAD.as_secs()), cx);
                 cx.notify();
                 return;
             }
@@ -286,18 +341,24 @@ impl Host {
                 for path in self.branches.keys() {
                     self.send(Request::GitStatus { path: path.clone() });
                 }
+                for path in self.wanted_branches.keys() {
+                    self.send(Request::Branches { path: path.clone() });
+                }
             }
             Message::Failed(generation, why) if generation == self.generation => {
-                self.reconnect(why);
+                self.reconnect(why, cx);
             }
             Message::Delivery(generation, delivery) if generation == self.generation => {
                 match delivery {
                     Delivery::Event(event) => self.event(event, cx),
-                    Delivery::Closed(why) => self.reconnect(if why.is_empty() {
-                        "link closed".into()
-                    } else {
-                        why
-                    }),
+                    Delivery::Closed(why) => self.reconnect(
+                        if why.is_empty() {
+                            "link closed".into()
+                        } else {
+                            why
+                        },
+                        cx,
+                    ),
                 }
             }
             // From a link already replaced.
@@ -349,6 +410,32 @@ impl Host {
             Event::AgentState { session, state } => {
                 if let Some(session) = self.sessions.get_mut(&session) {
                     session.agent = Some((state, Instant::now()));
+                }
+            }
+            Event::Branches {
+                path,
+                current,
+                branches,
+                error,
+            } => {
+                for then in self.wanted_branches.remove(&path).unwrap_or_default() {
+                    let result = match &error {
+                        Some(e) => Err(e.clone()),
+                        None => Ok(Branches {
+                            current: current.clone(),
+                            list: branches.clone(),
+                        }),
+                    };
+                    cx.defer(move |cx| then(result, cx));
+                }
+            }
+            Event::WorktreeAdded {
+                path,
+                branch,
+                result,
+            } => {
+                if let Some(then) = self.wanted_worktrees.remove(&(path, branch)) {
+                    cx.defer(move |cx| then(result, cx));
                 }
             }
             Event::GitStatus { path, branch, .. } => {

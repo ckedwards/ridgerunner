@@ -6,10 +6,10 @@
 //! in a terminal needs: Ctrl+Shift+T opens a shell tab, Ctrl+Shift+W closes
 //! it, Ctrl+Shift+Tab and Ctrl+Tab move between the run's tabs, Ctrl+PageUp
 //! and Ctrl+PageDown between workspaces, and Ctrl+Shift+A shows, hides and
-//! focuses the agent.
+//! focuses the agent. Ctrl+Shift+N starts a new run in the workspace.
 
 use crate::{
-    host::Host,
+    host::{Branches, Host},
     theme::Theme,
     workspace::{RunState, Workspace},
 };
@@ -31,6 +31,23 @@ pub struct Root {
     agent_open: bool,
     /// Holds the keys while no terminal is on screen.
     focus: FocusHandle,
+    new_run: Option<NewRun>,
+    /// Focus the active terminal at the next frame: a run started from a
+    /// callback, which has no window to focus with.
+    refocus: bool,
+}
+
+/// The new-run dialog's first page: a new worktree from a branch, or the
+/// checkout as it is.
+struct NewRun {
+    ws: usize,
+    worktree: bool,
+    /// None while they load.
+    branches: Option<Result<Branches, String>>,
+    base: usize,
+    name: String,
+    error: Option<String>,
+    busy: bool,
 }
 
 impl Root {
@@ -72,6 +89,8 @@ impl Root {
             overview: false,
             agent_open: true,
             focus: cx.focus_handle(),
+            new_run: None,
+            refocus: false,
         };
         root.focus_active(window, cx);
         root
@@ -94,6 +113,16 @@ impl Root {
         };
         let focus = view.read(cx).focus.clone();
         window.focus(&focus, cx);
+    }
+
+    fn select_run(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(ws) = self.workspaces.get_mut(self.active) {
+            if index < ws.runs.len() {
+                ws.active_run = index;
+                self.focus_active(window, cx);
+                cx.notify();
+            }
+        }
     }
 
     fn show_overview(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -159,8 +188,155 @@ impl Root {
         cx.notify();
     }
 
+    fn open_new_run(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(ws) = self.workspace().filter(|_| !self.overview) else {
+            return;
+        };
+        let (host, path) = (ws.host.clone(), ws.path.clone());
+        self.new_run = Some(NewRun {
+            ws: self.active,
+            worktree: true,
+            branches: None,
+            base: 0,
+            name: String::new(),
+            error: None,
+            busy: false,
+        });
+        let this = cx.entity().downgrade();
+        host.update(cx, |host, _| {
+            host.list_branches(path, move |result, cx| {
+                let _ = this.update(cx, |root, cx| {
+                    if let Some(dialog) = root.new_run.as_mut() {
+                        if let Ok(branches) = &result {
+                            dialog.base = branches
+                                .current
+                                .as_ref()
+                                .and_then(|c| branches.list.iter().position(|b| b == c))
+                                .unwrap_or(0);
+                        }
+                        // Not a repository: only the checkout as it is.
+                        dialog.worktree = result.is_ok();
+                        dialog.branches = Some(result);
+                    }
+                    cx.notify();
+                });
+            })
+        });
+        window.focus(&self.focus, cx);
+        cx.notify();
+    }
+
+    fn close_new_run(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.new_run = None;
+        self.focus_active(window, cx);
+        cx.notify();
+    }
+
+    /// Starts the run the dialog describes.
+    fn start_run(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let colors = Theme::get(cx).terminal;
+        let Some(dialog) = self.new_run.as_mut().filter(|d| !d.busy) else {
+            return;
+        };
+        let ws_index = dialog.ws;
+        let Some(ws) = self.workspaces.get_mut(ws_index) else {
+            return;
+        };
+        if !dialog.worktree {
+            let path = ws.path.clone();
+            ws.add_run(path, colors, cx);
+            self.close_new_run(window, cx);
+            return;
+        }
+        let name = dialog.name.trim().to_string();
+        let base = match &dialog.branches {
+            Some(Ok(branches)) => branches.list.get(dialog.base).cloned(),
+            _ => None,
+        };
+        let Some(base) = base else { return };
+        if name.is_empty() {
+            dialog.error = Some("The new branch needs a name.".into());
+            cx.notify();
+            return;
+        }
+        dialog.busy = true;
+        dialog.error = None;
+        let (host, path) = (ws.host.clone(), ws.path.clone());
+        let this = cx.entity().downgrade();
+        host.update(cx, |host, cx| {
+            host.add_worktree(
+                path,
+                name,
+                base,
+                move |result, cx| {
+                    let _ = this.update(cx, |root, cx| {
+                        match result {
+                            Ok(folder) => {
+                                if let Some(ws) = root.workspaces.get_mut(ws_index) {
+                                    ws.add_run(folder, colors, cx);
+                                }
+                                root.new_run = None;
+                                root.refocus = true;
+                            }
+                            Err(e) => {
+                                if let Some(dialog) = root.new_run.as_mut() {
+                                    dialog.busy = false;
+                                    dialog.error = Some(e);
+                                }
+                            }
+                        }
+                        cx.notify();
+                    });
+                },
+                cx,
+            )
+        });
+        cx.notify();
+    }
+
+    /// Keys while the dialog is open: it takes them all.
+    fn dialog_key(&mut self, ev: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let key = ev.keystroke.key.as_str();
+        let Some(dialog) = self.new_run.as_mut() else {
+            return;
+        };
+        let count = match &dialog.branches {
+            Some(Ok(b)) => b.list.len(),
+            _ => 0,
+        };
+        match key {
+            "escape" => return self.close_new_run(window, cx),
+            "enter" => return self.start_run(window, cx),
+            "tab" if count > 0 => dialog.worktree = !dialog.worktree,
+            "up" if count > 0 => dialog.base = (dialog.base + count - 1) % count,
+            "down" if count > 0 => dialog.base = (dialog.base + 1) % count,
+            "backspace" => {
+                dialog.name.pop();
+            }
+            _ => {
+                let m = ev.keystroke.modifiers;
+                let typed = ev.keystroke.key_char.as_deref().unwrap_or("");
+                if !m.control && !m.platform && dialog.worktree {
+                    // What a branch name can hold, near enough: git refuses the rest.
+                    dialog.name.extend(
+                        typed
+                            .chars()
+                            .filter(|c| c.is_alphanumeric() || "-_./".contains(*c)),
+                    );
+                }
+            }
+        }
+        dialog.error = None;
+        cx.notify();
+    }
+
     /// The app's keys, before the terminal sees them.
     fn capture_key(&mut self, ev: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if self.new_run.is_some() {
+            self.dialog_key(ev, window, cx);
+            cx.stop_propagation();
+            return;
+        }
         let m = ev.keystroke.modifiers;
         let key = ev.keystroke.key.as_str();
         if !m.control || m.alt || m.platform {
@@ -172,6 +348,7 @@ impl Root {
             (true, "t") => self.new_shell(window, cx),
             (true, "w") if tabs > 0 => self.close_tab(current, window, cx),
             (true, "a") => self.toggle_agent(window, cx),
+            (true, "n") => self.open_new_run(window, cx),
             (false, "tab") if tabs > 0 => self.select_tab((current + 1) % tabs, window, cx),
             (true, "tab") if tabs > 0 => self.select_tab((current + tabs - 1) % tabs, window, cx),
             (false, "pagedown") => {
@@ -270,7 +447,6 @@ impl Root {
         if ws.runs.len() < 2 {
             return None;
         }
-        let branch = ws.branch(cx).unwrap_or_else(|| "checkout".into());
         let host = ws.host.read(cx);
         let mut strip = div()
             .h(px(30.))
@@ -285,8 +461,22 @@ impl Root {
         for (i, run) in ws.runs.iter().enumerate() {
             let selected = i == ws.active_run;
             let state = run.state(host).0;
+            let branch = host
+                .branch(&run.path)
+                .unwrap_or(if run.path == ws.path {
+                    "checkout"
+                } else {
+                    "worktree"
+                })
+                .to_string();
             strip = strip.child(
                 div()
+                    .id(SharedString::from(format!("run-{i}")))
+                    .cursor_pointer()
+                    .on_click(
+                        cx.listener(move |this, _, window, cx| this.select_run(i, window, cx)),
+                    )
+                    .when(!selected, |d| d.hover(|s| s.bg(t.hover)))
                     .flex()
                     .items_center()
                     .gap(px(6.))
@@ -297,10 +487,10 @@ impl Root {
                     .text_color(if selected { t.bright } else { t.muted })
                     .when(selected, |d| d.bg(t.raised))
                     .child(state_dot(t, state))
-                    .child(branch.clone()),
+                    .child(branch),
             );
         }
-        Some(strip)
+        Some(strip.child(add_run_button(t, "+", cx)))
     }
 
     fn tab_row(&self, ws: &Workspace, t: &Theme, cx: &mut Context<Self>) -> Div {
@@ -347,6 +537,10 @@ impl Root {
                 .on_click(cx.listener(|this, _, window, cx| this.new_shell(window, cx)))
                 .child("+"),
         )
+        .when(ws.runs.len() < 2, |row| {
+            row.child(div().flex_1())
+                .child(add_run_button(t, "+ run", cx).mr(px(8.)))
+        })
     }
 
     fn agent_bar(&self, ws: &Workspace, t: &Theme, cx: &mut Context<Self>) -> AnyElement {
@@ -434,6 +628,22 @@ impl Root {
 impl Render for Root {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = Theme::get(cx);
+        let body = self.body(&t, window, cx);
+        // The dialog last, so it paints over the rest.
+        div()
+            .relative()
+            .size_full()
+            .child(body)
+            .children(self.new_run_dialog(&t, cx))
+    }
+}
+
+impl Root {
+    fn body(&mut self, t: &Theme, window: &mut Window, cx: &mut Context<Self>) -> Div {
+        let t = *t;
+        if std::mem::take(&mut self.refocus) {
+            self.focus_active(window, cx);
+        }
         // The run on screen, in a window in front, has been looked at.
         if !self.overview && window.is_window_active() {
             if let Some(ws) = self.workspaces.get_mut(self.active) {
@@ -593,6 +803,249 @@ impl Root {
         }
         div().flex_1().min_h_0().child(page)
     }
+}
+
+impl Root {
+    /// The new-run dialog, over the window.
+    fn new_run_dialog(&self, t: &Theme, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let dialog = self.new_run.as_ref()?;
+        let ws = self.workspaces.get(dialog.ws)?;
+        let option = |id: &'static str, on: bool, title: String, note: String| {
+            div()
+                .id(id)
+                .flex()
+                .gap(px(10.))
+                .p(px(10.))
+                .rounded(px(6.))
+                .border_1()
+                .border_color(if on { t.accent } else { t.border })
+                .cursor_pointer()
+                .child(
+                    div()
+                        .mt(px(3.))
+                        .size(px(10.))
+                        .flex_none()
+                        .rounded_full()
+                        .border_1()
+                        .border_color(if on { t.accent } else { t.muted })
+                        .when(on, |d| d.bg(t.accent)),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap(px(2.))
+                        .child(div().text_color(t.bright).child(title))
+                        .child(div().text_color(t.muted).text_size(px(12.)).child(note)),
+                )
+        };
+        let can_worktree = matches!(dialog.branches, Some(Ok(_)));
+        let mut card = div()
+            .w(px(520.))
+            .flex()
+            .flex_col()
+            .gap(px(12.))
+            .p(px(18.))
+            .bg(t.raised)
+            .border_1()
+            .border_color(t.border)
+            .rounded(px(10.))
+            .shadow_lg()
+            .child(
+                div()
+                    .text_size(px(15.))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(t.bright)
+                    .child(format!("New run in {}", ws.name)),
+            )
+            .child(
+                option(
+                    "new-worktree",
+                    dialog.worktree,
+                    "New worktree".into(),
+                    "A branch and folder of its own, beside the repository.".into(),
+                )
+                .when(can_worktree, |d| {
+                    d.on_click(cx.listener(|this, _, _, cx| {
+                        if let Some(d) = this.new_run.as_mut() {
+                            d.worktree = true;
+                        }
+                        cx.notify();
+                    }))
+                })
+                .when(!can_worktree, |d| d.opacity(0.5)),
+            )
+            .child(
+                option(
+                    "checkout",
+                    !dialog.worktree,
+                    "The checkout as it is".into(),
+                    "Shared with the runs already working there.".into(),
+                )
+                .on_click(cx.listener(|this, _, _, cx| {
+                    if let Some(d) = this.new_run.as_mut() {
+                        d.worktree = false;
+                    }
+                    cx.notify();
+                })),
+            );
+        if dialog.worktree {
+            let label = |text: &str| {
+                div()
+                    .text_size(px(12.))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(t.muted)
+                    .child(text.to_string())
+            };
+            let mut bases = div()
+                .id("bases")
+                .max_h(px(150.))
+                .overflow_y_scroll()
+                .flex()
+                .flex_col()
+                .border_1()
+                .border_color(t.border)
+                .rounded(px(6.));
+            match &dialog.branches {
+                None => {
+                    bases = bases.child(
+                        div()
+                            .p(px(8.))
+                            .text_color(t.muted)
+                            .child("Loading branches…"),
+                    )
+                }
+                Some(Err(e)) => {
+                    bases = bases.child(div().p(px(8.)).text_color(t.error).child(e.clone()))
+                }
+                Some(Ok(branches)) => {
+                    for (i, branch) in branches.list.iter().enumerate() {
+                        let on = i == dialog.base;
+                        bases = bases.child(
+                            div()
+                                .id(SharedString::from(format!("base-{i}")))
+                                .px(px(10.))
+                                .py(px(4.))
+                                .cursor_pointer()
+                                .text_color(if on { t.bright } else { t.text })
+                                .when(on, |d| d.bg(t.hover))
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    if let Some(d) = this.new_run.as_mut() {
+                                        d.base = i;
+                                    }
+                                    cx.notify();
+                                }))
+                                .child(branch.clone()),
+                        );
+                    }
+                }
+            }
+            card = card
+                .child(label("From"))
+                .child(bases)
+                .child(label("New branch"))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .h(px(30.))
+                        .px(px(10.))
+                        .bg(t.bg)
+                        .border_1()
+                        .border_color(t.accent)
+                        .rounded(px(6.))
+                        .child(match dialog.name.is_empty() {
+                            true => div().text_color(t.faint).child("feat/…"),
+                            false => div().text_color(t.bright).child(dialog.name.clone()),
+                        })
+                        .child(div().w(px(1.)).h(px(16.)).bg(t.bright)),
+                );
+        }
+        if let Some(error) = &dialog.error {
+            card = card.child(
+                div()
+                    .text_color(t.error)
+                    .text_size(px(12.))
+                    .child(error.clone()),
+            );
+        }
+        card =
+            card.child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(8.))
+                    .child(
+                        div()
+                            .text_color(t.faint)
+                            .text_size(px(12.))
+                            .child("Enter starts · Esc cancels · ↑↓ base · Tab switches"),
+                    )
+                    .child(div().flex_1())
+                    .child(button(t, "cancel", "Cancel", false).on_click(
+                        cx.listener(|this, _, window, cx| this.close_new_run(window, cx)),
+                    ))
+                    .child(
+                        button(
+                            t,
+                            "start",
+                            if dialog.busy {
+                                "Starting…"
+                            } else {
+                                "Start run"
+                            },
+                            true,
+                        )
+                        .on_click(cx.listener(|this, _, window, cx| this.start_run(window, cx))),
+                    ),
+            );
+        Some(
+            div()
+                .absolute()
+                .inset_0()
+                .flex()
+                .items_center()
+                .justify_center()
+                .bg(gpui::hsla(0., 0., 0., 0.45))
+                .child(card)
+                .into_any_element(),
+        )
+    }
+}
+
+fn button(t: &Theme, id: &'static str, label: &'static str, primary: bool) -> Stateful<Div> {
+    div()
+        .id(id)
+        .px(px(12.))
+        .py(px(5.))
+        .rounded(px(6.))
+        .cursor_pointer()
+        .border_1()
+        .when(primary, |d| {
+            d.bg(t.accent)
+                .border_color(t.accent)
+                .text_color(gpui::white())
+        })
+        .when(!primary, |d| {
+            d.border_color(t.border)
+                .text_color(t.text)
+                .hover(|s| s.bg(t.hover))
+        })
+        .child(label)
+}
+
+fn add_run_button(t: &Theme, label: &'static str, cx: &mut Context<Root>) -> Stateful<Div> {
+    div()
+        .id("new-run")
+        .px(px(8.))
+        .flex()
+        .items_center()
+        .text_size(px(12.5))
+        .text_color(t.muted)
+        .cursor_pointer()
+        .hover(|s| s.text_color(t.bright))
+        .on_click(cx.listener(|this, _, window, cx| this.open_new_run(window, cx)))
+        .child(label)
 }
 
 /// A run's state as a small still dot: needs you, the only one that stands
