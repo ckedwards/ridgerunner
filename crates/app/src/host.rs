@@ -83,6 +83,15 @@ pub struct AgentChanged {
 
 impl gpui::EventEmitter<AgentChanged> for Host {}
 
+/// The agent in that session moved into another worktree of its
+/// repository, at `worktree`, as its hooks report.
+pub struct AgentMoved {
+    pub session: String,
+    pub worktree: String,
+}
+
+impl gpui::EventEmitter<AgentMoved> for Host {}
+
 /// An agent's browser tool, from `ridged mcp` in its session, for the app to
 /// run and answer with [`Host::answer_browser`].
 pub struct BrowserCall {
@@ -104,6 +113,11 @@ pub struct Host {
     /// Each workspace folder's branch, from `git status`; `None` when
     /// detached or not a repository.
     branches: HashMap<String, Option<String>>,
+    /// The `gh stack` stack of each of those folders' branch; `None` for a
+    /// branch in no stack.
+    stacks: HashMap<String, Option<proto::Stack>>,
+    /// Moves along a stack waiting on their answers, by folder.
+    wanted_moves: HashMap<String, Then<Result<(), String>>>,
     /// Requests waiting on their answers.
     wanted_branches: HashMap<String, Vec<Then<Result<Branches, String>>>>,
     wanted_probes: HashMap<String, Vec<Then<Result<Place, String>>>>,
@@ -172,6 +186,8 @@ impl Host {
             },
             sessions: HashMap::new(),
             branches: HashMap::new(),
+            stacks: HashMap::new(),
+            wanted_moves: HashMap::new(),
             wanted_branches: HashMap::new(),
             wanted_probes: HashMap::new(),
             wanted_worktrees: HashMap::new(),
@@ -562,6 +578,36 @@ impl Host {
         self.branches.get(path)?.as_deref()
     }
 
+    /// The stack of the branch checked out in a folder whose branch is
+    /// watched ([`Host::watch_branch`]).
+    pub fn stack(&self, path: &str) -> Option<&proto::Stack> {
+        self.stacks.get(path)?.as_ref()
+    }
+
+    /// Moves the worktree at `path` along its stack, through `gh stack`.
+    /// One move at a time per folder: another while one runs is refused.
+    pub fn move_in_stack(
+        &mut self,
+        path: String,
+        to: proto::StackMove,
+        then: impl FnOnce(Result<(), String>, &mut App) + 'static,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.is_up() {
+            cx.defer(move |cx| then(Err("not connected".into()), cx));
+            return;
+        }
+        if self.wanted_moves.contains_key(&path) {
+            cx.defer(move |cx| then(Err("already moving".into()), cx));
+            return;
+        }
+        self.send(Request::StackMove {
+            path: path.clone(),
+            to,
+        });
+        self.wanted_moves.insert(path, Box::new(then));
+    }
+
     pub fn set_colors(&mut self, colors: Colors, cx: &mut Context<Self>) {
         for session in self.sessions.values() {
             session
@@ -647,6 +693,10 @@ impl Host {
             cx.defer(move |cx| then(Err(why), cx));
         }
         for (_, then) in self.wanted_removals.drain() {
+            let why = why.clone();
+            cx.defer(move |cx| then(Err(why), cx));
+        }
+        for (_, then) in self.wanted_moves.drain() {
             let why = why.clone();
             cx.defer(move |cx| then(Err(why), cx));
         }
@@ -905,14 +955,38 @@ impl Host {
                 }
             }
             Event::GitStatus { path, branch, .. } => {
+                // Its stack with it, as a checkout changes both.
+                self.send(Request::Stack { path: path.clone() });
                 self.branches.insert(path, branch);
+            }
+            Event::Stack { path, stack } => {
+                if self.branches.contains_key(&path) {
+                    self.stacks.insert(path, stack);
+                }
+            }
+            Event::StackMoved { path, result } => {
+                if let Some(then) = self.wanted_moves.remove(&path) {
+                    cx.defer(move |cx| then(result, cx));
+                }
+            }
+            Event::AgentMoved { session, worktree } => {
+                cx.emit(AgentMoved { session, worktree });
             }
             Event::Error { message } => eprintln!("ridged: {message}"),
             Event::Hello { .. } | Event::Watching { .. } => {}
             Event::Changed { root, paths } => {
                 // A checkout moves HEAD: the folder's branch is asked again.
-                if self.branches.contains_key(&root) && paths.iter().any(|p| p.ends_with("/HEAD")) {
-                    self.send(Request::GitStatus { path: root.clone() });
+                if self.branches.contains_key(&root) {
+                    if paths.iter().any(|p| p.ends_with("/HEAD")) {
+                        self.send(Request::GitStatus { path: root.clone() });
+                    } else if paths
+                        .iter()
+                        .any(|p| p.ends_with("/gh-stack") || p.contains("/refs/heads/"))
+                    {
+                        // The stack's file, or a branch below that moved
+                        // and may need the branch rebased on it.
+                        self.send(Request::Stack { path: root.clone() });
+                    }
                 }
                 self.tell_watchers(&root, cx)
             }

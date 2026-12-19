@@ -153,6 +153,12 @@ fn hook(build: &str, word: &str) {
     // The hook's input, read in full so the agent never blocks writing it.
     let mut input = String::new();
     let _ = std::io::stdin().lock().read_to_string(&mut input);
+    if word == "cwd" {
+        if let (Ok(session), Some(cwd)) = (std::env::var("RIDGE_SESSION"), new_cwd(&input)) {
+            send_to_server(build, &Request::AgentCwd { session, cwd });
+        }
+        return;
+    }
     let state = match word {
         "tool" => Some(tool_state(&input)),
         word => AgentState::from_word(word),
@@ -161,16 +167,28 @@ fn hook(build: &str, word: &str) {
         return;
     };
     let conversation = conversation(&input);
+    let request = Request::AgentState {
+        session,
+        state,
+        conversation,
+    };
+    send_to_server(build, &request);
+}
+
+/// One request to this build's server, from a hook; nothing if it's gone.
+fn send_to_server(build: &str, request: &Request) {
     let uid = unsafe { libc::getuid() };
     let socket = PathBuf::from(format!("/tmp/ridgerunner-{uid}/ridged-{build}.sock"));
     if let Ok(mut stream) = UnixStream::connect(socket) {
-        let request = Request::AgentState {
-            session,
-            state,
-            conversation,
-        };
-        let _ = write_frame(&mut stream, &request);
+        let _ = write_frame(&mut stream, request);
     }
+}
+
+/// The folder Claude Code's `CwdChanged` hook input moves to, as `new_cwd`.
+fn new_cwd(input: &str) -> Option<String> {
+    let v: serde_json::Value = serde_json::from_str(input).ok()?;
+    let cwd = v.get("new_cwd")?.as_str()?;
+    (!cwd.is_empty()).then(|| cwd.to_string())
 }
 
 /// The conversation a hook's input names, as `"session_id":"…"`: it changes
@@ -255,6 +273,8 @@ struct SessionState {
     conversation: Option<String>,
     /// The client the output goes to, if one is attached.
     attached: Option<(u64, Sender<Event>)>,
+    /// The folder it started in, for the repository its agent works in.
+    cwd: String,
 }
 
 fn serve(build: &str) {
@@ -579,6 +599,144 @@ fn handle(
                 }
             }
         }
+        Request::AgentCwd { session, cwd } => {
+            let Some(s) = server.sessions.lock().unwrap().get(&session).cloned() else {
+                return;
+            };
+            let (started, attached) = {
+                let s = s.state.lock().unwrap();
+                (s.cwd.clone(), s.attached.as_ref().map(|(_, tx)| tx.clone()))
+            };
+            let Some(tx) = attached else { return };
+            std::thread::spawn(move || {
+                if let Some(worktree) = moved_worktree(&started, &cwd) {
+                    let _ = tx.send(Event::AgentMoved { session, worktree });
+                }
+            });
+        }
+        Request::Stack { path } => {
+            let tx = tx.clone();
+            std::thread::spawn(move || {
+                let stack = stack(&path);
+                let _ = tx.send(Event::Stack { path, stack });
+            });
+        }
+        Request::StackMove { path, to } => {
+            let tx = tx.clone();
+            std::thread::spawn(move || {
+                let result = stack_move(&path, &to);
+                let _ = tx.send(Event::StackMoved { path, result });
+            });
+        }
+    }
+}
+
+/// The top of the worktree `cwd` is in, when it's a worktree of the same
+/// repository as `started`: an agent moving into another worktree, or back.
+/// Elsewhere, or outside git, none.
+fn moved_worktree(started: &str, cwd: &str) -> Option<String> {
+    let place = |path: &str| {
+        let out = git(
+            path,
+            &[
+                "rev-parse",
+                "--path-format=absolute",
+                "--show-toplevel",
+                "--git-common-dir",
+            ],
+        )
+        .ok()?;
+        let mut lines = out.lines().map(str::to_string);
+        Some((lines.next()?, lines.next()?))
+    };
+    let (_, repo) = place(started)?;
+    let (top, common) = place(cwd)?;
+    (common == repo).then_some(top)
+}
+
+/// The stack in `gh stack`'s file, `gh-stack` in the repository's git
+/// directory, holding the branch checked out in `path`.
+fn stack(path: &str) -> Option<proto::Stack> {
+    let branch = git(path, &["symbolic-ref", "--short", "-q", "HEAD"]).ok()?;
+    let common = git(
+        path,
+        &["rev-parse", "--path-format=absolute", "--git-common-dir"],
+    )
+    .ok()?;
+    let file = std::fs::read_to_string(Path::new(&common).join("gh-stack")).ok()?;
+    let (trunk, branches) = find_stack(&file, &branch)?;
+    // Branches gone here, as after a merge and a prune, are left out.
+    let branches: Vec<String> = branches
+        .into_iter()
+        .filter(|b| *b == branch || git(path, &["rev-parse", "--verify", "-q", b]).is_ok())
+        .collect();
+    let at = branches.iter().position(|b| *b == branch)?;
+    let below = if at == 0 { &trunk } else { &branches[at - 1] };
+    let needs_rebase = git(path, &["rev-parse", "--verify", "-q", below]).is_ok()
+        && git(path, &["merge-base", "--is-ancestor", below, "HEAD"]).is_err();
+    Some(proto::Stack {
+        trunk,
+        branches,
+        at,
+        needs_rebase,
+        can_move: has_gh_stack(),
+    })
+}
+
+/// The trunk and branches, from the bottom, of the stack in `gh stack`'s
+/// file that holds `branch`.
+fn find_stack(file: &str, branch: &str) -> Option<(String, Vec<String>)> {
+    let v: serde_json::Value = serde_json::from_str(file).ok()?;
+    v.get("stacks")?.as_array()?.iter().find_map(|stack| {
+        let names: Vec<String> = stack
+            .get("branches")?
+            .as_array()?
+            .iter()
+            .filter_map(|b| Some(b.get("branch")?.as_str()?.to_string()))
+            .collect();
+        if !names.iter().any(|n| n == branch) {
+            return None;
+        }
+        let trunk = stack.get("trunk")?.get("branch")?.as_str()?.to_string();
+        Some((trunk, names))
+    })
+}
+
+/// `gh stack` is installed here: asked once, as a server's host doesn't
+/// change.
+fn has_gh_stack() -> bool {
+    static HAS: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *HAS.get_or_init(|| {
+        in_login_shell("gh", &["stack".into(), "--version".into()])
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .is_ok_and(|s| s.success())
+    })
+}
+
+/// Moves the worktree at `path` along its stack with `gh stack`: a checkout,
+/// or a new branch on top. Never a rebase.
+fn stack_move(path: &str, to: &proto::StackMove) -> Result<(), String> {
+    let args: Vec<String> = match to {
+        proto::StackMove::Up => vec!["stack".into(), "up".into()],
+        proto::StackMove::Down => vec!["stack".into(), "down".into()],
+        proto::StackMove::Add(name) => vec!["stack".into(), "add".into(), name.clone()],
+    };
+    let output = in_login_shell("gh", &args)
+        .current_dir(path)
+        .output()
+        .map_err(|e| format!("gh: {e}"))?;
+    if output.status.success() {
+        Ok(())
+    } else {
+        let error = String::from_utf8_lossy(&output.stderr);
+        let error = error.trim();
+        Err(if error.is_empty() {
+            String::from_utf8_lossy(&output.stdout).trim().to_string()
+        } else {
+            error.to_string()
+        })
     }
 }
 
@@ -662,6 +820,7 @@ fn pty_open(
             agent: None,
             conversation: None,
             attached: Some((client, tx.clone())),
+            cwd: cwd.into(),
         }),
     });
     server
@@ -1581,6 +1740,109 @@ mod tests {
                 }
             });
         assert!(heard, "no change heard for refs/heads/feat/below");
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn a_branch_knows_its_place_in_its_stack() {
+        let root = std::env::temp_dir().join(format!("ridged-place-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let repo = root.join("shop");
+        std::fs::create_dir_all(&repo).unwrap();
+        let repo = repo.to_str().unwrap();
+        let run = |args: &[&str]| git(repo, args).unwrap();
+        let commit = |message: &str| {
+            run(&[
+                "-c",
+                "user.name=t",
+                "-c",
+                "user.email=t@example.com",
+                "commit",
+                "-q",
+                "--allow-empty",
+                "-m",
+                message,
+            ])
+        };
+        run(&["init", "-q", "-b", "main"]);
+        commit("start");
+        for b in ["feat/a", "feat/b", "feat/c"] {
+            run(&["checkout", "-q", "-b", b]);
+            commit(b);
+        }
+        // As gh stack writes it, with a second stack beside.
+        let file = r#"{"schemaVersion":1,"repository":"","stacks":[
+            {"trunk":{"branch":"main","head":"x"},"branches":[{"branch":"other","base":"x"}]},
+            {"trunk":{"branch":"main","head":"x"},"branches":[
+                {"branch":"feat/a","base":"x"},{"branch":"feat/b","base":"x"},
+                {"branch":"feat/c","base":"x"}]}]}"#;
+        std::fs::write(format!("{repo}/.git/gh-stack"), file).unwrap();
+
+        run(&["checkout", "-q", "feat/b"]);
+        let found = stack(repo).unwrap();
+        // "other" has no branch here, so isn't in its own stack's list.
+        assert_eq!(found.branches, ["feat/a", "feat/b", "feat/c"]);
+        assert_eq!((found.at, found.below()), (1, "feat/a"));
+        assert!(!found.needs_rebase && !found.at_top());
+
+        // The branch below moves on: feat/b needs rebasing on it.
+        run(&["checkout", "-q", "feat/a"]);
+        commit("more on a");
+        run(&["checkout", "-q", "feat/b"]);
+        assert!(stack(repo).unwrap().needs_rebase);
+        // Its bottom branch goes into the trunk.
+        run(&["checkout", "-q", "feat/a"]);
+        assert_eq!(stack(repo).unwrap().below(), "main");
+        // A branch in no stack, and the trunk, have none.
+        run(&["checkout", "-q", "main"]);
+        assert_eq!(stack(repo), None);
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn an_agent_moving_worktree_is_heard() {
+        let input = r#"{"session_id":"a","hook_event_name":"CwdChanged",
+            "old_cwd":"/srv/shop","new_cwd":"/srv/shop.worktrees/feat-b"}"#;
+        assert_eq!(
+            new_cwd(input).as_deref(),
+            Some("/srv/shop.worktrees/feat-b")
+        );
+        assert_eq!(new_cwd(r#"{"new_cwd":""}"#), None);
+
+        let root = std::env::temp_dir().join(format!("ridged-moved-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let repo = root.join("shop");
+        let elsewhere = root.join("elsewhere");
+        std::fs::create_dir_all(&repo).unwrap();
+        std::fs::create_dir_all(&elsewhere).unwrap();
+        let repo = repo.to_str().unwrap();
+        git(repo, &["init", "-q", "-b", "main"]).unwrap();
+        git(
+            repo,
+            &[
+                "-c",
+                "user.name=t",
+                "-c",
+                "user.email=t@example.com",
+                "commit",
+                "-q",
+                "--allow-empty",
+                "-m",
+                "x",
+            ],
+        )
+        .unwrap();
+        let other = worktree_add(repo, "feat/b", "main").unwrap();
+        std::fs::create_dir_all(format!("{other}/src")).unwrap();
+        let other = std::fs::canonicalize(&other).unwrap();
+        let other = other.to_str().unwrap();
+        // Into a folder of another worktree: that worktree's top.
+        assert_eq!(
+            moved_worktree(repo, &format!("{other}/src")).as_deref(),
+            Some(other)
+        );
+        // Outside git, or another repository: no move.
+        assert_eq!(moved_worktree(repo, elsewhere.to_str().unwrap()), None);
         std::fs::remove_dir_all(&root).unwrap();
     }
 

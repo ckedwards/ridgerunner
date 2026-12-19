@@ -668,9 +668,9 @@ top branch down to the trunk.
 ### The run follows its agent
 
 A run points at the worktree its agent is working in. When the agent moves into another
-worktree of the workspace's repository, the run moves with it: its files tab, its watch, its
-pull request and its new shells. That's for one agent working in one worktree; subagents and
-edits across many worktrees don't move it.
+worktree of the workspace's repository, the run moves with it: its files tab, its watch and
+its pull request. Its open files stay behind, as they were the other worktree's. That's for one agent working in one worktree; subagents and edits across
+many worktrees don't move it.
 
 - **From Claude Code's hooks:** the app's hooks include `CwdChanged`, which fires when a
   command in the main conversation changes its folder, never for a subagent's, and gives the
@@ -678,6 +678,12 @@ edits across many worktrees don't move it.
   another worktree of the repository, at that worktree's top. A folder outside every worktree
   of the repository doesn't move it.
 - **Kept with the layout,** so a restart reopens the run on the worktree it had moved to.
+- **Its terminals start where the run began,** the agent's and its shells: Claude Code keeps a
+  conversation by the folder it began in, and the agent is resumed there.
+- **Not for a run in a container yet:** its agent's folders are the container's, and the run's
+  files are read on the workspace's host.
+- **Not with unsaved edits:** a file the run has open with unsaved edits belongs to the
+  worktree it was opened in, so the run stays, and a notice says the agent moved.
 - **Isn't designed yet:** which worktree closing the run asks about once it has moved, the one
   it was started in or the one it's in, and whether the app's own new worktree is kept.
 
@@ -1034,6 +1040,13 @@ one 908-byte version from January 2021, a library only, with no command and no r
   if not, whether `systemd-run --user` or lingering is the way round it.
 - How long the files tab should wait after the watcher's events before looking again, so it
   keeps up with an agent writing many files without looking again for each one.
+- How `gh stack`'s file marks a branch once its pull request is merged and synced, and whether
+  the place in the stack should then leave it out, as GitHub's "1/2" may. A merged branch
+  that's been deleted here is left out already.
+- `gh stack` installed after `ridged` started isn't seen until it starts again: whether it's
+  there is asked once.
+- Whether `CwdChanged` fires when Claude Code moves itself into a worktree it makes (its
+  `--worktree`), as well as after a `cd`.
 - Whether the app should keep an SSH ControlMaster of its own. It halved reconnects in the
   spike when only the client end died, but a stale master after a network change hangs new
   connections until its keepalives give up.

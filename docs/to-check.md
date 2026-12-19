@@ -250,3 +250,24 @@ test trigger that stepped the pair; the desktop's own light and dark weren't swi
 - [ ] **When the app is packaged:** the fonts' licenses go with it: `identity/fonts/OFL-*.txt`,
       as the OFL asks of a program that bundles them, and `crates/term/fonts/`'s license and
       list of icon sets, which credits the CC BY ones.
+
+## Stacks and the run following its agent
+
+Tried in the app on a local `gh stack` with no remote: the place ("2/3"), "needs rebase", Branch
+mode against the branch below, following a `gh stack up` run outside the app, the branch below
+moving in another checkout, and the run following a `CwdChanged` sent by hand to another
+worktree and back, also across a restart. The rest needs clicks, GitHub or a real agent.
+
+- [ ] **↓ and ↑** move the run down and up its stack; ↓ is gray at the bottom, ↑ at the top.
+- [ ] **"+ branch"** opens a field in the tab row: Enter adds the branch on top through
+      `gh stack add`, Esc or a click outside drops it. What `gh stack` refuses shows as a
+      notice, such as adding from a branch that isn't the top, if it does refuse that.
+- [ ] **The pull request tab follows the run:** on a stack pushed to GitHub, ↑ with the pull
+      request's page open takes that tab to the next branch's pull request, its Files tab
+      included.
+- [ ] **GitHub's stack menu** in that tab, and Shift+J and Shift+K, go to the other pull
+      requests and leave the run on its branch.
+- [ ] **The agent's own `cd`** into another worktree of the repository moves the run there,
+      in a real Claude Code session; a subagent working in another worktree doesn't.
+- [ ] **An unsaved edit** in the run when its agent moves: the run stays, and a notice says
+      the agent moved.

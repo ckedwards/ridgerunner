@@ -168,6 +168,62 @@ pub enum Request {
         /// resuming it after a restart.
         conversation: Option<String>,
     },
+    /// From `ridged hook cwd`: the agent in that session changed its folder
+    /// to `cwd`, in its main conversation.
+    AgentCwd {
+        session: String,
+        cwd: String,
+    },
+    /// The `gh stack` stack holding the branch checked out in `path`.
+    Stack {
+        path: String,
+    },
+    /// Moves the worktree at `path` along its stack, through `gh stack`.
+    StackMove {
+        path: String,
+        to: StackMove,
+    },
+}
+
+/// Where [`Request::StackMove`] goes.
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
+pub enum StackMove {
+    /// The branch above: `gh stack up`.
+    Up,
+    /// The branch below: `gh stack down`.
+    Down,
+    /// A new branch of that name on top: `gh stack add`.
+    Add(String),
+}
+
+/// A branch's stack, as `gh stack` keeps it.
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
+pub struct Stack {
+    /// The branch the bottom one goes into.
+    pub trunk: String,
+    /// From the bottom, as GitHub counts them.
+    pub branches: Vec<String>,
+    /// The branch checked out, in `branches`.
+    pub at: usize,
+    /// The branch checked out doesn't hold the tip of the one below.
+    pub needs_rebase: bool,
+    /// `gh stack` is on the host, to move along the stack with.
+    pub can_move: bool,
+}
+
+impl Stack {
+    /// The branch the checked-out one goes into: the one below, or the
+    /// trunk at the bottom.
+    pub fn below(&self) -> &str {
+        match self.at {
+            0 => &self.trunk,
+            at => &self.branches[at - 1],
+        }
+    }
+
+    pub fn at_top(&self) -> bool {
+        self.at + 1 == self.branches.len()
+    }
 }
 
 /// From `ridged` to the app.
@@ -307,6 +363,22 @@ pub enum Event {
         session: String,
         state: AgentState,
         conversation: Option<String>,
+    },
+    /// The agent in that session moved into the worktree at `worktree`,
+    /// the top of the folder it went to, in the repository it started in.
+    AgentMoved {
+        session: String,
+        worktree: String,
+    },
+    /// What [`Request::Stack`] found: none for a branch in no stack.
+    Stack {
+        path: String,
+        stack: Option<Stack>,
+    },
+    /// A [`Request::StackMove`] is done, or why not.
+    StackMoved {
+        path: String,
+        result: Result<(), String>,
     },
     PtyOutput {
         session: String,

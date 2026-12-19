@@ -134,6 +134,11 @@ pub struct SavedRun {
     /// When it was last on screen, in seconds since the epoch.
     #[serde(default)]
     pub seen: Option<u64>,
+    /// Where its terminals start, when not `path`: the folder it began in,
+    /// after it followed its agent into another worktree. The agent's
+    /// conversation is kept by the folder it began in.
+    #[serde(default)]
+    pub cwd: Option<String>,
 }
 
 /// A tab after the files tab, with the name it was given.

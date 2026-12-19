@@ -69,6 +69,9 @@ fn hooks() -> String {
         ("Stop", hook("done")),
         ("StopFailure", hook("done")),
         ("Interrupt", hook("done")),
+        // The main conversation's folder, never a subagent's: the run
+        // follows its agent into another worktree.
+        ("CwdChanged", hook("cwd")),
     ];
     let hooks: Vec<String> = events
         .iter()
@@ -296,6 +299,9 @@ pub struct AskedPullRequest {
     /// The branch checked out when it was asked for.
     pub branch: Option<String>,
     pub pull_request: Option<PullRequest>,
+    /// The page of the pull request last known for the folder, whatever
+    /// its branch: a tab on it follows the run to the next one's.
+    pub last_page: Option<String>,
 }
 
 impl Workspace {
@@ -452,6 +458,41 @@ impl Workspace {
 
     pub fn run(&self) -> Option<&Run> {
         self.runs.get(self.active_run)
+    }
+
+    /// Points the run with `id` at the worktree at `worktree`, where its
+    /// agent went: its files tab, with no files open, as they were the
+    /// other worktree's, its branch and pull request. Not while a file it has open has
+    /// unsaved edits, which belong to the worktree they were made in: then
+    /// it stays, and `false` says so.
+    pub fn move_run(&mut self, id: u32, worktree: String, cx: &mut App) -> bool {
+        let Some(run) = self.runs.iter_mut().find(|r| r.id == id) else {
+            return true;
+        };
+        if run.path == worktree {
+            return true;
+        }
+        let changes = run.changes.read(cx);
+        let edited = changes.file_views().any(|v| v.read(cx).dirty())
+            || run.tabs.iter().any(|t| t.dirty(cx));
+        if edited {
+            return false;
+        }
+        let (_, _, all_files) = changes.saved();
+        if worktree != self.path {
+            self.host
+                .update(cx, |host, _| host.watch_branch(worktree.clone()));
+        }
+        let view = {
+            let (host, path) = (self.host.clone(), worktree.clone());
+            cx.new(|cx| ChangesView::new(host, path, cx))
+        };
+        view.update(cx, |v, cx| v.restore(Vec::new(), None, all_files, cx));
+        // Its terminals stay where they began, as the agent's conversation
+        // is kept by that folder, to resume it in.
+        run.changes = view;
+        run.path = worktree;
+        true
     }
 
     pub fn add_shell(&mut self, colors: Colors, cx: &mut App) {
@@ -753,6 +794,8 @@ impl Run {
         SavedRun {
             id: self.id,
             path: self.path.clone(),
+            cwd: (self.place.container.is_none() && self.place.cwd != self.path)
+                .then(|| self.place.cwd.clone()),
             container: self.place.container.as_ref().map(|(_, c)| *c),
             conversation: Some(self.conversation.clone()),
             tabs: (self.tabs.iter())
@@ -874,6 +917,7 @@ mod tests {
         let json = hooks();
         assert!(!json.contains('\''));
         assert!(json.contains(r#""Stop":[{"hooks":[{"type":"command","command":"\"${RIDGED:-true}\" hook done","timeout":5}]}]"#));
+        assert!(json.contains(r#""CwdChanged":[{"hooks":[{"type":"command","command":"\"${RIDGED:-true}\" hook cwd","timeout":5}]}]"#));
     }
 
     /// The command through a shell, as a session's login shell runs it,

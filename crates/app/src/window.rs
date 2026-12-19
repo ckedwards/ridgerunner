@@ -15,13 +15,14 @@
 mod add_workspace;
 mod agent_browser;
 mod settings;
+mod stack;
 
 use crate::file::{FileView, OpenLink};
 use crate::{
     attention::{self, Sound},
     changes::{ChangesView, FilesEvent},
     field::{self, Field},
-    host::{AgentChanged, Branches, BrowserCall, ConversationChanged, Host},
+    host::{AgentChanged, AgentMoved, Branches, BrowserCall, ConversationChanged, Host},
     link::{Daemon, Target, parse_place},
     look,
     split::{self, AgentEdge, Sizes},
@@ -110,6 +111,8 @@ pub struct Root {
     /// A tab of the active run being renamed, by index, with the field its
     /// name is typed in.
     renaming: Option<(usize, Entity<InputState>)>,
+    /// A new branch's name for the top of a run's stack, being typed.
+    naming_branch: Option<stack::NamingBranch>,
     /// A tab's menu, by index in the active run, where the right click was.
     tab_menu: Option<(usize, Point<Pixels>)>,
     /// The active run's tabs, scrolled sideways when they don't fit.
@@ -258,6 +261,7 @@ impl Root {
             listening: std::collections::HashMap::new(),
             discard: None,
             renaming: None,
+            naming_branch: None,
             tab_menu: None,
             tab_scroll: ScrollHandle::new(),
             tab_in_view: Cell::new(None),
@@ -285,7 +289,7 @@ impl Root {
             for run in saved.runs {
                 match run.container {
                     None => {
-                        let place = ws.plain(&run.path);
+                        let place = ws.plain(run.cwd.as_deref().unwrap_or(&run.path));
                         ws.open_run(run.id, run.path.clone(), place, Some(run), colors, cx);
                     }
                     Some(credentials) => ws.pending.push(Pending {
@@ -365,6 +369,10 @@ impl Root {
         .detach();
         cx.subscribe(&host, |this, host, ev: &BrowserCall, cx| {
             this.browser_call(host, ev, cx)
+        })
+        .detach();
+        cx.subscribe(&host, |this, host, ev: &AgentMoved, cx| {
+            this.agent_moved(host, ev, cx)
         })
         .detach();
         self.hosts.push(host.clone());
@@ -561,10 +569,16 @@ impl Root {
             return;
         }
         let known = asked.filter(|_| same).and_then(|a| a.pull_request.clone());
+        // The page last known, for a tab on it to follow the run to the
+        // next branch's.
+        let last_page = asked.and_then(|a| {
+            (a.pull_request.as_ref().map(|p| p.url.clone())).or_else(|| a.last_page.clone())
+        });
         let entry = AskedPullRequest {
             at: Instant::now(),
             branch: branch.clone(),
             pull_request: known,
+            last_page: last_page.clone(),
         };
         ws.pull_requests.insert(path.clone(), entry);
         let ws_id = ws.id;
@@ -577,19 +591,19 @@ impl Root {
                     };
                     match result {
                         Ok(pr) => {
-                            let base = pr
-                                .as_ref()
-                                .filter(|p| p.state == "OPEN")
-                                .map(|p| p.base.clone());
-                            if let Some(run) = ws.runs.iter().find(|r| r.path == path) {
-                                run.changes.update(cx, |c, cx| c.set_base(base, cx));
-                            }
+                            let page = pr.as_ref().map(|p| p.url.clone());
                             let entry = AskedPullRequest {
                                 at: Instant::now(),
                                 branch,
                                 pull_request: pr,
+                                last_page: last_page.clone(),
                             };
-                            ws.pull_requests.insert(path, entry);
+                            ws.pull_requests.insert(path.clone(), entry);
+                            if let (Some(old), Some(new)) = (last_page, page) {
+                                if old != new {
+                                    root.follow_pull_request(ws_id, &path, &old, &new, cx);
+                                }
+                            }
                         }
                         Err(e) => eprintln!("ridge: {path}: pull request: {e}"),
                     }
@@ -815,6 +829,30 @@ impl Root {
         let command = agent_command(&run.conversation);
         host.update(cx, |h, _| h.set_command(&ev.session, command));
         self.save(cx);
+    }
+
+    /// The run follows its agent into another worktree of its repository.
+    /// A run in a container stays: its agent's folders are the
+    /// container's, not the workspace host's, where the run's files are.
+    fn agent_moved(&mut self, host: Entity<Host>, ev: &AgentMoved, cx: &mut Context<Self>) {
+        let found = self.workspaces.iter_mut().find_map(|ws| {
+            let run =
+                (ws.runs.iter()).find(|r| r.agent.session == ev.session && r.place.host == host)?;
+            let (here, id) = (
+                run.place.container.is_none() && run.place.host == ws.host,
+                run.id,
+            );
+            here.then_some((ws, id))
+        });
+        let Some((ws, run)) = found else { return };
+        if !ws.move_run(run, ev.worktree.clone(), cx) {
+            self.notice = Some(format!(
+                "The agent moved to {}; the run stays, with unsaved edits here",
+                ev.worktree
+            ));
+        }
+        self.save(cx);
+        cx.notify();
     }
 
     /// The run is the one shown, though the window may be behind.
@@ -1524,8 +1562,10 @@ impl Root {
             false
         };
         // A tab has no place in a name, a host or a folder.
-        let field =
-            self.add_workspace.is_some() || self.new_run.is_some() || self.renaming.is_some();
+        let field = self.add_workspace.is_some()
+            || self.new_run.is_some()
+            || self.renaming.is_some()
+            || self.naming_branch.is_some();
         if took || (field && key == "tab") {
             cx.stop_propagation();
         }
@@ -1547,6 +1587,12 @@ impl Root {
         // The rest go to the name's field.
         if self.renaming.is_some() {
             if self.rename_key(&ev.keystroke.key, window, cx) {
+                cx.stop_propagation();
+            }
+            return;
+        }
+        if self.naming_branch.is_some() {
+            if self.naming_branch_key(&ev.keystroke.key, window, cx) {
                 cx.stop_propagation();
             }
             return;
@@ -2005,6 +2051,7 @@ impl Root {
                     .child("+"),
             )
             .child(div().flex_1())
+            .children(self.stack_controls(ws, run, t, cx))
             .children(self.pull_request_button(ws, run, t, cx))
             .when(ws.runs.len() < 2, |row| {
                 let (ws_id, run_id) = (ws.id, run.id);
@@ -2256,6 +2303,7 @@ impl Root {
             ws.hide_pages(!overview && i == active, cx);
         }
         self.refresh_pull_request(cx);
+        self.sync_base(cx);
         // The run on screen, in a window in front, has been looked at.
         if !self.overview && window.is_window_active() {
             if let Some(run) = self
