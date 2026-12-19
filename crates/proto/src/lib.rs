@@ -1,0 +1,210 @@
+//! The messages between the app and `ridged`, and how they are framed on a
+//! byte stream: a u32 little-endian length, then the message in postcard.
+//!
+//! The app always runs the `ridged` it built, so there is no versioning: the
+//! `Hello` only checks both ends are the same build.
+
+use serde::{Deserialize, Serialize, de::DeserializeOwned};
+use std::io::{self, Read, Write};
+
+/// From the app to `ridged`.
+#[derive(Serialize, Deserialize, Debug, Clone)]
+pub enum Request {
+    Hello {
+        build: String,
+    },
+    /// Answered by `Event::Pong` with the same `sent`, for round trips and
+    /// to notice a link that has stalled.
+    Ping {
+        sent: u64,
+    },
+    ListDir {
+        path: String,
+    },
+    GitStatus {
+        path: String,
+    },
+    /// Watch a folder and everything under it that git doesn't ignore, or
+    /// with `all`, everything; changes arrive as `Event::Changed`.
+    Watch {
+        path: String,
+        all: bool,
+    },
+    /// Start a terminal session, or attach to the one of that name: its
+    /// recent output is replayed, then it goes on.
+    PtyOpen {
+        session: String,
+        cwd: String,
+        /// A command line for the user's login shell to run, or `None` for
+        /// the shell itself. Through the shell, a program gets the PATH and
+        /// environment a login gives, as when typed.
+        command: Option<String>,
+        term: String,
+        cols: u16,
+        rows: u16,
+    },
+    PtyInput {
+        session: String,
+        bytes: Vec<u8>,
+    },
+    PtyResize {
+        session: String,
+        cols: u16,
+        rows: u16,
+    },
+    PtyClose {
+        session: String,
+    },
+}
+
+/// From `ridged` to the app.
+#[derive(Serialize, Deserialize, Debug, Clone)]
+pub enum Event {
+    Hello {
+        build: String,
+        /// The server's process, which outlives connections.
+        server_pid: u32,
+    },
+    Pong {
+        sent: u64,
+    },
+    DirListing {
+        path: String,
+        entries: Vec<Entry>,
+        error: Option<String>,
+    },
+    GitStatus {
+        path: String,
+        branch: Option<String>,
+        entries: Vec<GitEntry>,
+        error: Option<String>,
+        /// How long `git status` took on the host.
+        micros: u64,
+    },
+    /// A watch is in place: how many folders it watches, and how long
+    /// setting it up took.
+    Watching {
+        path: String,
+        dirs: usize,
+        micros: u64,
+    },
+    /// Paths that changed under a watched folder, gathered over a short
+    /// interval.
+    Changed {
+        paths: Vec<String>,
+    },
+    PtyOpened {
+        session: String,
+        /// It existed already.
+        attached: bool,
+        /// Its recent output, to draw its screen again from. A terminal fed
+        /// it must not answer the queries in it: they were answered when
+        /// first asked, and answers now would reach the program as typing.
+        replay: Vec<u8>,
+    },
+    PtyOutput {
+        session: String,
+        bytes: Vec<u8>,
+    },
+    PtyExit {
+        session: String,
+        code: Option<u32>,
+    },
+    Error {
+        message: String,
+    },
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone)]
+pub struct Entry {
+    pub name: String,
+    pub kind: Kind,
+    pub size: u64,
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Kind {
+    Dir,
+    File,
+    Symlink,
+    Other,
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone)]
+pub struct GitEntry {
+    /// Git's two status letters, index then worktree, as in
+    /// `git status --porcelain`; `??` for untracked.
+    pub status: String,
+    pub path: String,
+}
+
+/// A build's identity: FNV-1a over its executable's bytes. The app names the
+/// copy it deploys by it, and each build of `ridged` runs a server of its own.
+pub fn build_id(executable: &[u8]) -> String {
+    let mut hash: u64 = 0xcbf29ce484222325;
+    for byte in executable {
+        hash ^= *byte as u64;
+        hash = hash.wrapping_mul(0x100000001b3);
+    }
+    format!("{hash:016x}")
+}
+
+/// The largest frame either side accepts.
+pub const MAX_FRAME: usize = 64 * 1024 * 1024;
+
+pub fn write_frame<T: Serialize>(writer: &mut impl Write, message: &T) -> io::Result<()> {
+    let body = postcard::to_stdvec(message).map_err(io::Error::other)?;
+    let mut frame = Vec::with_capacity(4 + body.len());
+    frame.extend_from_slice(&(body.len() as u32).to_le_bytes());
+    frame.extend_from_slice(&body);
+    writer.write_all(&frame)?;
+    writer.flush()
+}
+
+/// The next message, or `None` at the end of the stream.
+pub fn read_frame<T: DeserializeOwned>(reader: &mut impl Read) -> io::Result<Option<T>> {
+    let mut length = [0u8; 4];
+    match reader.read_exact(&mut length) {
+        Ok(()) => {}
+        Err(e) if e.kind() == io::ErrorKind::UnexpectedEof => return Ok(None),
+        Err(e) => return Err(e),
+    }
+    let length = u32::from_le_bytes(length) as usize;
+    if length > MAX_FRAME {
+        return Err(io::Error::other(format!("frame of {length} bytes")));
+    }
+    let mut body = vec![0u8; length];
+    reader.read_exact(&mut body)?;
+    postcard::from_bytes(&body)
+        .map(Some)
+        .map_err(io::Error::other)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn frames_round_trip() {
+        let mut bytes = Vec::new();
+        write_frame(&mut bytes, &Request::Ping { sent: 7 }).unwrap();
+        write_frame(
+            &mut bytes,
+            &Request::PtyInput {
+                session: "a".into(),
+                bytes: vec![1, 2, 3],
+            },
+        )
+        .unwrap();
+        let mut reader = &bytes[..];
+        assert!(matches!(
+            read_frame::<Request>(&mut reader).unwrap(),
+            Some(Request::Ping { sent: 7 })
+        ));
+        assert!(matches!(
+            read_frame::<Request>(&mut reader).unwrap(),
+            Some(Request::PtyInput { .. })
+        ));
+        assert!(read_frame::<Request>(&mut reader).unwrap().is_none());
+    }
+}
