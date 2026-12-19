@@ -14,6 +14,7 @@ mod host;
 mod link;
 mod look;
 mod markdown;
+mod memory;
 mod split;
 mod state;
 mod theme;

@@ -597,6 +597,31 @@ impl Workspace {
         }
     }
 
+    /// Each loaded page, by its run's and tab's index.
+    pub fn pages(&self) -> impl Iterator<Item = (usize, usize, &Entity<PageView>)> {
+        self.runs.iter().enumerate().flat_map(|(r, run)| {
+            run.tabs
+                .iter()
+                .enumerate()
+                .filter_map(move |(i, tab)| match tab {
+                    Tab::Page { view: Some(v), .. } => Some((r, i, v)),
+                    _ => None,
+                })
+        })
+    }
+
+    /// Drops a hidden page to free its memory, keeping its URL; it loads
+    /// again when shown.
+    pub fn drop_page(&mut self, run: usize, tab: usize, cx: &App) {
+        if let Some(Tab::Page { url, view, .. }) =
+            self.runs.get_mut(run).and_then(|r| r.tabs.get_mut(tab))
+        {
+            if let Some(v) = view.take() {
+                *url = v.read(cx).url().to_string();
+            }
+        }
+    }
+
     /// Shows a page in the active run: its tab if one has the URL, else a
     /// new one at the end.
     pub fn open_page(&mut self, page: String, cx: &App) {

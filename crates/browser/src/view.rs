@@ -8,6 +8,7 @@ use std::{
     path::PathBuf,
     rc::Rc,
     sync::{Arc, Mutex},
+    time::{Duration, Instant},
 };
 
 use futures::{StreamExt, channel::mpsc};
@@ -201,6 +202,10 @@ pub struct PageView {
     prompt: Option<passkey::Prompt>,
     /// Whether the page was last told it's on screen.
     visible: bool,
+    /// Since when it's been hidden.
+    hidden_since: Option<Instant>,
+    /// Whether something was typed into it since its page last loaded.
+    typed: bool,
 }
 
 impl EventEmitter<PageEvent> for PageView {}
@@ -266,6 +271,8 @@ impl PageView {
             buttons: 0,
             prompt: None,
             visible: true,
+            hidden_since: None,
+            typed: false,
         }
     }
 
@@ -275,8 +282,20 @@ impl PageView {
     pub fn set_visible(&mut self, visible: bool) {
         if self.visible != visible {
             self.visible = visible;
+            self.hidden_since = (!visible).then(Instant::now);
             self.send(Message::new(ToHost::Visible, self.id).u8(visible as u8));
         }
+    }
+
+    /// How long it's been hidden; `None` while it's on screen.
+    pub fn hidden_for(&self) -> Option<Duration> {
+        self.hidden_since.map(|since| since.elapsed())
+    }
+
+    /// Whether something was typed or pasted into it since its page last
+    /// loaded, which a reload would lose.
+    pub fn typed(&self) -> bool {
+        self.typed
     }
 
     /// The page's URL, as it last said.
@@ -317,8 +336,13 @@ impl PageView {
                 cx.emit(PageEvent::Title);
                 cx.notify();
             }
-            FromHost::Url { url, .. } | FromHost::LoadFinished { url, .. } => {
+            FromHost::Url { url, .. } => {
                 self.url = url.into();
+                cx.notify();
+            }
+            FromHost::LoadFinished { url, .. } => {
+                self.url = url.into();
+                self.typed = false;
                 cx.notify();
             }
             FromHost::NewWindow { url, .. } => cx.emit(PageEvent::NewWindow(url)),
@@ -603,6 +627,8 @@ impl PageView {
         let (code, character) = keys::code(keystroke);
         // A chord types nothing (Ctrl+A selects all).
         let types = character != 0 && !m.control && !m.platform;
+        let pastes = keystroke.key == "v" && (m.control || m.platform);
+        self.typed |= types || pastes;
         self.send(
             Message::new(ToHost::Key, self.id)
                 .u8(KEY_DOWN)

@@ -93,6 +93,9 @@ place of the click on the pull request.
       typed in a form, no reload. Likewise after switching to another run or workspace and back.
 - [ ] **A hidden page is told so:** a video or animation in a page tab pauses or slows while
       another tab is shown, and the app's CPU drops back once it is.
+- [ ] **A page left hidden half an hour** loads again when shown; one typed into first, or the
+      page last shown, doesn't.
+- [ ] **Low memory** drops hidden pages, longest hidden first, and the app stays usable.
 - [ ] **The light theme:** a page that follows `prefers-color-scheme` turns light when the
       app does. Dark was checked.
 - [ ] **A stacked branch:** with its pull request open against the branch below, the changes

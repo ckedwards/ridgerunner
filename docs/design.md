@@ -482,6 +482,11 @@ the client:
   told it's hidden, so its `visibilityState` says so and its timers and drawing slow. A page
   restored with a workspace loads when first shown. Rendered markdown not on screen is still
   dropped, and made again from the file.
+- **Until left a long while:** as browsers drop tabs left unused, a page hidden for 30 minutes
+  is dropped, keeping its URL, and loads again when shown. When the machine runs low, under a
+  tenth of its memory available (asked on Linux only), the page hidden longest goes at once,
+  one every 10 seconds while it stays low. The page most recently shown is kept, and so is one
+  typed or pasted into since it last loaded, which a reload would lose.
 
 ### The agent and the browser
 
@@ -675,7 +680,8 @@ The shell itself will be cheap. The real costs are browser pages, language serve
 agents, so the rules target those:
 
 1. Nothing loads for a run that is not on screen.
-2. Hidden browser tabs stay loaded but are told they're hidden; they load only once shown.
+2. Hidden browser tabs are told they're hidden, and dropped after 30 minutes or when memory
+   runs low; they load only once shown.
 3. Language servers are opt-in and shut down when idle.
 4. File trees and diffs are fetched lazily and virtualized.
 5. We measure idle memory and CPU from the first spike onward, and treat regressions as bugs.
@@ -1061,6 +1067,7 @@ one 908-byte version from January 2021, a library only, with no command and no r
 | 2026-12-19 | Browsing for a local folder uses the system's folder picker; only an SSH host's or a container's folders, which it can't see, are browsed in the app, in a popup over the dialog. Rejected: the app's own browser for every kind |
 | 2026-12-19 | A new run opens on its files tab with no shell, in place of a first shell shown |
 | 2026-12-19 | A hidden page tab stays loaded, told it's hidden, in place of being dropped and reloaded on return, which lost its scroll, form input and script state each time |
+| 2026-12-19 | A hidden page is dropped after 30 minutes hidden, or the longest hidden first when under a tenth of memory is available; never the page last shown or one typed into. As Chrome and Firefox drop unused tabs |
 
 ## References
 

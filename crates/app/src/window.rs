@@ -192,6 +192,19 @@ impl Root {
             }
         })
         .detach();
+        // Hidden pages left a long while, or any when memory runs low, are
+        // dropped.
+        cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor()
+                    .timer(Duration::from_secs(10))
+                    .await;
+                if this.update(cx, |r, cx| r.drop_idle_pages(cx)).is_err() {
+                    return;
+                }
+            }
+        })
+        .detach();
         let mut root = Self {
             workspaces: Vec::new(),
             active: 0,
@@ -635,6 +648,32 @@ impl Root {
 
     fn workspace_by_id(&mut self, id: u64) -> Option<&mut Workspace> {
         self.workspaces.iter_mut().find(|ws| ws.id == id)
+    }
+
+    /// Drops the hidden pages `memory::pages_to_drop` picks.
+    fn drop_idle_pages(&mut self, cx: &mut Context<Self>) {
+        let app: &App = cx;
+        let pages: Vec<(usize, usize, usize, Option<Duration>, bool)> = (self.workspaces.iter())
+            .enumerate()
+            .flat_map(|(w, ws)| {
+                ws.pages().map(move |(r, t, v)| {
+                    let v = v.read(app);
+                    (w, r, t, v.hidden_for(), v.typed())
+                })
+            })
+            .collect();
+        if pages.iter().all(|p| p.3.is_none()) {
+            return;
+        }
+        let summary: Vec<_> = pages.iter().map(|p| (p.3, p.4)).collect();
+        let drop = crate::memory::pages_to_drop(&summary, crate::memory::low());
+        for &i in &drop {
+            let (w, r, t, ..) = pages[i];
+            self.workspaces[w].drop_page(r, t, cx);
+        }
+        if !drop.is_empty() {
+            cx.notify();
+        }
     }
 
     fn workspace(&self) -> Option<&Workspace> {
