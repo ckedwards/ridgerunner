@@ -104,6 +104,9 @@ pub struct FileView {
     sticky_x: f32,
     /// Highlights the pinned lines, made when first needed.
     sticky_highlighter: Option<SyntaxHighlighter>,
+    /// The top of the editor's area, in the window, as last drawn: its text
+    /// starts below it, by the editor's padding.
+    editor_top: std::rc::Rc<std::cell::Cell<Option<gpui::Pixels>>>,
     _scroll: gpui::Subscription,
 }
 
@@ -200,6 +203,7 @@ impl FileView {
             sticky: Vec::new(),
             sticky_x: 0.,
             sticky_highlighter: None,
+            editor_top: Default::default(),
             _scroll: scroll,
         };
         this.restore_unsaved(window, cx);
@@ -329,7 +333,11 @@ impl FileView {
             }
             return;
         };
-        let scrolled = (-e.scroll_y_f64() / f64::from(f32::from(height))).max(0.) as f32;
+        // Rows scrolled past the top of the editor's area, where the pinned
+        // lines are drawn, rather than past the top of its text: a line
+        // reaches its place under them when it's drawn there.
+        let padding = text_padding(self.editor_top.get(), e);
+        let scrolled = ((-e.scroll_y_f64() - padding) / f64::from(f32::from(height))) as f32;
         let map = e.display_map();
         let lines = crate::sticky::lines(
             e.fold_candidates(),
@@ -380,15 +388,14 @@ impl FileView {
         let Some(line) = self.sticky.get(at).map(|p| p.line) else {
             return;
         };
+        let top = self.editor_top.get();
         self.editor.update(cx, |e, cx| {
             let Some(height) = e.line_height() else {
                 return;
             };
-            let row = e
-                .display_map()
-                .buffer_line_to_display_row(line)
-                .saturating_sub(at);
-            e.set_scroll_y_f64(-(row as f64) * f64::from(f32::from(height)), cx);
+            let row = e.display_map().buffer_line_to_display_row(line) as f64 - at as f64;
+            let y = row * f64::from(f32::from(height)) + text_padding(top, e);
+            e.set_scroll_y_f64(-y.max(0.), cx);
         });
     }
 
@@ -842,6 +849,15 @@ impl Render for FileView {
                         .readonly(!editable)
                         .flex_1(),
                 )
+                .child({
+                    let top = self.editor_top.clone();
+                    gpui::canvas(
+                        move |bounds, _, _| top.set(Some(bounds.origin.y)),
+                        |_, _, _, _| {},
+                    )
+                    .absolute()
+                    .size_full()
+                })
                 .children(self.sticky_lines(&t, cx))
                 .into_any_element(),
         };
@@ -857,6 +873,15 @@ impl Render for FileView {
             .children(markdown)
             .children(problem)
             .child(body)
+    }
+}
+
+/// How far below the top of the editor's area, at `top` in the window, its
+/// text starts: the editor's padding.
+fn text_padding(top: Option<gpui::Pixels>, e: &EditorState) -> f64 {
+    match (top, e.text_bounds()) {
+        (Some(top), Some(text)) => f64::from(f32::from(text.origin.y - top)),
+        _ => 0.,
     }
 }
 
