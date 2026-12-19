@@ -157,6 +157,21 @@ It opens a dialog of two pages:
   share the container with the run it came from, and the design keeps one container per
   worktree.
 
+### Closing a run or a workspace
+
+A run closes from the "×" on its place in the run strip, or, with one run and so no strip,
+"close run" beside "+ run"; a workspace from the "×" on its tab, which closes every run in it.
+
+- **What ends:** the run's agent and terminals, and its container, unless another run shares
+  it, as the runs in a devcontainer workspace's checkout do.
+- **The worktree:** the app asks whether to keep it or remove it, showing how many uncommitted
+  changes it has. Keeping is the default; removing takes the changes with it, and the branch
+  always stays. A container is removed before its worktree, as it holds the folder.
+- **Remember this decision:** a box in the same dialog, so later closes don't ask. A remembered
+  removal still asks when a worktree has uncommitted changes. The answer is kept in the state
+  file until settings can change it.
+- **Closing the last workspace** opens the add-workspace field, as at a first launch.
+
 ### The agent
 
 - **One agent per run.** More agents means more runs, each in its own worktree.
@@ -816,6 +831,7 @@ one 908-byte version from January 2021, a library only, with no command and no r
 | 2026-12-19 | The SSH agent goes into a container as a mounted socket; the `gh` sign-in as `GH_TOKEN` with a git credential helper, never stored |
 | 2026-12-19 | A container run's container is brought up again at each launch; only the second page's answers are saved |
 | 2026-12-19 | Checkout runs in a devcontainer workspace share the checkout's container, with the default answers |
+| 2026-12-19 | Closing a run asks whether to keep or remove its worktree, with its uncommitted changes shown and a box to remember the answer; a remembered removal still asks for a worktree with changes |
 | 2026-12-19 | Containers share one Claude Code sign-in, in a volume, not the host's: copying its credentials is discouraged, and macOS keeps them in the Keychain. Rejected: a `setup-token` token kept by the app |
 
 ## References
