@@ -453,6 +453,10 @@ checks and, for a stack, its place in the stack.
 
 Editing is required for 1.0. The viewer comes first and editing is layered on it.
 
+- **The viewer, now:** a file opens in a tab of its run, from the changes view, read-only, with
+  highlighting and line numbers and no wrapping. It follows the file: a change on disk is
+  applied as a line diff, as the second spike found, so the colors and the view stay.
+
 - **In for 1.0:** typing, undo and redo, find and replace, indentation, save, and syntax
   highlighting while editing.
 - **Not in 1.0:** completion, refactoring, debugger, project-wide rename.
@@ -840,6 +844,7 @@ one 908-byte version from January 2021, a library only, with no command and no r
 | 2026-12-19 | Checkout runs in a devcontainer workspace share the checkout's container, with the default answers |
 | 2026-12-19 | Closing a run asks whether to keep or remove its worktree, with its uncommitted changes shown and a box to remember the answer; a remembered removal still asks for a worktree with changes |
 | 2026-12-19 | The changes view is the run's first tab, its tree beside the diff, as in the mockups; git for it runs on the workspace's host |
+| 2026-12-19 | Files open read-only in a tab of their run, in gpui-component's editor, until editing comes with the eighth step |
 | 2026-12-19 | Containers share one Claude Code sign-in, in a volume, not the host's: copying its credentials is discouraged, and macOS keeps them in the Keychain. Rejected: a `setup-token` token kept by the app |
 
 ## References
