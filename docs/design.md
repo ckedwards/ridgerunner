@@ -85,6 +85,11 @@ checkpoints, and notes.
 - **Run states are small, still dots,** as in Herdr: needs you, the only one that stands out;
   working; done, until you look; and idle. No spinner, and no failed state: an agent stops or
   waits, and failing tests show on the pull request's checks.
+- **States come from the agent's hooks,** not from guessing at its terminal's output. The app
+  starts Claude Code with hooks of its own (`--settings`, added to the user's hooks), which run
+  `ridged hook <state>`: a prompt or a tool means working; a permission prompt, a question
+  (`AskUserQuestion`) or a plan to approve means needs you; the end of a turn means done.
+  `ridged` keeps each session's state and its age, so an app that attaches later has them.
 
 ### Getting your attention
 
@@ -789,6 +794,7 @@ one 908-byte version from January 2021, a library only, with no command and no r
 | 2026-12-19 | A light and a dark theme, following the system's setting, with a setting to choose one instead |
 | 2026-12-19 | The seventh spike starts the app itself, a Cargo workspace in `crates/`, grown from the spikes' code |
 | 2026-12-19 | A terminal session runs its command through the user's login shell, for the PATH and environment a login gives |
+| 2026-12-19 | Run states come from Claude Code's hooks, passed with `--settings` and reported through `ridged hook`; `ridged` keeps them |
 
 ## References
 
