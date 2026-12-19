@@ -143,6 +143,11 @@ the tabs weren't seen.
 - [ ] **Dragging a tab** onto another moves it there, with a line on the side it'll go and a
       copy of the tab under the mouse; the tab shown stays shown, and the order comes back
       after a restart. A drag doesn't also select or rename the tab.
+- [ ] **More tabs than fit** scroll sideways by the wheel or touchpad; a thin scrollbar shows
+      along the row's bottom while the mouse is over it, and dragging its thumb scrolls the
+      row. A tab dragged to an end scrolls the row that way.
+- [ ] **Renaming a tab with a long name** shows all of it, with no "…", the tab growing as you
+      type.
 
 ## The files tab
 

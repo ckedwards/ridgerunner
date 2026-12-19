@@ -36,8 +36,7 @@ use browser::{PageEvent, PageView};
 use gpui::{
     AnyElement, App, ClickEvent, Context, Div, DragMoveEvent, Entity, FocusHandle, Focusable,
     FontWeight, Hsla, KeyDownEvent, MouseButton, MouseDownEvent, Pixels, Point, ScrollHandle,
-    SharedString, Stateful, Window, anchored, deferred, div, linear_color_stop, linear_gradient,
-    prelude::*, px, relative,
+    SharedString, Stateful, Window, anchored, deferred, div, prelude::*, px, relative,
 };
 use proto::{AgentState, Container, Place};
 use std::{
@@ -119,6 +118,9 @@ pub struct Root {
     tab_drag_speed: f32,
     /// Scrolls the row while a dragged tab is held near one of its ends.
     tab_drag_scrolling: Option<gpui::Task<()>>,
+    /// Where the mouse went down on the tabs' scrollbar, and the row's
+    /// offset then, while its thumb is dragged.
+    tab_thumb_grab: Option<(Pixels, Pixels)>,
     /// Saves the state file once the panes stop being dragged.
     saving_sizes: Option<gpui::Task<()>>,
 }
@@ -257,6 +259,7 @@ impl Root {
             tab_in_view: Cell::new(None),
             tab_drag_speed: 0.,
             tab_drag_scrolling: None,
+            tab_thumb_grab: None,
             saving_sizes: None,
         };
         cx.set_global(crate::file::PageEngine(root.engine.clone()));
@@ -981,51 +984,90 @@ impl Root {
         }));
     }
 
-    /// The row of tabs, faded at either end with tabs scrolled out of sight
-    /// there. The scroll offsets are those of the frame before: once this
-    /// one is drawn, it's drawn again if they say otherwise. `to_view` is a
-    /// tab being scrolled into view, which then moves clear of the fades.
-    fn tab_fades(
+    /// The row of tabs, with a thin scrollbar along its bottom, as VS Code
+    /// has, while the mouse is over it and tabs are out of sight. The scroll
+    /// offsets are those of the frame before: once this one is drawn, it's
+    /// drawn again if they say otherwise.
+    fn tab_strip(
         &self,
         row: Stateful<Div>,
-        to_view: Option<usize>,
         t: &Theme,
         window: &Window,
-        cx: &Context<Self>,
+        cx: &mut Context<Self>,
     ) -> Div {
-        let hidden = |scroll: &ScrollHandle| {
-            let (x, max) = (scroll.offset().x, scroll.max_offset().x);
-            (x < px(-0.5), x > -max + px(0.5))
-        };
-        let (start, end) = hidden(&self.tab_scroll);
-        let (scroll, view) = (self.tab_scroll.clone(), cx.entity_id());
+        let scroll = self.tab_scroll.clone();
+        let seen = |s: &ScrollHandle| (s.offset().x, s.max_offset().x, s.bounds().size.width);
+        let drawn = seen(&scroll);
+        let view = cx.entity_id();
         window.on_next_frame(move |_, cx| {
-            let moved = to_view.is_some_and(|at| clear_of_fades(&scroll, at));
-            if moved || hidden(&scroll) != (start, end) {
+            if seen(&scroll) != drawn {
                 cx.notify(view);
             }
         });
-        let fade = |angle: f32| {
+        let (offset, max, width) = drawn;
+        let span = thumb_span(f32::from(offset), f32::from(max), f32::from(width));
+        let dragging = self.tab_thumb_grab.is_some() && cx.has_active_drag();
+        let (shown, hovered) = (t.muted.opacity(0.4), t.muted.opacity(0.8));
+        let thumb = span.map(|(left, w)| {
             div()
+                .id("tab-thumb")
                 .absolute()
-                .top_0()
                 .bottom_0()
-                .w(px(TAB_FADE))
-                .bg(linear_gradient(
-                    angle,
-                    linear_color_stop(t.chrome, 0.),
-                    linear_color_stop(t.chrome.opacity(0.), 1.),
-                ))
-        };
+                .left(px(left))
+                .w(px(w))
+                .h(px(TAB_THUMB))
+                .occlude()
+                .when(dragging, |d| d.bg(hovered))
+                .when(!dragging, |d| {
+                    d.group_hover("tab-strip", move |s| s.bg(shown))
+                        .hover(move |s| s.bg(hovered))
+                })
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(|this, ev: &MouseDownEvent, _, cx| {
+                        this.tab_thumb_grab = Some((ev.position.x, this.tab_scroll.offset().x));
+                        cx.stop_propagation();
+                    }),
+                )
+                .on_click(|_, _, cx| cx.stop_propagation())
+                .on_drag(TabThumb, |_, _, _, cx| cx.new(|_| gpui::EmptyView))
+        });
         div()
+            .group("tab-strip")
             .relative()
             .min_w_0()
             .h_full()
             .flex()
+            .on_drag_move(cx.listener(|this, ev: &DragMoveEvent<TabThumb>, _, cx| {
+                this.drag_tab_thumb(ev.event.position.x, cx)
+            }))
             .child(row)
-            // From the end toward the middle: 90° points right.
-            .when(start, |d| d.child(fade(90.).left_0()))
-            .when(end, |d| d.child(fade(270.).right_0()))
+            .children(thumb)
+    }
+
+    /// Scrolls the row of tabs as its scrollbar's thumb is dragged to `x`.
+    fn drag_tab_thumb(&mut self, x: Pixels, cx: &mut Context<Self>) {
+        let Some((start, from)) = self.tab_thumb_grab else {
+            return;
+        };
+        let (max, width) = (
+            self.tab_scroll.max_offset().x,
+            self.tab_scroll.bounds().size.width,
+        );
+        let Some((_, thumb)) = thumb_span(f32::from(from), f32::from(max), f32::from(width)) else {
+            return;
+        };
+        let travel = f32::from(width) - thumb;
+        if travel <= 0. {
+            return;
+        }
+        let moved = f32::from(x - start) * f32::from(max) / travel;
+        let offset = self.tab_scroll.offset();
+        let to = (from - px(moved)).clamp(-max, px(0.));
+        if to != offset.x {
+            self.tab_scroll.set_offset(gpui::point(to, offset.y));
+            cx.notify();
+        }
     }
 
     /// Starts renaming the active run's tab at `index`, from its title.
@@ -1775,9 +1817,8 @@ impl Root {
             window: window.viewport_size().width,
             agent: (self.agent_open, Sizes::get(cx).agent),
         };
-        let to_view = (self.tab_in_view.replace(Some(shown)) != Some(shown)).then_some(shown.at);
-        if let Some(at) = to_view {
-            self.tab_scroll.scroll_to_item(at);
+        if self.tab_in_view.replace(Some(shown)) != Some(shown) {
+            self.tab_scroll.scroll_to_item(shown.at);
         }
         let mut row = div()
             .id("tabs")
@@ -1817,6 +1858,7 @@ impl Root {
                 None if ws.tab_dirty(run, tab, cx) => format!("{} •", tab.title(cx)),
                 None => tab.title(cx),
             };
+            let renaming = self.renaming.as_ref().is_some_and(|(r, _)| *r == i);
             let label = match self.renaming.as_ref().filter(|(r, _)| *r == i) {
                 Some((_, text)) => div()
                     .flex()
@@ -1832,7 +1874,8 @@ impl Root {
                     .on_mouse_down_out(
                         cx.listener(|this, _, window, cx| this.finish_rename(true, window, cx)),
                     )
-                    .child(div().min_w_0().truncate().child(text.clone()))
+                    // All of it while it's typed: the tab grows to fit.
+                    .child(div().whitespace_nowrap().child(text.clone()))
                     .child(look::cursor(t)),
                 None => div().min_w_0().truncate().child(title),
             };
@@ -1880,9 +1923,10 @@ impl Root {
                             this.tab_menu = Some((i, ev.position));
                         }),
                     )
-                    // A long title, a page's most of all, is cut short.
+                    // A long title, a page's most of all, is cut short; a
+                    // name being typed isn't.
                     .flex_none()
-                    .max_w(px(220.))
+                    .when(!renaming, |d| d.max_w(px(220.)))
                     .child(label)
                     .child(
                         // Seen on the tab shown, and on the one under the
@@ -1907,7 +1951,7 @@ impl Root {
             .bg(t.chrome)
             .border_b_1()
             .border_color(t.border)
-            .child(self.tab_fades(row, to_view, t, window, cx))
+            .child(self.tab_strip(row, t, window, cx))
             .child(
                 div()
                     .id("new-shell")
@@ -3475,34 +3519,27 @@ fn dot(color: Hsla, hollow: bool) -> Div {
 const TAB_DRAG_EDGE: f32 = 48.;
 /// The fastest a dragged tab scrolls the row, in pixels a frame.
 const TAB_DRAG_SPEED: f32 = 14.;
-/// The width of the fade at an end of the row with tabs out of sight.
-const TAB_FADE: f32 = 36.;
+/// The height of the tabs' scrollbar, and the shortest its thumb gets.
+const TAB_THUMB: f32 = 4.;
+const TAB_THUMB_MIN: f32 = 24.;
 
-/// Scrolls the row of tabs so the tab at `at`, already in view, isn't under
-/// a fade: a fade's width short of an end with more tabs past it. Whether it
-/// moved.
-fn clear_of_fades(scroll: &ScrollHandle, at: usize) -> bool {
-    let Some(tab) = scroll.bounds_for_item(at) else {
-        return false;
-    };
-    let (row, offset, max) = (scroll.bounds(), scroll.offset(), scroll.max_offset().x);
-    let margin = px(TAB_FADE);
-    // The tab's bounds are where it is unscrolled.
-    let x = if tab.left() + offset.x < row.left() + margin {
-        row.left() + margin - tab.left()
-    } else if tab.right() + offset.x > row.right() - margin {
-        row.right() - margin - tab.right()
-    } else {
-        return false;
-    };
-    // At either end there's no fade to keep clear of.
-    let x = x.clamp(-max, px(0.));
-    if x == offset.x {
-        return false;
+/// The scrollbar's thumb for a row `width` wide scrolled to `offset` (0 or
+/// less) of `max`: its left edge and width, or none when nothing is out of
+/// sight.
+fn thumb_span(offset: f32, max: f32, width: f32) -> Option<(f32, f32)> {
+    if max < 0.5 || width <= 0. {
+        return None;
     }
-    scroll.set_offset(gpui::point(x, offset.y));
-    true
+    let thumb = (width * width / (width + max))
+        .max(TAB_THUMB_MIN)
+        .min(width);
+    let left = (-offset / max).clamp(0., 1.) * (width - thumb);
+    Some((left, thumb))
 }
+
+/// What's dragged for the tabs' scrollbar.
+#[derive(Clone, Copy)]
+struct TabThumb;
 
 /// A run's tab brought into view: its place in the row, the files tab first,
 /// and what decides the row's width, read as it's drawn. A change in any of
@@ -3568,5 +3605,24 @@ fn tab_button(id: SharedString, t: &Theme, selected: bool) -> Stateful<Div> {
         )
     } else {
         d.text_color(t.muted).hover(|s| s.bg(t.hover))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_tabs_thumb_is_the_share_in_sight_and_moves_with_the_row() {
+        // 400 wide of 1000: the thumb is 160, from 0 to the far end.
+        assert_eq!(thumb_span(0., 600., 400.), Some((0., 160.)));
+        assert_eq!(thumb_span(-300., 600., 400.), Some((120., 160.)));
+        assert_eq!(thumb_span(-600., 600., 400.), Some((240., 160.)));
+        // Never too short to grab, and none when everything fits.
+        assert_eq!(
+            thumb_span(0., 100_000., 400.).map(|t| t.1),
+            Some(TAB_THUMB_MIN)
+        );
+        assert_eq!(thumb_span(0., 0., 400.), None);
     }
 }

@@ -88,8 +88,9 @@ checkpoints, and notes.
   tab's own title. Any of them moves by dragging it onto another, whose place it takes; the
   files tab stays first. Tabs that don't fit scroll sideways, each keeping its title (cut short
   past 220 pixels), and the one shown is scrolled into view; the "+" and the run's controls
-  stay put. An end with tabs out of sight fades out, and a tab dragged to an end scrolls the
-  row that way.
+  stay put. A thin scrollbar along the row's bottom, as in VS Code, shows while the mouse is
+  over the tabs and some are out of sight, and its thumb drags; a tab dragged to an end scrolls
+  the row that way. A tab being renamed grows to fit its name.
 - **The agent sidebar** on the right of every tab, collapsible, and resized by dragging its
   edge. Its ⇤ widens it to fill the run, the tabs hidden until its ⇥ or a tab's keys bring them
   back. The agent is not a tab.
@@ -1076,7 +1077,7 @@ one 908-byte version from January 2021, a library only, with no command and no r
 | 2026-12-19 | A run's tabs, but the files tab, reorder by dragging one onto another |
 | 2026-12-19 | The agent sidebar widens to fill the run, hiding the tabs: its header's ⇤ and ⇥ step between collapsed, the sidebar and wide |
 | 2026-12-19 | A run's tabs that don't fit scroll sideways, the one shown kept in view, in place of every tab shrinking until its title was a letter. Rejected: a second row of tabs, and a menu of the tabs hidden |
-| 2026-12-19 | The row of tabs fades out at an end with tabs out of sight, as the only sign there are more, with no scrollbar; a tab brought into view stops short of a fade. A tab dragged within 48 pixels of an end, or past it, scrolls the row, faster nearer the end |
+| 2026-12-19 | Tabs out of sight show by a thin scrollbar along the row's bottom while the mouse is over it, as VS Code's, its thumb draggable. Rejected after trying: fading the row out at an end with tabs past it. A tab dragged within 48 pixels of an end, or past it, scrolls the row, faster nearer the end |
 
 ## References
 
