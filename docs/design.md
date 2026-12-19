@@ -147,8 +147,8 @@ It opens a dialog of two pages:
 
 1. **Setup:** a new worktree from a branch, and the new branch's name; or the checkout as it is.
 2. **Credentials,** only when the run gets a new container, that is a new worktree in a
-   devcontainer workspace: whether Claude Code there uses the host's sign-in or signs in
-   itself, and whether to forward the host's SSH agent and share its `gh` sign-in. The answers
+   devcontainer workspace: whether Claude Code there uses the sign-in its containers share or
+   signs in itself, and whether to forward the host's SSH agent and share its `gh` sign-in. The answers
    start from the defaults in settings: sign-in shared, the SSH agent on, `gh` off.
 
 - **A new worktree in a devcontainer workspace** gets a container of its own, as in
@@ -295,9 +295,12 @@ Worktrees and containers: **one container per worktree.**
   of a core and 80 MB with `ridged`, a shell and Claude Code in it, so pausing would save almost
   nothing, as a paused container keeps its memory; and stopping one, the only way to free that
   memory, ends its terminals. Revisited if daily use shows memory piling up.
-- **Claude Code's sign-in:** a new container has none. The second page of
-  [starting a run](#starting-a-run) asks whether to share the host's sign-in with it, starting
-  from a setting.
+- **Claude Code's sign-in:** a new container has none. Every run's container on a host mounts
+  one volume, `ridgerunner-claude`, as Claude Code's config (`CLAUDE_CONFIG_DIR`), as
+  Anthropic's reference devcontainer keeps it: signed in once, in any container, they all are,
+  and the app never handles the sign-in. The second page of [starting a run](#starting-a-run)
+  asks whether to use it, starting from a setting; without it, the container signs in itself.
+  What it exposes: every run's container can read the shared sign-in.
 - **Pushing:** a new container has no credentials for the repository's remote. The same page
   asks whether to forward the host's SSH agent into it, so git there pushes with the user's
   keys, which stay on the host: on by default. Sharing the host's `gh` sign-in, for `gh` itself
@@ -722,13 +725,6 @@ one 908-byte version from January 2021, a library only, with no command and no r
   unrelated embedded-Linux company.
 - Forwarding the SSH agent into a container on an SSH host: it needs `ssh -A` to that host
   first. Untried; on this machine, the socket is mounted and `SSH_AUTH_SOCK` set.
-- How the host's Claude Code sign-in is shared with a container, and what that exposes there.
-  From Claude Code's docs (2026-12-19): `claude setup-token` makes a one-year token for
-  `CLAUDE_CODE_OAUTH_TOKEN`, for Pro, Max, Team and Enterprise plans, without Remote Control
-  or claude.ai connectors; copying `.credentials.json` between machines is discouraged; their
-  reference devcontainer keeps `~/.claude` in a named volume with `CLAUDE_CONFIG_DIR` pointing
-  at it. On macOS the sign-in is in the Keychain, out of a Linux container's reach. Until this
-  is decided, Claude Code signs in inside each container.
 - Who draws the JetBrains terminal. Their post announcing the move to Ghostty could not be
   fetched, so the claim that they render it themselves is inferred from the library having no renderer.
 - What a full scrollback costs in memory per terminal, to set its default. Not yet measured.
@@ -820,6 +816,7 @@ one 908-byte version from January 2021, a library only, with no command and no r
 | 2026-12-19 | The SSH agent goes into a container as a mounted socket; the `gh` sign-in as `GH_TOKEN` with a git credential helper, never stored |
 | 2026-12-19 | A container run's container is brought up again at each launch; only the second page's answers are saved |
 | 2026-12-19 | Checkout runs in a devcontainer workspace share the checkout's container, with the default answers |
+| 2026-12-19 | Containers share one Claude Code sign-in, in a volume, not the host's: copying its credentials is discouraged, and macOS keeps them in the Keychain. Rejected: a `setup-token` token kept by the app |
 
 ## References
 
