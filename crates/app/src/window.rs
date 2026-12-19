@@ -28,8 +28,8 @@ use crate::{
     state::{self, AgentPane, Appearance, SavedRun, SavedWorkspace, State},
     theme::{self, Theme},
     workspace::{
-        Credentials, Pending, Place as RunPlace, Run, RunState, Tab, Workspace, agent_command,
-        container_target,
+        AskedPullRequest, Credentials, Pending, Place as RunPlace, Run, RunState, Tab, Workspace,
+        agent_command, container_target,
     },
 };
 use add_workspace::AddWorkspace;
@@ -552,14 +552,21 @@ impl Root {
         let Some(path) = ws.run().map(|r| r.path.clone()) else {
             return;
         };
-        let fresh = (ws.pull_requests.get(&path))
-            .is_some_and(|(at, _)| at.elapsed() < Duration::from_secs(60));
-        if fresh {
+        // Asked again each minute, and at once on another branch, as after
+        // a checkout; a branch's pull request isn't shown on another.
+        let branch = ws.host.read(cx).branch(&path).map(str::to_string);
+        let asked = ws.pull_requests.get(&path);
+        let same = asked.is_some_and(|a| a.branch == branch);
+        if same && asked.is_some_and(|a| a.at.elapsed() < Duration::from_secs(60)) {
             return;
         }
-        let known = ws.pull_requests.get(&path).and_then(|(_, pr)| pr.clone());
-        ws.pull_requests
-            .insert(path.clone(), (Instant::now(), known));
+        let known = asked.filter(|_| same).and_then(|a| a.pull_request.clone());
+        let entry = AskedPullRequest {
+            at: Instant::now(),
+            branch: branch.clone(),
+            pull_request: known,
+        };
+        ws.pull_requests.insert(path.clone(), entry);
         let ws_id = ws.id;
         let this = cx.entity().downgrade();
         ws.host.update(cx, |h, _| {
@@ -577,7 +584,12 @@ impl Root {
                             if let Some(run) = ws.runs.iter().find(|r| r.path == path) {
                                 run.changes.update(cx, |c, cx| c.set_base(base, cx));
                             }
-                            ws.pull_requests.insert(path, (Instant::now(), pr));
+                            let entry = AskedPullRequest {
+                                at: Instant::now(),
+                                branch,
+                                pull_request: pr,
+                            };
+                            ws.pull_requests.insert(path, entry);
                         }
                         Err(e) => eprintln!("ridge: {path}: pull request: {e}"),
                     }
@@ -2024,7 +2036,7 @@ impl Root {
         t: &Theme,
         cx: &mut Context<Self>,
     ) -> Option<Stateful<Div>> {
-        let pr = ws.pull_requests.get(&run.path)?.1.clone()?;
+        let pr = ws.pull_requests.get(&run.path)?.pull_request.clone()?;
         let (passed, failed, pending) = pr.checks;
         let state = match (pr.state.as_str(), pr.draft) {
             ("MERGED", _) => Some(("merged", t.renamed)),

@@ -84,6 +84,8 @@ place of the click on the pull request.
 - [ ] **A real pull request:** in a run whose branch has one, the tab row shows its number,
       review and checks within a minute of showing the run, and they match GitHub.
 - [ ] **A click on it** opens the page in a tab; a second click shows that tab again.
+- [ ] **A checkout** in a run's shell changes its branch in the run strip, and its pull request
+      in the tab row (or takes it away, for a branch with none), within a second or two.
 - [ ] **Signing in to GitHub** in a page tab, passkey prompts included, and still signed in
       after the app is restarted.
 - [ ] **Clicking, scrolling, typing and copying and pasting** in a page.

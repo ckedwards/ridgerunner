@@ -909,7 +909,13 @@ impl Host {
             }
             Event::Error { message } => eprintln!("ridged: {message}"),
             Event::Hello { .. } | Event::Watching { .. } => {}
-            Event::Changed { root, .. } => self.tell_watchers(&root, cx),
+            Event::Changed { root, paths } => {
+                // A checkout moves HEAD: the folder's branch is asked again.
+                if self.branches.contains_key(&root) && paths.iter().any(|p| p.ends_with("/HEAD")) {
+                    self.send(Request::GitStatus { path: root.clone() });
+                }
+                self.tell_watchers(&root, cx)
+            }
             event @ (Event::Changes { .. }
             | Event::Children { .. }
             | Event::FileDiff { .. }

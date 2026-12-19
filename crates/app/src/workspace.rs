@@ -93,8 +93,9 @@ pub struct Workspace {
     pub pending: Vec<Pending>,
     /// The run to show once restored, by id.
     pub want_run: Option<u32>,
-    /// Each run's pull request by its folder, and when it was asked for.
-    pub pull_requests: std::collections::HashMap<String, (Instant, Option<PullRequest>)>,
+    /// Each run's pull request by its folder, with when it was asked for
+    /// and the branch it was asked for.
+    pub pull_requests: std::collections::HashMap<String, AskedPullRequest>,
 }
 
 /// A saved run in a container, waiting on it to come up.
@@ -287,6 +288,14 @@ impl Tab {
                 .to_string(),
         }
     }
+}
+
+/// A folder's pull request as last asked for.
+pub struct AskedPullRequest {
+    pub at: Instant,
+    /// The branch checked out when it was asked for.
+    pub branch: Option<String>,
+    pub pull_request: Option<PullRequest>,
 }
 
 impl Workspace {

@@ -604,7 +604,9 @@ checks and, for a stack, its place in the stack.
   run.
 - **What the app adds:** it finds the pull request for the run's branch, shows its review
   and check state on the run, and opens it with one action. It looks when the run is shown, at
-  most once a minute, through `gh pr view` on the run's host. The tab row shows the number,
+  most once a minute, through `gh pr view` on the run's host, and at once when the folder's
+  branch changes, as after a checkout, which moves `HEAD`; one branch's pull request isn't
+  shown on another. The tab row shows the number,
   draft, merged or closed, the review decision, and the checks: ✓ all passed, ✗ how many
   failed, ● how many are still running. Clicking it opens the page in a tab, or shows the tab
   it is already in.
@@ -1081,6 +1083,7 @@ one 908-byte version from January 2021, a library only, with no command and no r
 | 2026-12-19 | A run's tabs that don't fit scroll sideways, the one shown kept in view, in place of every tab shrinking until its title was a letter. Rejected: a second row of tabs, and a menu of the tabs hidden |
 | 2026-12-19 | Tabs out of sight show by a thin scrollbar along the row's bottom while the mouse is over it, as VS Code's, its thumb draggable. Rejected after trying: fading the row out at an end with tabs past it. A tab dragged within 48 pixels of an end, or past it, scrolls the row, faster nearer the end |
 | 2026-12-19 | The app's text fields (a tab's name, the new branch, the SSH host, the folder and the browser's filter) are gpui-component's single-line input, for selection, the clipboard, undo and input methods, in place of fields drawn by hand. Its cursor is a blaze-orange bar, the editor's with it, in place of the half-cell block |
+| 2026-12-19 | A folder's branch is asked again when its `HEAD` changes, and its pull request with it, rather than once a minute; the branch had been asked only when the run opened |
 
 ## References
 
