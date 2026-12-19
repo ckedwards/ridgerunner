@@ -226,14 +226,11 @@ Worktrees and containers: **one container per worktree.**
   as its workspace folder. Coder's Mux and the devcontainer-wt project work the same way.
 - **Why:** isolating each agent is the point of worktrees, and a devcontainer is built around
   one checkout. A shared container would mean shared ports, processes and dependencies.
-- **Keeping it light:** a container is paused when its trail is idle, and build caches are
-  shared through volumes. Idle means no agent running in the container and the trail not
-  selected for a while: how long is a setting, in minutes or hours. Pausing freezes every process
-  in the container (`docker pause`), and selecting the trail again resumes them where they were,
-  so terminals, the agent and a dev server all carry on. It saves CPU, not memory: a paused
-  container keeps what it holds. Pausing took 31 ms and resuming 17 ms, under Docker and
-  rootless Podman alike. The app pauses and resumes containers itself, so it doesn't take a
-  paused trail's silent link for a dropped one.
+- **Keeping it light:** a container runs while its trail is open, and build caches are shared
+  through volumes. Idle containers are neither paused nor stopped: an idle one used about 0.25%
+  of a core and 80 MB with `ridged`, a shell and Claude Code in it, so pausing would save almost
+  nothing, as a paused container keeps its memory; and stopping one, the only way to free that
+  memory, ends its terminals. Revisited if daily use shows memory piling up.
 - **Claude Code's sign-in:** a new container has none. When the app makes one, it asks whether
   to share the host's sign-in with it, yes or no, with "remember this decision" to apply the
   answer to every container from then on. A setting changes the remembered answer.
@@ -579,8 +576,7 @@ Linux, with rootful Docker and rootless Podman, and the `devcontainer` CLI 0.93.
   from another container; a root user under rootful Docker writing root-owned files; and the
   CLI's relative worktrees.
 - **Fast once built:** a new worktree's container in 3 s, 48 s the first time while the image
-  and features build; a stopped one back in 0.5 s, a paused one in 17 ms with everything in it
-  as it was.
+  and features build; a stopped one back in 0.5 s.
 - **Still open:** pushing from inside a container.
 
 ## Open questions
@@ -616,9 +612,6 @@ one 908-byte version from January 2021, a library only, with no command and no r
   unrelated embedded-Linux company.
 - How an agent in a container pushes: it has none of the host's credentials for a remote.
 - How the host's Claude Code sign-in is shared with a container, and what that exposes there.
-- The default for how long a trail stays unselected before its container is paused.
-- What a pause does to network connections in the container, such as a dev server's clients or
-  an agent's open request, when it lasts longer than their timeouts.
 - Who draws the JetBrains terminal. Their post announcing the move to Ghostty could not be
   fetched, so the claim that they render it themselves is inferred from the library having no renderer.
 - What a full scrollback costs in memory per terminal, to set its default. Not yet measured.
@@ -684,7 +677,7 @@ one 908-byte version from January 2021, a library only, with no command and no r
 | 2026-12-18 | The app makes worktrees locked, so git in another trail's container never prunes them |
 | 2026-12-18 | The app runs `ridged` in a devcontainer as its `remoteUser`, through `docker exec -u` |
 | 2026-12-18 | Under rootful Docker, the app refuses a devcontainer that would write the shared repository as root |
-| 2026-12-18 | A trail's container is paused, not stopped, after no agent has run in it and it hasn't been selected for a set time, a setting; selecting the trail resumes it |
+| 2026-12-18 | A trail's container runs while the trail is open; idle containers are neither paused nor stopped, for now |
 | 2026-12-18 | Sharing Claude Code's sign-in with a container is asked, yes or no, with "remember this decision", and is a setting |
 
 ## References
