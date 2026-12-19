@@ -93,6 +93,11 @@ pub fn from_epoch(secs: u64) -> std::time::Instant {
 /// `$XDG_STATE_HOME/ridgerunner/state.json`, or under `~/.local/state`; on
 /// macOS, under `~/Library/Application Support/Ridgerunner`.
 fn file() -> Option<PathBuf> {
+    Some(dir()?.join("state.json"))
+}
+
+/// Where the app keeps what it keeps.
+fn dir() -> Option<PathBuf> {
     let home = std::env::var_os("HOME").map(PathBuf::from);
     let dir = if cfg!(target_os = "macos") {
         home?.join("Library/Application Support/Ridgerunner")
@@ -103,7 +108,60 @@ fn file() -> Option<PathBuf> {
             .or_else(|| home.map(|h| h.join(".local/state")))?
             .join("ridgerunner")
     };
-    Some(dir.join("state.json"))
+    Some(dir)
+}
+
+/// A buffer's edits not saved, kept across a quit: its text, and the file
+/// it is based on.
+#[derive(Serialize, Deserialize)]
+pub struct Unsaved {
+    pub base: proto::FileText,
+    pub text: String,
+}
+
+/// Each buffer's file, in `unsaved/` by its key's digest: a key is a host
+/// and a path on it.
+fn unsaved_file(key: &str) -> Option<PathBuf> {
+    let name = format!("{:016x}.json", proto::digest(key.as_bytes()));
+    Some(dir()?.join("unsaved").join(name))
+}
+
+/// Keeps a buffer's edits, written beside and renamed over, so a crash
+/// leaves the old ones or the new.
+pub fn keep_unsaved(key: &str, unsaved: &Unsaved) {
+    let Some(file) = unsaved_file(key) else {
+        return;
+    };
+    let write = || -> std::io::Result<()> {
+        std::fs::create_dir_all(file.parent().unwrap())?;
+        let temp = file.with_extension("tmp");
+        std::fs::write(&temp, serde_json::to_vec(unsaved)?)?;
+        std::fs::rename(&temp, &file)
+    };
+    if let Err(e) = write() {
+        eprintln!("ridge: can't keep unsaved edits in {}: {e}", file.display());
+    }
+}
+
+pub fn unsaved(key: &str) -> Option<Unsaved> {
+    let bytes = std::fs::read(unsaved_file(key)?).ok()?;
+    serde_json::from_slice(&bytes).ok()
+}
+
+pub fn has_unsaved(key: &str) -> bool {
+    unsaved_file(key).is_some_and(|f| f.exists())
+}
+
+/// Forgets a buffer's edits: saved, reloaded over, or closed unsaved.
+pub fn forget_unsaved(key: &str) {
+    if let Some(file) = unsaved_file(key) {
+        let _ = std::fs::remove_file(file);
+    }
+}
+
+/// The key a buffer's edits are kept under.
+pub fn unsaved_key(target: &str, path: &str) -> String {
+    format!("{target}\0{path}")
 }
 
 /// The saved state, or an empty one: a file that won't read is reported

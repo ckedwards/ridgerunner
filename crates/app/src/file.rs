@@ -10,6 +10,7 @@
 //! on, and `ridged` refuses it if that changed since.
 
 use crate::host::Host;
+use crate::state;
 use crate::theme::Theme;
 use gpui::{
     AnyWindowHandle, App, Context, Entity, FocusHandle, Focusable, KeyBinding, SharedString,
@@ -65,7 +66,12 @@ pub struct FileView {
     diff: Option<Vec<(char, String)>>,
     /// The last save's trouble.
     message: Option<String>,
+    /// What its unsaved edits are kept under, across a quit.
+    key: String,
+    /// Keeps the edits once typing pauses.
+    keeping: Option<gpui::Task<()>>,
     _edits: gpui::Subscription,
+    _quit: gpui::Subscription,
 }
 
 impl FileView {
@@ -97,8 +103,15 @@ impl FileView {
                     this.dirty = dirty;
                     cx.notify();
                 }
+                this.keep_soon(cx);
             }
         });
+        // Typed just before quitting: kept too.
+        let quit = cx.on_app_quit(|this: &mut Self, cx| {
+            this.keep_now(cx);
+            async {}
+        });
+        let key = state::unsaved_key(&host.read(cx).target.to_string(), &path);
         let view = cx.entity().downgrade();
         host.update(cx, |h, _| {
             h.watch(root, move |cx| {
@@ -120,10 +133,60 @@ impl FileView {
             save_again: false,
             diff: None,
             message: None,
+            key,
+            keeping: None,
             _edits: edits,
+            _quit: quit,
         };
+        this.restore_unsaved(window, cx);
         this.read(cx);
         this
+    }
+
+    /// Edits kept from before a quit come back over the file they were made
+    /// on; if it has changed since, reading it shows the bar.
+    fn restore_unsaved(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(kept) = state::unsaved(&self.key) else {
+            return;
+        };
+        self.editor.update(cx, |e, cx| {
+            e.set_value(kept.base.text.clone(), window, cx);
+        });
+        self.clean = self.editor.read(cx).text().clone();
+        self.editor
+            .update(cx, |e, cx| e.set_value(kept.text, window, cx));
+        self.dirty = *self.editor.read(cx).text() != self.clean;
+        self.base = Some(kept.base);
+    }
+
+    /// Keeps the edits half a second after the last.
+    fn keep_soon(&mut self, cx: &mut Context<Self>) {
+        if !self.dirty {
+            self.keeping = None;
+            state::forget_unsaved(&self.key);
+            return;
+        }
+        self.keeping = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor()
+                .timer(std::time::Duration::from_millis(500))
+                .await;
+            let _ = this.update(cx, |v, cx| v.keep_now(cx));
+        }));
+    }
+
+    fn keep_now(&mut self, cx: &mut Context<Self>) {
+        self.keeping = None;
+        let Some(base) = self.base.clone().filter(|_| self.dirty) else {
+            return;
+        };
+        let text = self.editor.read(cx).value().to_string();
+        state::keep_unsaved(&self.key, &state::Unsaved { base, text });
+    }
+
+    /// Drops the edits kept for it: closed without saving.
+    pub fn forget_unsaved(&mut self) {
+        self.keeping = None;
+        state::forget_unsaved(&self.key);
     }
 
     pub fn focus(&self, cx: &App) -> FocusHandle {
@@ -194,6 +257,7 @@ impl FileView {
         });
         self.clean = self.editor.read(cx).text().clone();
         self.dirty = false;
+        self.forget_unsaved();
     }
 
     fn save(&mut self, _: &Save, _: &mut Window, cx: &mut Context<Self>) {
@@ -243,6 +307,10 @@ impl FileView {
                 });
                 self.dirty = *self.editor.read(cx).text() != rope;
                 self.clean = rope;
+                match self.dirty {
+                    true => self.keep_soon(cx),
+                    false => self.forget_unsaved(),
+                }
                 self.disk = None;
                 self.diff = None;
                 if std::mem::take(&mut self.save_again) && self.dirty {

@@ -385,10 +385,19 @@ impl Workspace {
         if run.active_tab >= run.tabs.len() && run.active_tab > 0 {
             run.active_tab -= 1;
         }
-        if let Tab::Terminal(tab) = tab {
-            run.place
+        match tab {
+            Tab::Terminal(tab) => run
+                .place
                 .host
-                .update(cx, |host, _| host.close_session(&tab.session));
+                .update(cx, |host, _| host.close_session(&tab.session)),
+            Tab::File { view: Some(v), .. } => v.update(cx, |v, _| v.forget_unsaved()),
+            Tab::File { path, view: None } => {
+                let target = self.host.read(cx).target.to_string();
+                crate::state::forget_unsaved(&crate::state::unsaved_key(
+                    &target,
+                    &format!("{}/{path}", run.path),
+                ));
+            }
         }
     }
 
@@ -452,6 +461,19 @@ impl Workspace {
         {
             let (root, full) = (run.path.clone(), format!("{}/{path}", run.path));
             *view = Some(cx.new(|cx| FileView::new(host, root, full, window, cx)));
+        }
+    }
+
+    /// A tab of `run` with unsaved edits: in its view, or kept from before a
+    /// quit for a file not shown since.
+    pub fn tab_dirty(&self, run: &Run, tab: &Tab, cx: &App) -> bool {
+        match tab {
+            Tab::File { path, view: None } => {
+                let target = self.host.read(cx).target.to_string();
+                let file = format!("{}/{path}", run.path);
+                crate::state::has_unsaved(&crate::state::unsaved_key(&target, &file))
+            }
+            tab => tab.dirty(cx),
         }
     }
 

@@ -1378,7 +1378,7 @@ impl Root {
             };
             let title = match exited {
                 Some(_) => format!("{} (ended)", tab.title()),
-                None if tab.dirty(cx) => format!("{} •", tab.title()),
+                None if ws.tab_dirty(run, tab, cx) => format!("{} •", tab.title()),
                 None => tab.title(),
             };
             row = row.child(
@@ -2500,6 +2500,14 @@ impl Root {
                 }
             }
         });
+        // Its files' unsaved edits go with it, as the dialog said.
+        let target = host.read(cx).target.to_string();
+        for tab in &run.tabs {
+            if let Tab::File { path, .. } = tab {
+                let file = format!("{}/{path}", run.path);
+                state::forget_unsaved(&state::unsaved_key(&target, &file));
+            }
+        }
         let worktree = (remove_worktree && run.path != checkout).then(|| run.path.clone());
         match container {
             Some(container) => {
@@ -2658,7 +2666,11 @@ impl Root {
         };
         let unsaved: Vec<String> = (ws.runs.iter())
             .filter(|r| closing.run.is_none_or(|id| r.id == id))
-            .flat_map(|r| r.tabs.iter().filter(|t| t.dirty(cx)).map(|t| t.title()))
+            .flat_map(|r| {
+                (r.tabs.iter())
+                    .filter(|t| ws.tab_dirty(r, t, cx))
+                    .map(|t| t.title())
+            })
             .collect();
         let mut card = dialog_card(t, 560.)
             .child(dialog_title(t, &title))
