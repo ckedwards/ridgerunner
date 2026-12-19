@@ -1903,9 +1903,13 @@ impl Root {
         };
         let wide = self.agent_wide;
         let sidebar = match Sizes::get(cx).agent {
+            // Grows into the run, where the sidebar keeps its width.
             _ if wide => div().flex_1().min_w_0(),
-            Some(width) => div().w(px(width)).max_w(relative(0.75)),
-            None => div().w(relative(AGENT_SHARE)).max_w(px(AGENT_MAX)),
+            Some(width) => div().flex_none().w(px(width)).max_w(relative(0.75)),
+            None => div()
+                .flex_none()
+                .w(relative(AGENT_SHARE))
+                .max_w(px(AGENT_MAX)),
         };
         let button = |id: &'static str, label: &'static str| {
             div()
@@ -1917,7 +1921,6 @@ impl Root {
         };
         sidebar
             .relative()
-            .flex_none()
             .flex()
             .flex_col()
             .border_l_1()
