@@ -184,6 +184,7 @@ seen or clicked.
       after a restart.
 - [ ] **⇤ in its header** widens it to fill the run, the tabs hidden; ⇥ there brings back the
       sidebar at its width. Ctrl+Tab or Ctrl+Shift+T while wide shows the tabs again.
+- [ ] **After a restart** the agent comes back as it was left: collapsed, a sidebar or wide.
 
 ## The identity in the window
 

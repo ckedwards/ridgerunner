@@ -24,7 +24,7 @@ use crate::{
     link::{Daemon, Target, parse_place},
     look,
     split::{self, AgentEdge, Sizes},
-    state::{self, Appearance, SavedRun, SavedWorkspace, State},
+    state::{self, AgentPane, Appearance, SavedRun, SavedWorkspace, State},
     theme::{self, Theme},
     workspace::{
         Credentials, Pending, Place as RunPlace, Run, RunState, Tab, Workspace, agent_command,
@@ -212,8 +212,8 @@ impl Root {
             workspaces: Vec::new(),
             active: 0,
             overview: false,
-            agent_open: true,
-            agent_wide: false,
+            agent_open: state.agent != AgentPane::Collapsed,
+            agent_wide: state.agent == AgentPane::Wide,
             focus: cx.focus_handle(),
             new_run: None,
             refocus: false,
@@ -388,6 +388,11 @@ impl Root {
             scrollback: self.scrollback,
             container: self.container_defaults,
             sizes: Sizes::get(cx),
+            agent: match (self.agent_open, self.agent_wide) {
+                (false, _) => AgentPane::Collapsed,
+                (true, false) => AgentPane::Sidebar,
+                (true, true) => AgentPane::Wide,
+            },
         });
     }
 
@@ -997,6 +1002,7 @@ impl Root {
     fn show_agent(&mut self, open: bool, window: &mut Window, cx: &mut Context<Self>) {
         self.agent_open = open;
         self.agent_wide &= open;
+        self.save(cx);
         let agent = (self.workspace().and_then(|ws| ws.run()))
             .map(|run| run.agent.view.read(cx).focus.clone());
         match agent {
@@ -1010,6 +1016,7 @@ impl Root {
     /// ⇤ and ⇥.
     fn widen_agent(&mut self, wide: bool, window: &mut Window, cx: &mut Context<Self>) {
         self.agent_wide = wide;
+        self.save(cx);
         if let Some(run) = self.workspace().and_then(|ws| ws.run()) {
             let agent = run.agent.view.read(cx).focus.clone();
             window.focus(&agent, cx);

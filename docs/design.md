@@ -284,7 +284,7 @@ machine or the daemon restarts, the app reopens everything as it was:
 
 - **Layout:** the workspaces, their runs and tabs (shells, and files by their path, with the
   names given them), the files tab's open files, the one shown and its tree's mode, which tab
-  is shown, when each run was last looked at, the sidebar's state, the panes' sizes, and each
+  is shown, when each run was last looked at, the agent's pane (collapsed, sidebar or wide), the panes' sizes, and each
   browser tab's page. They are kept in a state file (`$XDG_STATE_HOME/ridgerunner/state.json`, or under
   `~/Library/Application Support/Ridgerunner` on macOS), with the places added before. A run
   keeps the id that names its sessions, so a launch attaches to the sessions `ridged` kept.

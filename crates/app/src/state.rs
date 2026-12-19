@@ -38,6 +38,9 @@ pub struct State {
     /// The panes' sizes, where dragged.
     #[serde(default)]
     pub sizes: Sizes,
+    /// How the agent is shown.
+    #[serde(default)]
+    pub agent: AgentPane,
 }
 
 /// As at a first launch: what the settings start from.
@@ -54,8 +57,20 @@ impl Default for State {
             scrollback: scrollback(),
             container: Credentials::default(),
             sizes: Sizes::default(),
+            agent: AgentPane::Sidebar,
         }
     }
+}
+
+/// How the agent is shown: collapsed, a sidebar beside the tabs, or filling
+/// the run.
+#[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Debug, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum AgentPane {
+    Collapsed,
+    #[default]
+    Sidebar,
+    Wide,
 }
 
 /// Light or dark: the system's, or one chosen.
@@ -327,7 +342,20 @@ mod tests {
             assert_eq!(state.appearance, Appearance::System);
             assert_eq!(state.container, Credentials::default());
             assert_eq!(state.close_removes_worktree, None);
+            assert_eq!(state.agent, AgentPane::Sidebar);
         }
+    }
+
+    #[test]
+    fn the_agent_pane_is_kept_by_name() {
+        let state = State {
+            agent: AgentPane::Wide,
+            ..State::default()
+        };
+        let json = serde_json::to_string(&state).unwrap();
+        assert!(json.contains(r#""agent":"wide""#));
+        let back: State = serde_json::from_str(&json).unwrap();
+        assert_eq!(back.agent, AgentPane::Wide);
     }
 
     #[test]
