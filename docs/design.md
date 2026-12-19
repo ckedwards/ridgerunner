@@ -86,7 +86,9 @@ checkpoints, and notes.
   middle click, or from its menu, which a right click opens. Any of them renames from a double
   click or its menu; Enter keeps the name, Esc drops it, and an empty name goes back to the
   tab's own title. Any of them moves by dragging it onto another, whose place it takes; the
-  files tab stays first.
+  files tab stays first. Tabs that don't fit scroll sideways, each keeping its title (cut short
+  past 220 pixels), and the one shown is scrolled into view; the "+" and the run's controls
+  stay put.
 - **The agent sidebar** on the right of every tab, collapsible, and resized by dragging its
   edge. Its ⇤ widens it to fill the run, the tabs hidden until its ⇥ or a tab's keys bring them
   back. The agent is not a tab.
@@ -1072,6 +1074,7 @@ one 908-byte version from January 2021, a library only, with no command and no r
 | 2026-12-19 | A hidden page is dropped after 30 minutes hidden, or the longest hidden first when under a tenth of memory is available; never the page last shown or one typed into. As Chrome and Firefox drop unused tabs |
 | 2026-12-19 | A run's tabs, but the files tab, reorder by dragging one onto another |
 | 2026-12-19 | The agent sidebar widens to fill the run, hiding the tabs: its header's ⇤ and ⇥ step between collapsed, the sidebar and wide |
+| 2026-12-19 | A run's tabs that don't fit scroll sideways, the one shown kept in view, in place of every tab shrinking until its title was a letter. Rejected: a second row of tabs, and a menu of the tabs hidden |
 
 ## References
 

@@ -35,11 +35,12 @@ use add_workspace::AddWorkspace;
 use browser::{PageEvent, PageView};
 use gpui::{
     AnyElement, App, ClickEvent, Context, Div, DragMoveEvent, Entity, FocusHandle, Focusable,
-    FontWeight, Hsla, KeyDownEvent, MouseButton, MouseDownEvent, Pixels, Point, SharedString,
-    Stateful, Window, anchored, deferred, div, prelude::*, px, relative,
+    FontWeight, Hsla, KeyDownEvent, MouseButton, MouseDownEvent, Pixels, Point, ScrollHandle,
+    SharedString, Stateful, Window, anchored, deferred, div, prelude::*, px, relative,
 };
 use proto::{AgentState, Container, Place};
 use std::{
+    cell::Cell,
     sync::Arc,
     time::{Duration, Instant},
 };
@@ -108,6 +109,10 @@ pub struct Root {
     renaming: Option<(usize, String)>,
     /// A tab's menu, by index in the active run, where the right click was.
     tab_menu: Option<(usize, Point<Pixels>)>,
+    /// The active run's tabs, scrolled sideways when they don't fit.
+    tab_scroll: ScrollHandle,
+    /// The tab last brought into view, and what the row's width was then.
+    tab_in_view: Cell<Option<TabInView>>,
     /// Saves the state file once the panes stop being dragged.
     saving_sizes: Option<gpui::Task<()>>,
 }
@@ -242,6 +247,8 @@ impl Root {
             discard: None,
             renaming: None,
             tab_menu: None,
+            tab_scroll: ScrollHandle::new(),
+            tab_in_view: Cell::new(None),
             saving_sizes: None,
         };
         cx.set_global(crate::file::PageEngine(root.engine.clone()));
@@ -1647,14 +1654,38 @@ impl Root {
         Some(strip.child(add_run_button(t, "+", cx)))
     }
 
-    fn tab_row(&self, ws: &Workspace, run: &Run, t: &Theme, cx: &mut Context<Self>) -> Div {
+    fn tab_row(
+        &self,
+        ws: &Workspace,
+        run: &Run,
+        t: &Theme,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        // Tabs that don't fit scroll sideways, by the wheel or a touchpad,
+        // rather than shrink to a letter each. The tab shown is brought into
+        // view whenever it changes, however it was chosen, and when the row
+        // is resized, as a window opened wide and then tiled is.
+        let shown = TabInView {
+            workspace: ws.id,
+            run: run.id,
+            at: match run.showing_changes {
+                true => 0,
+                false => run.active_tab + 1,
+            },
+            window: window.viewport_size().width,
+            agent: (self.agent_open, Sizes::get(cx).agent),
+        };
+        if self.tab_in_view.replace(Some(shown)) != Some(shown) {
+            self.tab_scroll.scroll_to_item(shown.at);
+        }
         let mut row = div()
-            .h(px(32.))
-            .flex_none()
+            .id("tabs")
+            .min_w_0()
+            .h_full()
             .flex()
-            .bg(t.chrome)
-            .border_b_1()
-            .border_color(t.border);
+            .overflow_x_scroll()
+            .track_scroll(&self.tab_scroll);
         let count = run.changes.read(cx).count();
         let unsaved = !run.changes.read(cx).unsaved(cx).is_empty();
         row = row.child(
@@ -1746,9 +1777,8 @@ impl Root {
                             this.tab_menu = Some((i, ev.position));
                         }),
                     )
-                    // A long title, a page's most of all, shrinks before
-                    // the row's controls do.
-                    .min_w(px(56.))
+                    // A long title, a page's most of all, is cut short.
+                    .flex_none()
                     .max_w(px(220.))
                     .child(label)
                     .child(
@@ -1767,41 +1797,49 @@ impl Root {
                     ),
             );
         }
-        row.child(
-            div()
-                .id("new-shell")
-                .flex_none()
-                .px(px(12.))
-                .flex()
-                .items_center()
-                .text_color(t.muted)
-                .cursor_pointer()
-                .hover(|s| s.text_color(t.bright))
-                .on_click(cx.listener(|this, _, window, cx| this.new_shell(window, cx)))
-                .child("+"),
-        )
-        .child(div().flex_1())
-        .children(self.pull_request_button(ws, run, t, cx))
-        .when(ws.runs.len() < 2, |row| {
-            let (ws_id, run_id) = (ws.id, run.id);
-            row.child(add_run_button(t, "+ run", cx)).child(
+        div()
+            .h(px(32.))
+            .flex_none()
+            .flex()
+            .bg(t.chrome)
+            .border_b_1()
+            .border_color(t.border)
+            .child(row)
+            .child(
                 div()
-                    .id("close-run")
+                    .id("new-shell")
                     .flex_none()
+                    .px(px(12.))
                     .flex()
                     .items_center()
-                    .px(px(10.))
-                    .mr(px(4.))
-                    .text_size(px(12.5))
                     .text_color(t.muted)
                     .cursor_pointer()
                     .hover(|s| s.text_color(t.bright))
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        this.ask_close(ws_id, Some(run_id), window, cx)
-                    }))
-                    .child("close run"),
+                    .on_click(cx.listener(|this, _, window, cx| this.new_shell(window, cx)))
+                    .child("+"),
             )
-        })
+            .child(div().flex_1())
+            .children(self.pull_request_button(ws, run, t, cx))
+            .when(ws.runs.len() < 2, |row| {
+                let (ws_id, run_id) = (ws.id, run.id);
+                row.child(add_run_button(t, "+ run", cx)).child(
+                    div()
+                        .id("close-run")
+                        .flex_none()
+                        .flex()
+                        .items_center()
+                        .px(px(10.))
+                        .mr(px(4.))
+                        .text_size(px(12.5))
+                        .text_color(t.muted)
+                        .cursor_pointer()
+                        .hover(|s| s.text_color(t.bright))
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.ask_close(ws_id, Some(run_id), window, cx)
+                        }))
+                        .child("close run"),
+                )
+            })
     }
 
     /// The run's pull request, with its review and checks: opens it.
@@ -2142,7 +2180,7 @@ impl Root {
                             .min_w_0()
                             .flex()
                             .flex_col()
-                            .child(self.tab_row(ws, run, &t, cx))
+                            .child(self.tab_row(ws, run, &t, window, cx))
                             .child(div().flex_1().min_h_0().child(content)),
                     )
                 })
@@ -3328,6 +3366,19 @@ fn dot(color: Hsla, hollow: bool) -> Div {
     } else {
         d.bg(color)
     }
+}
+
+/// A run's tab brought into view: its place in the row, the files tab first,
+/// and what decides the row's width, read as it's drawn. A change in any of
+/// them brings the tab shown into view again.
+#[derive(Clone, Copy, PartialEq)]
+struct TabInView {
+    workspace: u64,
+    run: u32,
+    at: usize,
+    window: Pixels,
+    /// The agent sidebar: open, and its width.
+    agent: (bool, Option<f32>),
 }
 
 /// A tab being dragged to a new place, drawn under the mouse as it goes.
