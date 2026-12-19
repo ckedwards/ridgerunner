@@ -32,7 +32,9 @@ const KEY_UP: u8 = 1;
 /// The Ladybird host and its pages: started when the first page opens, with
 /// one profile for them all.
 pub struct Engine {
-    profile: PathBuf,
+    /// The profile, for a host this starts; none for one started elsewhere,
+    /// which isn't started again when it ends.
+    profile: Option<PathBuf>,
     host: Option<Arc<Host>>,
     pages: HashMap<u64, WeakEntity<PageView>>,
     next: u64,
@@ -45,7 +47,7 @@ impl Engine {
     /// Pages keep their cookies and storage in `profile`.
     pub fn new(profile: PathBuf) -> Self {
         Self {
-            profile,
+            profile: Some(profile),
             host: None,
             pages: HashMap::new(),
             next: 1,
@@ -64,25 +66,25 @@ impl Engine {
         }
     }
 
-    /// The host, started if it isn't, with what it says routed to its pages.
-    fn host(&mut self, cx: &mut Context<Self>) -> Result<Arc<Host>, String> {
-        if let Some(host) = &self.host {
-            return Ok(host.clone());
-        }
-        let install = install_dir().ok_or(
-            "Ladybird isn't installed: run crates/browser/engine/ladybird/build.py, \
-             or point LADYBIRD_DIR at an install",
-        )?;
-        std::fs::create_dir_all(&self.profile)
-            .map_err(|e| format!("{}: {e}", self.profile.display()))?;
-        let (tx, mut rx) = mpsc::unbounded();
-        let host = Host::start(
-            &install.join("bin/zgx-ladybird-host"),
-            &[format!("--profile-path={}", self.profile.display())],
-            tx,
-        )
-        .map_err(|e| format!("can't start the Ladybird host: {e}"))?;
-        host.send(color_scheme(self.dark));
+    /// A host someone else started, connected over `stream`: a WebDriver
+    /// session's, which has one page. If it can't be taken, its page says
+    /// the session ended.
+    pub fn connected(stream: std::os::unix::net::UnixStream, cx: &mut Context<Self>) -> Self {
+        let (tx, rx) = mpsc::unbounded();
+        let mut engine = Self {
+            profile: None,
+            host: Host::connected(stream, tx, || {}).ok(),
+            pages: HashMap::new(),
+            next: 1,
+            dark: false,
+            _router: None,
+        };
+        engine.follow(rx, cx);
+        engine
+    }
+
+    /// Routes what the host sends to its pages, until it ends.
+    fn follow(&mut self, mut rx: mpsc::UnboundedReceiver<Delivery>, cx: &mut Context<Self>) {
         self._router = Some(cx.spawn(async move |this, cx| {
             while let Some(delivery) = rx.next().await {
                 if this
@@ -93,6 +95,31 @@ impl Engine {
                 }
             }
         }));
+    }
+
+    /// The host, started if it isn't, with what it says routed to its pages.
+    fn host(&mut self, cx: &mut Context<Self>) -> Result<Arc<Host>, String> {
+        if let Some(host) = &self.host {
+            return Ok(host.clone());
+        }
+        let profile = self
+            .profile
+            .clone()
+            .ok_or("The agent's browser session ended.")?;
+        let install = install_dir().ok_or(
+            "Ladybird isn't installed: run crates/browser/engine/ladybird/build.py, \
+             or point LADYBIRD_DIR at an install",
+        )?;
+        std::fs::create_dir_all(&profile).map_err(|e| format!("{}: {e}", profile.display()))?;
+        let (tx, rx) = mpsc::unbounded();
+        let host = Host::start(
+            &install.join("bin/zgx-ladybird-host"),
+            &[format!("--profile-path={}", profile.display())],
+            tx,
+        )
+        .map_err(|e| format!("can't start the Ladybird host: {e}"))?;
+        host.send(color_scheme(self.dark));
+        self.follow(rx, cx);
         self.host = Some(host.clone());
         Ok(host)
     }

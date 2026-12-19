@@ -24,6 +24,12 @@ foreach (helper IN LISTS ladybird_helper_processes)
 endforeach()
 add_dependencies(ladybird ${ladybird_helper_processes})
 
+# Ridgerunner's: WebDriver's browser, which starts the host on the app's socket (shim.cpp). WebDriver looks for an
+# executable named `ladybird` in <prefix>/libexec, then <prefix>/bin, then beside itself.
+add_executable(ridge_webdriver_shim shim.cpp)
+set_target_properties(ridge_webdriver_shim PROPERTIES OUTPUT_NAME ladybird)
+add_dependencies(ladybird ridge_webdriver_shim WebDriver)
+
 # Ladybird's resources (themes, fonts, its internal pages), where LibWebView looks from the host: <prefix>/share/Lagom
 # beside <prefix>/bin, or the bundle's Resources on macOS.
 include(${LADYBIRD_SOURCE_DIR}/UI/cmake/ResourceFiles.cmake)
@@ -53,11 +59,13 @@ if (LADYBIRD_INSTALLS_VCPKG_LIBRARIES)
     set(zgx_vcpkg_dependencies RUNTIME_DEPENDENCY_SET zgx_ladybird_vcpkg_libraries)
 endif()
 install(TARGETS ladybird ${zgx_vcpkg_dependencies} RUNTIME DESTINATION ${zgx_host_dir} COMPONENT zgx_ladybird)
+# Ridgerunner's: WebDriver, for the agent's pages, and the shim it starts as its browser, beside the host.
+install(TARGETS WebDriver ridge_webdriver_shim ${zgx_vcpkg_dependencies} RUNTIME DESTINATION ${zgx_host_dir} COMPONENT zgx_ladybird)
 install(TARGETS ${ladybird_helper_processes} ${zgx_vcpkg_dependencies} RUNTIME DESTINATION ${zgx_helper_dir} COMPONENT zgx_ladybird)
 
 include("${LADYBIRD_SOURCE_DIR}/Meta/CMake/get_linked_lagom_libraries.cmake")
 set(zgx_lagom_libraries "")
-foreach (application IN ITEMS ladybird ${ladybird_helper_processes})
+foreach (application IN ITEMS ladybird WebDriver ${ladybird_helper_processes})
     get_linked_lagom_libraries("${application}" "${application}_lagom_libraries")
     list(APPEND zgx_lagom_libraries ${${application}_lagom_libraries})
 endforeach()

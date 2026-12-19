@@ -9,8 +9,8 @@ under zgx's MIT licence. `ladybird/rustc-cap-lints.sh` and this README are Ridge
   what would bring a copyleft licence.
 - `host/main.cpp` is the host process: it links Ladybird's LibWebView, starts Ladybird's helper
   processes, and talks to the app over one socket, with the protocol in `host/Protocol.h`.
-The agent's WebDriver comes in a later slice; until then its build is the spike's
-`experiments/browser/engine/webdriver.sh`.
+The install also holds Ladybird's WebDriver (`bin/ladybird-driver`), for the agent's pages, and
+beside it the shim it starts as its browser (`bin/ladybird`, from `host/shim.cpp`).
 
 ```
 python3 crates/browser/engine/ladybird/build.py --print-install-dir
@@ -45,5 +45,9 @@ In `host/`:
   choice, the PIN, the security key prompt, its messages and their dismissal to the app, and
   takes the answers back: eight messages added to `Protocol.h`, five from the host and three to
   it.
+- **WebDriver and its shim:** the host's project builds and installs Ladybird's WebDriver, which
+  zgx leaves out, and `shim.cpp` as the `ladybird` it starts for each session. The shim
+  connects to the app at `RIDGE_BROWSER_SOCKET` and runs the host on that socket with
+  WebDriver's arguments, so each session's page is a view the app draws.
 - **The color scheme:** `ColorScheme` tells every page whether the app is light or dark
   (`prefers-color-scheme`), through Ladybird's own appearance setting.

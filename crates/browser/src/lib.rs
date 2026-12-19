@@ -11,6 +11,7 @@ mod keys;
 mod passkey;
 mod protocol;
 mod view;
+pub mod webdriver;
 
 use std::path::PathBuf;
 
