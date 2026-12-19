@@ -12,7 +12,9 @@
 #            build
 #
 # The first two are set as XDG_STATE_HOME and XDG_DATA_HOME, which its
-# terminals inherit too. Delete target/dev to start afresh.
+# terminals inherit too. gh keeps its extensions, such as gh stack, in its
+# folder under XDG_DATA_HOME, so data/gh links to the user's own. Delete
+# target/dev to start afresh.
 set -eu
 
 [ "$(uname -s)" = Linux ] || { echo "dev.sh: Linux only for now" >&2; exit 1; }
@@ -26,6 +28,10 @@ run cargo build --release -p daemon --target x86_64-unknown-linux-musl
 run cargo build --release -p ridgerunner
 
 mkdir -p "$dev/state" "$dev/data"
+gh_data=${XDG_DATA_HOME:-$HOME/.local/share}/gh
+if [ -d "$gh_data" ] && [ ! -e "$dev/data/gh" ]; then
+    ln -s "$gh_data" "$dev/data/gh"
+fi
 cp target/x86_64-unknown-linux-musl/release/ridged "$dev/ridged.new"
 printf '\nridgerunner dev build: %s\n' "$PWD" >>"$dev/ridged.new"
 mv -f "$dev/ridged.new" "$dev/ridged"
