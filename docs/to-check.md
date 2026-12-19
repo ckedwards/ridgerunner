@@ -17,6 +17,17 @@ was wrong, if anything.
       trigger stood in for the key.
 - [ ] **Clicking "N need you ›"** does the same.
 
+## Restoring after a restart
+
+- [ ] **A real reboot:** after a conversation with an agent, restart the machine and open the
+      app. The run shown resumes the conversation; the others resume when first opened. Tested
+      by stopping `ridged`, with a stand-in transcript.
+- [ ] **After `/clear`**, a restart resumes the new conversation, not the one before it.
+- [ ] **A run that finished and was looked at** shows no green dot after the app is opened
+      again.
+- [ ] **The agent starts under fish**, if fish is the login shell on some host. Untested: fish
+      isn't installed here.
+
 ## Files and markdown
 
 - [ ] **A double click** on a file in the changes view opens it in a tab; a click on a deleted

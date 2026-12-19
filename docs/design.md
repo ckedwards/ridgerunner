@@ -188,19 +188,23 @@ A run closes from the "×" on its place in the run strip, or, with one run and s
 Closing the app loses nothing, because the daemon keeps terminals and agents running. After the
 machine or the daemon restarts, the app reopens everything as it was:
 
-- **Layout:** the workspaces, their runs and tabs, the sidebar's state, and each browser tab's
+- **Layout:** the workspaces, their runs and tabs (shells, and files by their path), which tab
+  is shown, when each run was last looked at, the sidebar's state, and each browser tab's
   page. They are kept in a state file (`$XDG_STATE_HOME/ridgerunner/state.json`, or under
   `~/Library/Application Support/Ridgerunner` on macOS), with the places added before. A run
   keeps the id that names its sessions, so a launch attaches to the sessions `ridged` kept.
 - **Agent conversations:** the app starts Claude Code with a session ID of its own choosing
   (`--session-id <uuid>`) and keeps it, and a restore runs `claude --resume <uuid>`. Both flags
-  are in Claude Code 2.1.337.
+  are in Claude Code 2.1.337. `sh` picks between them by whether the conversation's transcript
+  exists, as `--resume` fails before the first prompt and `--session-id` after it. Each hook
+  reports the conversation in use, so after `/clear` the app keeps the new one.
 - **Shells** start fresh in the same folder. The old scrollback can show above them, if
   libghostty's snapshots can save and restore it.
 - **Commands that were running,** such as a dev server or a test run, can't be resumed: they show
   as ended, with a way to run them again.
 - **When:** a run resumes when it is first shown, by the first of the
-  [resource rules](#resource-rules).
+  [resource rules](#resource-rules). A launch only attaches to the sessions `ridged` kept;
+  those it lost start when their run is shown. A file tab reads its file when first shown.
 
 ## Stack
 
@@ -849,6 +853,7 @@ one 908-byte version from January 2021, a library only, with no command and no r
 | 2026-12-19 | Checkout runs in a devcontainer workspace share the checkout's container, with the default answers |
 | 2026-12-19 | Closing a run asks whether to keep or remove its worktree, with its uncommitted changes shown and a box to remember the answer; a remembered removal still asks for a worktree with changes |
 | 2026-12-19 | The changes view is the run's first tab, its tree beside the diff, as in the mockups; git for it runs on the workspace's host |
+| 2026-12-19 | A launch only attaches to the sessions `ridged` kept; a run's lost sessions start when it is first shown, its agent resuming the conversation its hooks last reported |
 | 2026-12-19 | Markdown renders natively, in gpui-component, until the browser host is in the app; then Ladybird, as decided |
 | 2026-12-19 | Files open read-only in a tab of their run, in gpui-component's editor, until editing comes with the eighth step |
 | 2026-12-19 | Containers share one Claude Code sign-in, in a volume, not the host's: copying its credentials is discouraged, and macOS keeps them in the Keychain. Rejected: a `setup-token` token kept by the app |
