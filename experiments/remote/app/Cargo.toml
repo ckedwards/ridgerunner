@@ -1,0 +1,18 @@
+[package]
+name = "app"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "remote-spike"
+path = "src/main.rs"
+
+[dependencies]
+proto = { path = "../proto" }
+client = { path = "../client" }
+gpui = "0.3.0"
+gpui_platform = { version = "0.3.0", features = ["wayland", "x11"] }
+libghostty-vt = { git = "https://github.com/uzaaft/libghostty-rs", rev = "675952476a348431c333f1c9013e18cfe5e0c640", features = ["vendored"] }
+futures = "0.3"

@@ -1,0 +1,406 @@
+//! Reaching `ridged` on a target: running a command there through `ssh` and
+//! `docker exec` hops, putting the app's build of `ridged` there if it is
+//! missing, and the link to it over the command's stdin and stdout.
+
+use proto::{Event, Request, read_frame, write_frame};
+use std::{
+    io::{self, Read, Write},
+    process::{Child, ChildStdin, Command, Stdio},
+    sync::{Arc, mpsc},
+    time::{Duration, Instant},
+};
+
+/// One step on the way to a target.
+#[derive(Clone, Debug)]
+pub enum Hop {
+    /// A host as `ssh` knows it, from `~/.ssh/config` or otherwise.
+    Ssh(String),
+    /// A running container, through `docker` or `podman`.
+    Container { engine: String, name: String },
+}
+
+/// Where a trail lives: this machine, or the end of a chain of hops, such as
+/// a container on an SSH host.
+#[derive(Clone, Debug)]
+pub struct Target {
+    pub hops: Vec<Hop>,
+}
+
+impl Target {
+    /// `local`, or hops joined by `/`: `ssh:devbox`, `docker:web`,
+    /// `ssh:devbox/podman:web`.
+    pub fn parse(text: &str) -> Result<Self, String> {
+        if text == "local" {
+            return Ok(Self { hops: Vec::new() });
+        }
+        let hops = text
+            .split('/')
+            .map(|hop| match hop.split_once(':') {
+                Some(("ssh", host)) if !host.is_empty() => Ok(Hop::Ssh(host.into())),
+                Some((engine @ ("docker" | "podman"), name)) if !name.is_empty() => {
+                    Ok(Hop::Container {
+                        engine: engine.into(),
+                        name: name.into(),
+                    })
+                }
+                _ => Err(format!(
+                    "{hop:?} isn't ssh:<host>, docker:<name> or podman:<name>"
+                )),
+            })
+            .collect::<Result<_, _>>()?;
+        Ok(Self { hops })
+    }
+
+    /// A command that runs `argv` on the target.
+    pub fn command(&self, argv: &[&str]) -> Command {
+        let mut argv: Vec<String> = argv.iter().map(|s| s.to_string()).collect();
+        for hop in self.hops.iter().rev() {
+            argv = match hop {
+                Hop::Container { engine, name } => [engine.as_str(), "exec", "-i", name]
+                    .into_iter()
+                    .map(String::from)
+                    .chain(argv)
+                    .collect(),
+                // ssh hands the remote shell one string, so the command is
+                // quoted for it. Keepalives notice a dead link in ~10 s
+                // rather than at TCP's timeout.
+                Hop::Ssh(host) => {
+                    let mut ssh: Vec<String> = vec!["ssh".into(), "-T".into()];
+                    if let Ok(config) = std::env::var("SPIKE_SSH_CONFIG") {
+                        ssh.extend(["-F".into(), config]);
+                    }
+                    ssh.extend(
+                        [
+                            "-o",
+                            "ServerAliveInterval=5",
+                            "-o",
+                            "ServerAliveCountMax=2",
+                            "-o",
+                            "BatchMode=yes",
+                            "-o",
+                            "ConnectTimeout=10",
+                            host,
+                            "--",
+                        ]
+                        .map(String::from),
+                    );
+                    ssh.push(argv.iter().map(|a| quote(a)).collect::<Vec<_>>().join(" "));
+                    ssh
+                }
+            };
+        }
+        let mut command = Command::new(&argv[0]);
+        command.args(&argv[1..]);
+        command
+    }
+}
+
+/// Quotes a word for a POSIX shell.
+fn quote(word: &str) -> String {
+    if !word.is_empty()
+        && word
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"-_./=:,@%+".contains(&b))
+    {
+        return word.into();
+    }
+    format!("'{}'", word.replace('\'', r"'\''"))
+}
+
+/// The app's build of `ridged`, to put on targets.
+pub struct Daemon {
+    pub bytes: Arc<Vec<u8>>,
+    pub build: String,
+}
+
+impl Daemon {
+    pub fn load(path: &str) -> io::Result<Self> {
+        let bytes = std::fs::read(path)?;
+        let build = proto::build_id(&bytes);
+        Ok(Self {
+            bytes: Arc::new(bytes),
+            build,
+        })
+    }
+
+    /// The shell lines that name this build's path on a target.
+    fn path_script(&self) -> String {
+        format!(
+            r#"d="${{XDG_CACHE_HOME:-${{HOME:-/tmp}}/.cache}}/ridgerunner"; f="$d/ridged-{}""#,
+            self.build
+        )
+    }
+}
+
+/// The exit status meaning the target has no copy of this build.
+const MISSING: i32 = 113;
+
+/// How the connection went, for the spike's measurements.
+#[derive(Debug, Default, Clone)]
+pub struct Timings {
+    /// Copying `ridged` to the target, if it wasn't there.
+    pub deploy: Option<Duration>,
+    /// From starting the command to `ridged`'s hello.
+    pub hello: Duration,
+}
+
+/// What the link's reader reports.
+pub enum Delivery {
+    Event(Event),
+    /// The link is gone, with what the command said on stderr.
+    Closed(String),
+}
+
+/// A live connection to `ridged` on a target.
+pub struct Link {
+    child: Child,
+    writer: mpsc::Sender<Request>,
+    pub server_pid: u32,
+    pub timings: Timings,
+}
+
+impl Link {
+    /// Connects, deploying `ridged` first if the target lacks this build.
+    /// Events after the hello go to `deliver`, from a thread of the link's.
+    pub fn connect(
+        target: &Target,
+        daemon: &Daemon,
+        deliver: impl Fn(Delivery) + Send + 'static,
+    ) -> io::Result<Self> {
+        let mut timings = Timings::default();
+        let started = Instant::now();
+        match Self::start(target, daemon, started, &mut timings, deliver) {
+            Err(Missing(deliver)) => {
+                let copying = Instant::now();
+                deploy(target, daemon)?;
+                timings.deploy = Some(copying.elapsed());
+                let started = Instant::now();
+                Self::start(target, daemon, started, &mut timings, deliver)
+                    .map_err(|_| io::Error::other("ridged still missing after copying it"))?
+            }
+            Ok(result) => result,
+        }
+    }
+
+    fn start<D: Fn(Delivery) + Send + 'static>(
+        target: &Target,
+        daemon: &Daemon,
+        started: Instant,
+        timings: &mut Timings,
+        deliver: D,
+    ) -> Result<io::Result<Self>, Missing<D>> {
+        let script = format!(
+            r#"{}; [ -x "$f" ] || exit {MISSING}; exec "$f" connect"#,
+            daemon.path_script()
+        );
+        let spawned = target
+            .command(&["sh", "-c", &script])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn();
+        let mut child = match spawned {
+            Ok(child) => child,
+            Err(e) => return Ok(Err(e)),
+        };
+        let mut stdin = child.stdin.take().unwrap();
+        let mut stdout = child.stdout.take().unwrap();
+        let stderr = child.stderr.take().unwrap();
+        let stderr = std::thread::spawn(move || read_all(stderr));
+
+        let hello = write_frame(
+            &mut stdin,
+            &Request::Hello {
+                build: daemon.build.clone(),
+            },
+        )
+        .and_then(|_| read_frame::<Event>(&mut stdout));
+        let server_pid = match hello {
+            Ok(Some(Event::Hello { build, server_pid })) if build == daemon.build => server_pid,
+            Ok(Some(Event::Hello { build, .. })) => {
+                let _ = child.kill();
+                return Ok(Err(io::Error::other(format!(
+                    "ridged on the target is build {build}, not {}",
+                    daemon.build
+                ))));
+            }
+            other => {
+                let status = child.wait().ok().and_then(|s| s.code());
+                let said = stderr.join().unwrap_or_default();
+                if status == Some(MISSING) {
+                    return Err(Missing(deliver));
+                }
+                return Ok(Err(io::Error::other(format!(
+                    "no hello from ridged ({}): {}",
+                    match other {
+                        Err(e) => e.to_string(),
+                        _ => format!("exit {status:?}"),
+                    },
+                    said.trim()
+                ))));
+            }
+        };
+        timings.hello = started.elapsed();
+
+        std::thread::Builder::new()
+            .name("link-reader".into())
+            .spawn(move || {
+                let mut reader = io::BufReader::new(stdout);
+                let why = loop {
+                    match read_frame::<Event>(&mut reader) {
+                        Ok(Some(event)) => deliver(Delivery::Event(event)),
+                        Ok(None) => break String::new(),
+                        Err(e) => break e.to_string(),
+                    }
+                };
+                let said = stderr.join().unwrap_or_default();
+                deliver(Delivery::Closed(
+                    [why.as_str(), said.trim()]
+                        .iter()
+                        .filter(|s| !s.is_empty())
+                        .copied()
+                        .collect::<Vec<_>>()
+                        .join(": "),
+                ));
+            })
+            .unwrap();
+        // Requests go out from a thread of their own, so a stalled link,
+        // with the pipe to ssh full, never blocks whoever sends.
+        let (writer, requests) = mpsc::channel::<Request>();
+        std::thread::Builder::new()
+            .name("link-writer".into())
+            .spawn(move || write_all(stdin, requests))
+            .unwrap();
+        Ok(Ok(Self {
+            child,
+            writer,
+            server_pid,
+            timings: timings.clone(),
+        }))
+    }
+
+    /// A handle that sends requests, usable from any thread.
+    pub fn sender(&self) -> Sender {
+        Sender(self.writer.clone())
+    }
+
+    /// Ends the command that carries the link, as a dropped connection
+    /// would; the server and its sessions go on.
+    pub fn kill(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+
+    /// The local process carrying the link (`ssh`, `docker` or `ridged`).
+    pub fn pid(&self) -> u32 {
+        self.child.id()
+    }
+}
+
+impl Drop for Link {
+    fn drop(&mut self) {
+        self.kill();
+    }
+}
+
+struct Missing<D>(D);
+
+/// Sends requests on a link; never blocks.
+#[derive(Clone)]
+pub struct Sender(mpsc::Sender<Request>);
+
+impl Sender {
+    pub fn send(&self, request: &Request) -> io::Result<()> {
+        self.0
+            .send(request.clone())
+            .map_err(|_| io::Error::from(io::ErrorKind::BrokenPipe))
+    }
+}
+
+fn write_all(stdin: ChildStdin, requests: mpsc::Receiver<Request>) {
+    let mut stdin = io::BufWriter::new(stdin);
+    while let Ok(request) = requests.recv() {
+        // Whatever else is queued goes in the same write.
+        let mut batch = vec![request];
+        batch.extend(requests.try_iter());
+        for request in &batch {
+            if write_frame(&mut stdin, request).is_err() {
+                return;
+            }
+        }
+    }
+}
+
+/// Copies this build of `ridged` to the target: to a temporary name, then
+/// renamed, so a copy cut short is never run.
+pub fn deploy(target: &Target, daemon: &Daemon) -> io::Result<()> {
+    let script = format!(
+        r#"set -e; {}; mkdir -p "$d"; t="$f.$$"; cat > "$t"; chmod 755 "$t"; mv "$t" "$f""#,
+        daemon.path_script()
+    );
+    let mut child = target
+        .command(&["sh", "-c", &script])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()?;
+    let mut stdin = child.stdin.take().unwrap();
+    let bytes = daemon.bytes.clone();
+    let writing = std::thread::spawn(move || stdin.write_all(&bytes));
+    let stderr = read_all(child.stderr.take().unwrap());
+    let status = child.wait()?;
+    let written = writing.join().unwrap();
+    if !status.success() {
+        return Err(io::Error::other(format!(
+            "copying ridged failed: {}",
+            stderr.trim()
+        )));
+    }
+    written
+}
+
+/// Removes this build of `ridged` from the target and stops its server, for
+/// measuring a first connection.
+pub fn undeploy(target: &Target, daemon: &Daemon) -> io::Result<()> {
+    let script = format!(
+        r#"{}; s="/tmp/ridgerunner-$(id -u)/ridged-{}.sock"; pkill -f "^$f serve" 2>/dev/null; rm -f "$f" "$s"; true"#,
+        daemon.path_script(),
+        daemon.build
+    );
+    target.command(&["sh", "-c", &script]).status()?;
+    Ok(())
+}
+
+fn read_all(mut reader: impl Read) -> String {
+    let mut text = String::new();
+    let _ = reader.read_to_string(&mut text);
+    text
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn argv(target: &str, command: &[&str]) -> Vec<String> {
+        let command = Target::parse(target).unwrap().command(command);
+        std::iter::once(command.get_program())
+            .chain(command.get_args())
+            .map(|s| s.to_string_lossy().into_owned())
+            .collect()
+    }
+
+    #[test]
+    fn hops_chain() {
+        assert_eq!(argv("local", &["ls", "-l"]), ["ls", "-l"]);
+        assert_eq!(
+            argv("docker:web", &["sh", "-c", "echo hi"]),
+            ["docker", "exec", "-i", "web", "sh", "-c", "echo hi"]
+        );
+        let chained = argv("ssh:box/podman:web", &["sh", "-c", "echo 'hi'"]);
+        assert_eq!(chained[0], "ssh");
+        assert_eq!(
+            chained.last().unwrap(),
+            r#"podman exec -i web sh -c 'echo '\''hi'\'''"#
+        );
+    }
+}

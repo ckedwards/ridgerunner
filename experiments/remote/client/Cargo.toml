@@ -1,0 +1,10 @@
+[package]
+name = "client"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[dependencies]
+proto = { path = "../proto" }
+libc = "0.2"
