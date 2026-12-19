@@ -736,7 +736,9 @@ impl Theme {
         theme.border = self.border;
         theme.input = self.border;
         theme.ring = self.accent;
-        theme.caret = self.text;
+        // Blaze orange, as the identity draws the cursor of the app's own
+        // fields, the editor's with them.
+        theme.caret = self.blaze;
         theme.selection = self.select;
         theme.muted = self.raised;
         theme.muted_foreground = self.muted;

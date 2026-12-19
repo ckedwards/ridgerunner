@@ -8,6 +8,7 @@
 //! add again in one go.
 
 use super::*;
+use crate::field::Field;
 use crate::link::Hop;
 use gpui::ScrollHandle;
 use gpui_kit::component::scroll::{Scrollbar, ScrollbarMode};
@@ -43,7 +44,7 @@ enum Step {
     },
     /// Which SSH host: typed, or picked from those known.
     Host {
-        text: String,
+        field: Field,
         pick: Option<usize>,
         known: Vec<String>,
     },
@@ -64,7 +65,7 @@ struct Folder {
     /// What goes before the folder in the place's text: nothing here,
     /// `ssh:devbox:`, `docker:web:`.
     prefix: String,
-    text: String,
+    field: Field,
     /// Browsing an SSH host's folders or a container's, over the dialog.
     browser: Option<Browser>,
 }
@@ -78,7 +79,7 @@ struct Browser {
     /// The folder asked for and not yet listed.
     going: Option<String>,
     /// Typed: narrows the folders, or a path to go to.
-    text: String,
+    field: Field,
     pick: Option<usize>,
     scroll: ScrollHandle,
 }
@@ -127,7 +128,7 @@ impl Browser {
             path: None,
             folders: Vec::new(),
             going: None,
-            text: String::new(),
+            field: Field::new("", "Type to narrow the folders, or a path to go to"),
             pick: None,
             scroll: ScrollHandle::new(),
         }
@@ -135,7 +136,7 @@ impl Browser {
 
     /// Typed as a path to go to, rather than to narrow the folders.
     fn typed_path(&self) -> Option<&str> {
-        let text = self.text.trim();
+        let text = self.field.text.trim();
         (text.starts_with('/') || text.starts_with('~')).then_some(text)
     }
 
@@ -145,7 +146,7 @@ impl Browser {
         if self.typed_path().is_some() {
             return Vec::new();
         }
-        let text = self.text.to_lowercase();
+        let text = self.field.text.to_lowercase();
         (self.folders.iter())
             .filter(|name| !name.starts_with('.') || text.starts_with('.'))
             .filter(|name| name.to_lowercase().contains(&text))
@@ -159,7 +160,7 @@ impl Browser {
     }
 
     fn repick(&mut self) {
-        let any = !self.text.is_empty() && !self.shown().is_empty();
+        let any = !self.field.text.is_empty() && !self.shown().is_empty();
         self.pick = any.then_some(0);
         self.scroll.scroll_to_item(0);
     }
@@ -264,7 +265,7 @@ impl Root {
         let mut seen = std::collections::HashSet::new();
         known.retain(|host| seen.insert(host.clone()));
         let step = Step::Host {
-            text,
+            field: Field::new(text, "devbox, user@devbox"),
             pick: None,
             known,
         };
@@ -316,7 +317,13 @@ impl Root {
             from,
             host,
             prefix,
-            text: String::new(),
+            field: Field::new(
+                "",
+                match from {
+                    Where::Container => "/workspace",
+                    _ => "~/code/app",
+                },
+            ),
             browser: None,
         });
         self.add_step(step, cx);
@@ -345,7 +352,7 @@ impl Root {
                     match (picked, &mut dialog.step) {
                         (Ok(Ok(Some(paths))), Step::Folder(folder)) => {
                             if let Some(path) = paths.first() {
-                                folder.text = path.to_string_lossy().into_owned();
+                                folder.field.set(path.to_string_lossy());
                                 dialog.error = None;
                             }
                         }
@@ -360,7 +367,7 @@ impl Root {
             .detach();
             return;
         }
-        let start = match folder.text.trim() {
+        let start = match folder.field.text.trim() {
             "" => Self::browse_home(folder.from).to_string(),
             typed => typed.to_string(),
         };
@@ -382,7 +389,7 @@ impl Root {
         if let Some(folder) = self.add_workspace.as_mut().and_then(|d| d.folder())
             && let Some(path) = folder.browser.as_ref().and_then(|b| b.path.clone())
         {
-            folder.text = path;
+            folder.field.set(path);
             folder.browser = None;
         }
         cx.notify();
@@ -454,7 +461,7 @@ impl Root {
                     .filter(|entry| entry.kind == Kind::Dir)
                     .map(|entry| entry.name)
                     .collect();
-                browser.text.clear();
+                browser.field.set("");
                 browser.repick();
             }
             // A folder typed that isn't there: start from home instead.
@@ -509,7 +516,7 @@ impl Root {
         let Some(folder) = dialog.folder() else {
             return;
         };
-        match folder.text.trim() {
+        match folder.field.text.trim() {
             "" => dialog.error = Some("Type a folder, or browse for one.".into()),
             path => {
                 let place = format!("{}{path}", folder.prefix);
@@ -652,15 +659,15 @@ impl Root {
 
     /// Goes on from the SSH host step with the host picked or typed.
     fn host_picked(&mut self, cx: &mut Context<Self>) {
-        let Some(Step::Host { text, pick, known }) = self.add_workspace.as_ref().map(|d| &d.step)
+        let Some(Step::Host { field, pick, known }) = self.add_workspace.as_ref().map(|d| &d.step)
         else {
             return;
         };
         let host = match pick {
-            Some(i) => Self::matching_hosts(text, known)
+            Some(i) => Self::matching_hosts(&field.text, known)
                 .get(*i)
                 .map(|h| h.to_string()),
-            None => Some(text.trim().to_string()),
+            None => Some(field.text.trim().to_string()),
         }
         .unwrap_or_default();
         if host.is_empty() || host.contains(char::is_whitespace) || host.contains([':', '/']) {
@@ -698,38 +705,36 @@ impl Root {
         self.open_folder(target, Where::Container, cx);
     }
 
-    /// Keys while the add-workspace dialog is open: it takes them all.
+    /// Keys while the add-workspace dialog is open, those its field leaves
+    /// and those it takes before the field: Enter and Esc, ↑ and ↓ for its
+    /// lists, and in the browser → to go in and ← or ⌫ with nothing typed
+    /// to go up. Whether it took `key`.
     pub(super) fn add_workspace_key(
         &mut self,
-        ev: &KeyDownEvent,
+        key: &str,
+        m: gpui::Modifiers,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) {
-        let key = ev.keystroke.key.as_str();
-        let m = ev.keystroke.modifiers;
-        let typed = match (m.control, m.platform, ev.keystroke.key_char.as_deref()) {
-            (false, false, Some(typed)) => Some(typed.chars().filter(|c| !c.is_control())),
-            _ => None,
-        };
+    ) -> bool {
         let recent = self.recent.len().min(LISTED);
         let Some(dialog) = self.add_workspace.as_mut() else {
-            return;
+            return false;
         };
         if let Some(choose) = dialog.choose.as_mut() {
             match key {
                 "escape" => dialog.choose = None,
-                "enter" => return self.confirm_choice(cx),
+                "enter" => self.confirm_choice(cx),
                 "up" | "down" | "tab" => choose.3 = !choose.3,
-                _ => {}
+                _ => return false,
             }
             cx.notify();
-            return;
+            return true;
         }
         if dialog.busy {
             if key == "escape" {
                 self.close_add_workspace(window, cx);
             }
-            return;
+            return true;
         }
         let step = |pick: &mut usize, count: usize| match key {
             "down" if count > 0 => *pick = (*pick + 1) % count,
@@ -738,100 +743,130 @@ impl Root {
         };
         match &mut dialog.step {
             Step::Where { pick } => match key {
-                "escape" => return self.step_back(window, cx),
+                "escape" => self.step_back(window, cx),
                 "enter" => {
                     let pick = *pick;
-                    return self.where_picked(pick, cx);
+                    self.where_picked(pick, cx);
                 }
-                _ => step(pick, WHERES.len() + recent),
+                "up" | "down" => step(pick, WHERES.len() + recent),
+                _ => return false,
             },
-            Step::Host { text, pick, known } => match key {
-                "escape" => return self.step_back(window, cx),
-                "enter" => return self.host_picked(cx),
+            Step::Host { field, pick, known } => match key {
+                "escape" => self.step_back(window, cx),
+                "enter" => self.host_picked(cx),
                 "down" | "up" => {
-                    let count = Self::matching_hosts(text, known).len();
+                    let count = Self::matching_hosts(&field.text, known).len();
                     if count > 0 {
                         let mut at = pick.unwrap_or(if key == "down" { count - 1 } else { 0 });
                         step(&mut at, count);
                         *pick = Some(at);
                     }
                 }
-                "backspace" => {
-                    text.pop();
-                    *pick = None;
-                }
-                _ => {
-                    if let Some(typed) = typed {
-                        text.extend(typed);
-                        *pick = None;
-                    }
-                }
+                _ => return false,
             },
             Step::Container { list, pick, .. } => match key {
-                "escape" => return self.step_back(window, cx),
+                "escape" => self.step_back(window, cx),
                 "enter" => {
                     let pick = *pick;
-                    return self.container_picked(pick, cx);
+                    self.container_picked(pick, cx);
                 }
-                _ => {
+                "up" | "down" => {
                     let count = list
                         .as_ref()
                         .and_then(|l| l.as_ref().ok())
                         .map_or(0, Vec::len);
                     step(pick, count);
                 }
+                _ => return false,
             },
             Step::Folder(Folder {
                 browser: Some(browser),
                 ..
-            }) => match key {
-                "escape" if !browser.text.is_empty() => {
-                    browser.text.clear();
-                    browser.repick();
-                }
-                "escape" => return self.close_browser(cx),
-                "enter" if m.control => return self.choose_browsed(cx),
-                "enter" if browser.text.is_empty() && browser.pick.is_none() => {
-                    return self.choose_browsed(cx);
-                }
-                "enter" | "right" => return self.open_picked(cx),
-                "backspace" | "left" if browser.text.is_empty() => return self.go_up(cx),
-                "backspace" => {
-                    browser.text.pop();
-                    browser.repick();
-                }
-                "down" | "up" => {
-                    let count = browser.shown().len();
-                    if count > 0 {
-                        let mut at =
-                            (browser.pick).unwrap_or(if key == "down" { count - 1 } else { 0 });
-                        step(&mut at, count);
-                        browser.pick = Some(at);
-                        browser.scroll.scroll_to_item(at + browser.up_row());
-                    }
-                }
-                _ => {
-                    if let Some(typed) = typed {
-                        browser.text.extend(typed);
+            }) => {
+                let empty = browser.field.text.is_empty();
+                match key {
+                    "escape" if !empty => {
+                        browser.field.set("");
                         browser.repick();
                     }
-                }
-            },
-            Step::Folder(folder) => match key {
-                "escape" => return self.step_back(window, cx),
-                "enter" => return self.create(cx),
-                "backspace" => {
-                    folder.text.pop();
-                }
-                _ => {
-                    if let Some(typed) = typed {
-                        folder.text.extend(typed);
+                    "escape" => self.close_browser(cx),
+                    "enter" if m.control => self.choose_browsed(cx),
+                    "enter" if empty && browser.pick.is_none() => self.choose_browsed(cx),
+                    "enter" => self.open_picked(cx),
+                    // → goes in where it would move the cursor to no end.
+                    "right" if empty || browser.pick.is_some() => self.open_picked(cx),
+                    "backspace" | "left" if empty => self.go_up(cx),
+                    "down" | "up" => {
+                        let count = browser.shown().len();
+                        if count > 0 {
+                            let mut at =
+                                (browser.pick).unwrap_or(if key == "down" { count - 1 } else { 0 });
+                            step(&mut at, count);
+                            browser.pick = Some(at);
+                            browser.scroll.scroll_to_item(at + browser.up_row());
+                        }
                     }
+                    _ => return false,
                 }
+            }
+            Step::Folder(_) => match key {
+                "escape" => self.step_back(window, cx),
+                "enter" => self.create(cx),
+                _ => return false,
             },
         }
-        if let Some(dialog) = self.add_workspace.as_mut() {
-            dialog.error = None;
+        cx.notify();
+        true
+    }
+
+    /// The dialog's fields, at each frame: the one in use is made if it
+    /// isn't and has the keys, or the dialog has them where it has no
+    /// field in use.
+    pub(super) fn show_add_workspace_fields(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(dialog) = self.add_workspace.as_mut() else {
+            return;
+        };
+        let field = match &mut dialog.step {
+            _ if dialog.choose.is_some() => None,
+            Step::Host { field, .. } => Some(field),
+            Step::Folder(Folder {
+                browser: Some(browser),
+                ..
+            }) => Some(&mut browser.field),
+            Step::Folder(folder) => Some(&mut folder.field),
+            Step::Where { .. } | Step::Container { .. } => None,
+        };
+        match field {
+            Some(field) => field.show(window, cx, Self::add_workspace_typed),
+            None if !self.focus.is_focused(window) => window.focus(&self.focus, cx),
+            None => {}
+        }
+    }
+
+    /// Something typed in one of the dialog's fields: the list under it
+    /// narrows, and what was wrong is forgotten.
+    fn add_workspace_typed(&mut self, cx: &mut Context<Self>) {
+        let Some(dialog) = self.add_workspace.as_mut() else {
+            return;
+        };
+        dialog.error = None;
+        match &mut dialog.step {
+            Step::Host { field, pick, .. } => {
+                field.pull(cx);
+                *pick = None;
+            }
+            Step::Folder(folder) => {
+                folder.field.pull(cx);
+                if let Some(browser) = folder.browser.as_mut() {
+                    browser.field.pull(cx);
+                    browser.repick();
+                }
+            }
+            Step::Where { .. } | Step::Container { .. } => {}
         }
         cx.notify();
     }
@@ -852,24 +887,6 @@ fn row(t: &Theme, id: SharedString, on: bool) -> Stateful<Div> {
         .text_color(if on { t.bright } else { t.text })
         .when(on, |d| d.bg(t.hover))
         .hover(|s| s.bg(t.hover))
-}
-
-/// A field that takes what is typed, with a cursor at its end.
-fn field(t: &Theme, text: &str, placeholder: &'static str) -> Div {
-    div()
-        .flex()
-        .items_center()
-        .h(px(34.))
-        .px(px(10.))
-        .bg(t.bg)
-        .border_1()
-        .border_color(t.accent)
-        .rounded(px(6.))
-        .child(match text.is_empty() {
-            true => div().text_color(t.faint).child(placeholder),
-            false => div().text_color(t.bright).child(text.to_string()),
-        })
-        .child(look::cursor(t))
 }
 
 fn note(t: &Theme, text: impl Into<SharedString>) -> Div {
@@ -915,7 +932,7 @@ impl Root {
         let card = dialog_card(t, 560.).child(dialog_title(t, "Add a workspace"));
         let card = match &dialog.step {
             Step::Where { pick } => self.where_step(t, card, *pick, cx),
-            Step::Host { text, pick, known } => self.host_step(t, card, text, *pick, known, cx),
+            Step::Host { field, pick, known } => self.host_step(t, card, field, *pick, known, cx),
             Step::Container { list, pick, .. } => {
                 self.container_step(t, card, list.as_ref(), *pick, cx)
             }
@@ -1008,13 +1025,13 @@ impl Root {
         &self,
         t: &Theme,
         card: Div,
-        text: &str,
+        field: &Field,
         pick: Option<usize>,
         known: &[String],
         cx: &mut Context<Self>,
     ) -> Div {
         let mut list = div().flex().flex_col();
-        let hosts = Self::matching_hosts(text, known);
+        let hosts = Self::matching_hosts(&field.text, known);
         for (i, host) in hosts.iter().enumerate() {
             list = list.child(
                 row(t, SharedString::from(format!("host-{i}")), pick == Some(i))
@@ -1033,7 +1050,7 @@ impl Root {
             t,
             "Which SSH host? As ssh knows it, from ~/.ssh/config or otherwise.",
         ))
-        .child(field(t, text, "devbox, user@devbox"))
+        .child(field.view(34., t))
         .children(self.add_status(t, None))
         .when(!hosts.is_empty(), |d| {
             d.child(section(t, "Known")).child(list)
@@ -1112,17 +1129,13 @@ impl Root {
             _ => format!("Which folder on {}?", host.target.short()),
         };
         let trouble = host.trouble();
-        let placeholder = match folder.from {
-            Where::Container => "/workspace",
-            _ => "~/code/app",
-        };
         card.child(note(t, question))
             .child(
                 div()
                     .flex()
                     .items_center()
                     .gap(px(8.))
-                    .child(field(t, &folder.text, placeholder).flex_1())
+                    .child(folder.field.view(34., t).flex_1())
                     .child(
                         button(t, "add-browse", "Browse…", false)
                             .on_click(cx.listener(|this, _, _, cx| this.browse(cx))),
@@ -1230,7 +1243,9 @@ impl Root {
         let empty = match (&browser.path, browser.typed_path()) {
             (None, _) => Some(trouble.clone().unwrap_or_else(|| "Listing…".into())),
             (_, Some(typed)) => Some(format!("Enter goes to {typed}")),
-            _ if shown.is_empty() && browser.text.is_empty() => Some("No folders in here.".into()),
+            _ if shown.is_empty() && browser.field.text.is_empty() => {
+                Some("No folders in here.".into())
+            }
             _ if shown.is_empty() => Some("No folders match.".into()),
             _ => None,
         };
@@ -1245,11 +1260,7 @@ impl Root {
         dialog_card(t, 520.)
             .child(dialog_title(t, "Choose a folder"))
             .child(crumbs)
-            .child(field(
-                t,
-                &browser.text,
-                "Type to narrow the folders, or a path to go to",
-            ))
+            .child(browser.field.view(34., t))
             .child(list)
             .children(self.add_status(t, None))
             .child(

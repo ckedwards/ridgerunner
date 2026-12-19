@@ -1,6 +1,6 @@
 //! The identity's small parts in the window: the mark in the title bar, the
-//! ridges where there is nothing to show, and the blaze cursor of the app's
-//! own prompts. See `identity/`.
+//! ridges where there is nothing to show. The blaze cursor of the app's own
+//! fields is gpui-component's caret, colored in `theme.rs`. See `identity/`.
 
 use crate::theme::Theme;
 use gpui::{
@@ -36,18 +36,6 @@ pub fn mark(t: &Theme) -> impl IntoElement {
         .size(px(16.))
         .flex_none()
         .text_color(t.bright)
-}
-
-/// The cursor of a prompt of the app's own: a blaze-orange block half a cell
-/// wide, as the wordmark ends in.
-pub fn cursor(t: &Theme) -> Div {
-    div()
-        .flex_none()
-        .w(px(7.))
-        .h(px(16.))
-        .ml(px(1.))
-        .rounded(px(1.))
-        .bg(t.blaze)
 }
 
 /// Layered ridges in the theme's accent, filling their box from the bottom,

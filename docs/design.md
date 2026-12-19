@@ -85,8 +85,8 @@ checkpoints, and notes.
   a tab of their own. Each but the files tab closes from its ×, shown on the selected tab and the one under the mouse, from a
   middle click, or from its menu, which a right click opens. Any of them renames from a double
   click or its menu; Enter keeps the name, Esc drops it, and an empty name goes back to the
-  tab's own title. The name is edited in place, within the tab's width: the arrow keys, Home,
-  End and a click move the blaze cursor, and a long name scrolls under it rather than being cut short. Any of them moves by dragging it onto another, whose place it takes; the
+  tab's own title. The name is edited in a field within the tab's width, where a long name
+  scrolls rather than being cut short. Any of them moves by dragging it onto another, whose place it takes; the
   files tab stays first. Tabs that don't fit scroll sideways, each keeping its title (cut short
   past 220 pixels), and the one shown is scrolled into view; the "+" and the run's controls
   stay put. A thin scrollbar along the row's bottom, as in VS Code, shows while the mouse is
@@ -174,7 +174,8 @@ on one page (`identity/index.html`), with the files.
   Mono's ligatures off. National Park is for the app's own headings: dialog titles and
   the overview's groups. Markdown is the user's own writing, so its headings are in Atkinson.
 - **In the window:** the title bar starts with the two R's; run states stay small still dots;
-  the cursor in the app's own prompts is blaze orange, and a terminal's is the theme's; an empty
+  the cursor in the app's own fields and its editor is blaze orange, and a terminal's is the
+  theme's; an empty
   view shows layered ridges; a theme has one accent, for where you are and what you'd press,
   such as the line along the top of the selected tab.
 
@@ -1079,6 +1080,7 @@ one 908-byte version from January 2021, a library only, with no command and no r
 | 2026-12-19 | The agent sidebar widens to fill the run, hiding the tabs: its header's ⇤ and ⇥ step between collapsed, the sidebar and wide |
 | 2026-12-19 | A run's tabs that don't fit scroll sideways, the one shown kept in view, in place of every tab shrinking until its title was a letter. Rejected: a second row of tabs, and a menu of the tabs hidden |
 | 2026-12-19 | Tabs out of sight show by a thin scrollbar along the row's bottom while the mouse is over it, as VS Code's, its thumb draggable. Rejected after trying: fading the row out at an end with tabs past it. A tab dragged within 48 pixels of an end, or past it, scrolls the row, faster nearer the end |
+| 2026-12-19 | The app's text fields (a tab's name, the new branch, the SSH host, the folder and the browser's filter) are gpui-component's single-line input, for selection, the clipboard, undo and input methods, in place of fields drawn by hand. Its cursor is a blaze-orange bar, the editor's with it, in place of the half-cell block |
 
 ## References
 

@@ -146,10 +146,9 @@ the tabs weren't seen.
 - [ ] **More tabs than fit** scroll sideways by the wheel or touchpad; a thin scrollbar shows
       along the row's bottom while the mouse is over it, and dragging its thumb scrolls the
       row. A tab dragged to an end scrolls the row that way.
-- [ ] **Renaming a tab with a long name** keeps the field within the tab's width, with no "…":
-      ← → Home, End and a click move the cursor (a click in the name doesn't select or drag
-      the tab), the name scrolls to keep it in sight, and typing,
-      Backspace and Delete work at the cursor.
+- [ ] **Renaming a tab with a long name** keeps the field within the tab's width, with no "…",
+      the name scrolling in it; a click in it moves the cursor without selecting or dragging
+      the tab.
 
 ## The files tab
 
@@ -192,6 +191,29 @@ seen or clicked.
 - [ ] **⇤ in its header** widens it to fill the run, the tabs hidden; ⇥ there brings back the
       sidebar at its width. Ctrl+Tab or Ctrl+Shift+T while wide shows the tabs again.
 - [ ] **After a restart** the agent comes back as it was left: collapsed, a sidebar or wide.
+
+## Text fields
+
+All five are now gpui-component's input; built and type-checked, but none was typed in. The
+keys were the risk: the input takes some before the app, so the app takes back those its
+dialogs use.
+
+- [ ] **In each field** (a tab's name, the new branch, the SSH host, the folder, the folder
+      browser's filter): typing, ← →, Home and End, Shift to select, double click a word,
+      Ctrl+A, Ctrl+C, Ctrl+V, Ctrl+Z, and Backspace and Delete.
+- [ ] **The cursor** is a blaze-orange bar, and opens after text already in the field (a tab's
+      name, a host gone back to).
+- [ ] **Enter and Esc** still go on and back in each dialog, and keep or drop a tab's name.
+- [ ] **↑ ↓** still pick in the host list, the browser's folders and the new run's branches;
+      **Tab** still switches the new run between a worktree and the checkout, and types no tab
+      in any field.
+- [ ] **In the browser:** → goes into the folder picked, and ← or Backspace with nothing typed
+      goes up; with text typed, ← moves the cursor.
+- [ ] **A branch name** refuses a space or other characters git won't take.
+- [ ] **Browse…** on this machine puts the folder picked in the field; Choose in the browser
+      does too, and the field then has the keys again.
+- [ ] **The editor in the files tab** still takes ↑ ↓ ← → and Tab as before, with no dialog
+      open, and its cursor is now blaze orange too.
 
 ## The identity in the window
 

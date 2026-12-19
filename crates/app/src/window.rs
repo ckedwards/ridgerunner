@@ -20,8 +20,8 @@ use crate::file::{FileView, OpenLink};
 use crate::{
     attention::{self, Sound},
     changes::{ChangesView, FilesEvent},
+    field::{self, Field},
     host::{AgentChanged, Branches, BrowserCall, ConversationChanged, Host},
-    line::Line,
     link::{Daemon, Target, parse_place},
     look,
     split::{self, AgentEdge, Sizes},
@@ -37,8 +37,9 @@ use browser::{PageEvent, PageView};
 use gpui::{
     AnyElement, App, ClickEvent, Context, Div, DragMoveEvent, Entity, FocusHandle, Focusable,
     FontWeight, Hsla, KeyDownEvent, MouseButton, MouseDownEvent, Pixels, Point, ScrollHandle,
-    SharedString, Stateful, TextRun, Window, anchored, deferred, div, prelude::*, px, relative,
+    SharedString, Stateful, Window, anchored, deferred, div, prelude::*, px, relative,
 };
+use gpui_kit::component::input::{IndentInline, InputState, MoveDown, MoveLeft, MoveRight, MoveUp};
 use proto::{AgentState, Container, Place};
 use std::{
     cell::Cell,
@@ -106,10 +107,9 @@ pub struct Root {
     discard: Option<Discard>,
     /// Each run's files tab, listened to for what it asks.
     listening: std::collections::HashMap<gpui::EntityId, gpui::Subscription>,
-    /// A tab of the active run being renamed, by index, with the name typed.
-    renaming: Option<(usize, Line)>,
-    /// The name being typed, scrolled to keep its cursor in sight.
-    rename_scroll: ScrollHandle,
+    /// A tab of the active run being renamed, by index, with the field its
+    /// name is typed in.
+    renaming: Option<(usize, Entity<InputState>)>,
     /// A tab's menu, by index in the active run, where the right click was.
     tab_menu: Option<(usize, Point<Pixels>)>,
     /// The active run's tabs, scrolled sideways when they don't fit.
@@ -161,7 +161,8 @@ struct NewRun {
     /// None while they load.
     branches: Option<Result<Branches, String>>,
     base: usize,
-    name: String,
+    /// The new branch's name.
+    name: Field,
     error: Option<String>,
     busy: bool,
     credentials: Option<Credentials>,
@@ -257,7 +258,6 @@ impl Root {
             listening: std::collections::HashMap::new(),
             discard: None,
             renaming: None,
-            rename_scroll: ScrollHandle::new(),
             tab_menu: None,
             tab_scroll: ScrollHandle::new(),
             tab_in_view: Cell::new(None),
@@ -1083,9 +1083,9 @@ impl Root {
             return;
         };
         self.tab_menu = None;
-        self.renaming = Some((index, Line::new(title)));
-        // The keys come here rather than to a terminal.
-        window.focus(&self.focus, cx);
+        let name = field::state(&title, "", window, cx);
+        field::focus(&name, window, cx);
+        self.renaming = Some((index, name));
         cx.notify();
     }
 
@@ -1093,9 +1093,10 @@ impl Root {
     /// title isn't given, so a page's title can still change; an empty one
     /// goes back to the title.
     fn finish_rename(&mut self, keep: bool, window: &mut Window, cx: &mut Context<Self>) {
-        let Some((index, Line { text, .. })) = self.renaming.take() else {
+        let Some((index, name)) = self.renaming.take() else {
             return;
         };
+        let text = field::value(&name, cx);
         if keep {
             let tab = (self.workspaces.get_mut(self.active))
                 .and_then(|ws| ws.runs.get_mut(ws.active_run))
@@ -1111,56 +1112,15 @@ impl Root {
         cx.notify();
     }
 
-    /// Keys while a tab is renamed: Enter keeps the name, Esc drops it,
-    /// and the rest edit it at its cursor.
-    fn rename_key(&mut self, ev: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
-        let Some((_, line)) = self.renaming.as_mut() else {
-            return;
-        };
-        let (key, m) = (ev.keystroke.key.as_str(), ev.keystroke.modifiers);
+    /// Keys while a tab is renamed, those its field leaves: Enter keeps the
+    /// name, Esc drops it. Whether it took `key`.
+    fn rename_key(&mut self, key: &str, window: &mut Window, cx: &mut Context<Self>) -> bool {
         match key {
-            "enter" => return self.finish_rename(true, window, cx),
-            "escape" => return self.finish_rename(false, window, cx),
-            _ => {
-                let typed = (!m.control && !m.platform)
-                    .then_some(ev.keystroke.key_char.as_deref())
-                    .flatten();
-                line.key(key, typed);
-            }
+            "enter" => self.finish_rename(true, window, cx),
+            "escape" => self.finish_rename(false, window, cx),
+            _ => return false,
         }
-        cx.notify();
-    }
-
-    /// A click in the name being typed: the cursor goes to the character
-    /// boundary nearest it, the name shaped as the tab draws it.
-    fn rename_click(&mut self, x: Pixels, window: &mut Window, cx: &mut Context<Self>) {
-        let Some((_, line)) = self.renaming.as_mut() else {
-            return;
-        };
-        // The name starts at the field's left, less what it's scrolled.
-        let x = x - self.rename_scroll.bounds().left() - self.rename_scroll.offset().x;
-        let at = match line.text.is_empty() {
-            true => 0,
-            false => {
-                let run = TextRun {
-                    len: line.text.len(),
-                    font: gpui::font(theme::UI_FONT),
-                    color: Hsla::default(),
-                    background_color: None,
-                    underline: None,
-                    strikethrough: None,
-                };
-                let shaped = (window.text_system()).shape_line(
-                    line.text.clone().into(),
-                    px(TAB_TEXT),
-                    &[run],
-                    None,
-                );
-                shaped.closest_index_for_x(x)
-            }
-        };
-        line.place(at);
-        cx.notify();
+        true
     }
 
     /// Ctrl+Shift+A: opens the agent sidebar, focuses the agent, or, with
@@ -1302,7 +1262,11 @@ impl Root {
             worktree: true,
             branches: None,
             base: 0,
-            name: String::new(),
+            // What a branch name can hold, near enough: git refuses the rest.
+            name: Field::new("", "feat/…").allowing(|name| {
+                name.chars()
+                    .all(|c| c.is_alphanumeric() || "-_./".contains(c))
+            }),
             error: None,
             busy: false,
             credentials: None,
@@ -1372,7 +1336,7 @@ impl Root {
             self.close_new_run(window, cx);
             return;
         }
-        let name = dialog.name.trim().to_string();
+        let name = dialog.name.text.trim().to_string();
         let base = match &dialog.branches {
             Some(Ok(branches)) => branches.list.get(dialog.base).cloned(),
             _ => None,
@@ -1466,11 +1430,12 @@ impl Root {
         }
     }
 
-    /// Keys while the dialog is open: it takes them all.
-    fn dialog_key(&mut self, ev: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
-        let key = ev.keystroke.key.as_str();
+    /// Keys while the new-run dialog is open, those its field leaves and
+    /// those it takes before the field: Enter, Esc, Tab, and ↑ and ↓ for
+    /// the branches. Whether it took `key`.
+    fn dialog_key(&mut self, key: &str, window: &mut Window, cx: &mut Context<Self>) -> bool {
         let Some(dialog) = self.new_run.as_mut() else {
-            return;
+            return false;
         };
         let count = match &dialog.branches {
             Some(Ok(b)) => b.list.len(),
@@ -1478,11 +1443,11 @@ impl Root {
         };
         if let Some(credentials) = dialog.credentials.as_mut() {
             if dialog.busy {
-                return;
+                return true;
             }
             match key {
                 "escape" => dialog.credentials = None,
-                "enter" => return self.start_run(window, cx),
+                "enter" => self.start_run(window, cx),
                 "up" => dialog.pick = (dialog.pick + 2) % 3,
                 "down" | "tab" => dialog.pick = (dialog.pick + 1) % 3,
                 "space" => match dialog.pick {
@@ -1490,35 +1455,68 @@ impl Root {
                     1 => credentials.ssh_agent = !credentials.ssh_agent,
                     _ => credentials.gh = !credentials.gh,
                 },
-                _ => {}
+                _ => return false,
             }
             cx.notify();
-            return;
+            return true;
         }
         match key {
-            "escape" => return self.close_new_run(window, cx),
-            "enter" => return self.start_run(window, cx),
+            "escape" => {
+                self.close_new_run(window, cx);
+                return true;
+            }
+            // Its error stays: starting may have set it.
+            "enter" => {
+                self.start_run(window, cx);
+                return true;
+            }
             "tab" if count > 0 => dialog.worktree = !dialog.worktree,
             "up" if count > 0 => dialog.base = (dialog.base + count - 1) % count,
             "down" if count > 0 => dialog.base = (dialog.base + 1) % count,
-            "backspace" => {
-                dialog.name.pop();
-            }
-            _ => {
-                let m = ev.keystroke.modifiers;
-                let typed = ev.keystroke.key_char.as_deref().unwrap_or("");
-                if !m.control && !m.platform && dialog.worktree {
-                    // What a branch name can hold, near enough: git refuses the rest.
-                    dialog.name.extend(
-                        typed
-                            .chars()
-                            .filter(|c| c.is_alphanumeric() || "-_./".contains(*c)),
-                    );
-                }
-            }
+            _ => return false,
         }
-        dialog.error = None;
+        if let Some(dialog) = self.new_run.as_mut() {
+            dialog.error = None;
+        }
         cx.notify();
+        true
+    }
+
+    /// The new-run dialog's field, at each frame: made if it isn't, and
+    /// given the keys while it's shown; the dialog has them otherwise.
+    fn show_new_run_field(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(dialog) = self.new_run.as_mut() else {
+            return;
+        };
+        if dialog.worktree && dialog.credentials.is_none() {
+            dialog.name.show(window, cx, |root: &mut Self, cx| {
+                if let Some(dialog) = root.new_run.as_mut() {
+                    dialog.name.pull(cx);
+                    dialog.error = None;
+                }
+                cx.notify();
+            });
+        } else if !self.focus.is_focused(window) {
+            window.focus(&self.focus, cx);
+        }
+    }
+
+    /// A key a dialog may take before its field does, from the field's
+    /// action for it: ↑ and ↓ for a list, Tab, ← and →.
+    fn field_key(&mut self, key: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let took = if self.add_workspace.is_some() {
+            self.add_workspace_key(key, gpui::Modifiers::default(), window, cx)
+        } else if self.new_run.is_some() && self.renaming.is_none() {
+            self.dialog_key(key, window, cx)
+        } else {
+            false
+        };
+        // A tab has no place in a name, a host or a folder.
+        let field =
+            self.add_workspace.is_some() || self.new_run.is_some() || self.renaming.is_some();
+        if took || (field && key == "tab") {
+            cx.stop_propagation();
+        }
     }
 
     /// The app's keys, before the terminal sees them.
@@ -1534,9 +1532,11 @@ impl Root {
             cx.stop_propagation();
             return;
         }
+        // The rest go to the name's field.
         if self.renaming.is_some() {
-            self.rename_key(ev, window, cx);
-            cx.stop_propagation();
+            if self.rename_key(&ev.keystroke.key, window, cx) {
+                cx.stop_propagation();
+            }
             return;
         }
         if self.tab_menu.is_some() && ev.keystroke.key == "escape" {
@@ -1563,14 +1563,18 @@ impl Root {
             cx.stop_propagation();
             return;
         }
+        // The rest go to the dialog's field.
         if self.add_workspace.is_some() {
-            self.add_workspace_key(ev, window, cx);
-            cx.stop_propagation();
+            let (key, m) = (ev.keystroke.key.as_str(), ev.keystroke.modifiers);
+            if self.add_workspace_key(key, m, window, cx) {
+                cx.stop_propagation();
+            }
             return;
         }
         if self.new_run.is_some() {
-            self.dialog_key(ev, window, cx);
-            cx.stop_propagation();
+            if self.dialog_key(&ev.keystroke.key, window, cx) {
+                cx.stop_propagation();
+            }
             return;
         }
         let m = ev.keystroke.modifiers;
@@ -1892,59 +1896,15 @@ impl Root {
                 None => tab.title(cx),
             };
             let label = match self.renaming.as_ref().filter(|(r, _)| *r == i) {
-                Some((_, line)) => {
-                    let (before, under, after) = line.split();
-                    let text = |s: &str| div().flex_none().whitespace_nowrap().child(s.to_string());
-                    // The blaze over the character it's on, or after the
-                    // last.
-                    let cursor = match under {
-                        Some(c) => text(&c.to_string())
-                            .rounded(px(1.))
-                            .bg(t.blaze)
-                            .text_color(t.bg),
-                        None => look::cursor(t),
-                    };
-                    // As wide as the tab lets it be, the name scrolled
-                    // under it, not cut short, to keep the cursor in
-                    // sight.
-                    self.rename_scroll.scroll_to_item(1);
-                    div()
-                        .flex()
-                        .items_center()
-                        .min_w(px(90.))
-                        .h(px(22.))
-                        .px(px(6.))
-                        .bg(t.bg)
-                        .border_1()
-                        .border_color(t.accent)
-                        .rounded(px(4.))
-                        .text_color(t.bright)
-                        .on_mouse_down_out(
-                            cx.listener(|this, _, window, cx| this.finish_rename(true, window, cx)),
-                        )
-                        .child(
-                            div()
-                                .id("rename")
-                                .min_w_0()
-                                .flex()
-                                .items_center()
-                                .overflow_x_scroll()
-                                .track_scroll(&self.rename_scroll)
-                                // Places the cursor, rather than selecting,
-                                // dragging or renaming the tab again.
-                                .on_mouse_down(
-                                    MouseButton::Left,
-                                    cx.listener(|this, ev: &MouseDownEvent, window, cx| {
-                                        cx.stop_propagation();
-                                        this.rename_click(ev.position.x, window, cx);
-                                    }),
-                                )
-                                .on_click(|_, _, cx| cx.stop_propagation())
-                                .child(text(before))
-                                .child(cursor)
-                                .child(text(after)),
-                        )
-                }
+                // Within the tab's width, a long name scrolling in it.
+                Some((_, name)) => field::view(name, 22., t)
+                    .min_w(px(90.))
+                    // A click in it moves its cursor, rather than selecting,
+                    // dragging or renaming the tab.
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .on_mouse_down_out(
+                        cx.listener(|this, _, window, cx| this.finish_rename(true, window, cx)),
+                    ),
                 None => div().min_w_0().truncate().child(title),
             };
             let group = SharedString::from(format!("tab-{i}"));
@@ -2228,10 +2188,29 @@ impl Render for Root {
         let t = Theme::get(cx);
         let body = self.body(&t, window, cx);
         // The dialog last, so it paints over the rest.
+        // The app's keys come first, over the dialogs as well as the run;
+        // and the field keys a dialog takes for its own, such as ↑ and ↓ for
+        // its list, before its field does.
         div()
             .relative()
             .size_full()
             .font_family(theme::UI_FONT)
+            .capture_key_down(cx.listener(Self::capture_key))
+            .capture_action(
+                cx.listener(|this, _: &MoveUp, window, cx| this.field_key("up", window, cx)),
+            )
+            .capture_action(
+                cx.listener(|this, _: &MoveDown, window, cx| this.field_key("down", window, cx)),
+            )
+            .capture_action(
+                cx.listener(|this, _: &MoveLeft, window, cx| this.field_key("left", window, cx)),
+            )
+            .capture_action(
+                cx.listener(|this, _: &MoveRight, window, cx| this.field_key("right", window, cx)),
+            )
+            .capture_action(
+                cx.listener(|this, _: &IndentInline, window, cx| this.field_key("tab", window, cx)),
+            )
             .child(body)
             .children(self.new_run_dialog(&t, cx))
             .children(self.add_workspace_dialog(&t, cx))
@@ -2249,6 +2228,9 @@ impl Root {
         if std::mem::take(&mut self.refocus) {
             self.focus_active(window, cx);
         }
+        // A dialog's field is made, and has the keys, once there's a window.
+        self.show_add_workspace_fields(window, cx);
+        self.show_new_run_field(window, cx);
         // The run on screen starts what `ridged` lost, and opens its file.
         if !self.overview {
             if let Some(ws) = self.workspaces.get_mut(self.active) {
@@ -2280,7 +2262,6 @@ impl Root {
             .text_color(t.text)
             .text_size(px(13.))
             .track_focus(&self.focus)
-            .capture_key_down(cx.listener(Self::capture_key))
             .child(self.title_bar(&t, cx));
         if let Some(notice) = &self.notice {
             root = root.child(
@@ -2639,22 +2620,7 @@ impl Root {
                 .child(label("From"))
                 .child(bases)
                 .child(label("New branch"))
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .h(px(30.))
-                        .px(px(10.))
-                        .bg(t.bg)
-                        .border_1()
-                        .border_color(t.accent)
-                        .rounded(px(6.))
-                        .child(match dialog.name.is_empty() {
-                            true => div().text_color(t.faint).child("feat/…"),
-                            false => div().text_color(t.bright).child(dialog.name.clone()),
-                        })
-                        .child(look::cursor(&t)),
-                );
+                .child(dialog.name.view(30., &t));
         }
         if dialog.busy && ws.devcontainer && !dialog.worktree {
             card = card.child(
@@ -2758,7 +2724,7 @@ impl Root {
                     .text_size(px(12.))
                     .child(format!(
                         "{} gets a container of its own. What should it have of this machine's?",
-                        dialog.name.trim()
+                        dialog.name.text.trim()
                     )),
             )
             .child(focused(
