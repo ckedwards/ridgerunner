@@ -85,6 +85,19 @@ checkpoints, and notes.
   working; done, until you look; and idle. No spinner, and no failed state: an agent stops or
   waits, and failing tests show on the pull request's checks.
 
+### Getting your attention
+
+When a run that isn't on screen needs you, or finishes:
+
+- **A queue of runs that need you:** while any does, the title bar shows "2 need you ›".
+  Clicking it, or Ctrl+Shift+J, goes to the next, oldest first. Not Ctrl+J, which a terminal
+  reads as Enter.
+- **A system notification** for a run that needs you, only when the window isn't in front; in
+  front, the count is enough. A run that finishes never sends one: it waits on its workspace's
+  tab and in the overview.
+- **Sounds, as in Herdr:** one for a run that needs you, a softer one for a run that finishes,
+  none for the run on screen. A setting turns them off. The sounds are the app's own.
+
 The mockups these came from, with the variants not chosen, are on the `test/mockups` branch.
 
 ## Workspaces and runs
@@ -643,10 +656,6 @@ git 2.56.1, in a worktree of a Linux clone of 97,401 files, left as an agent lea
    spike decides: Ladybird on both if its macOS path works, the system webview on macOS if not.
    The spike skipped macOS, to be tried later on a Mac.
 
-2. **How the app gets your attention** when a run that isn't on screen needs you. The tab's
-   count and the overview show it once you look; a notification, a sound, or a badge on the
-   app's icon is still to decide.
-
 GitHub sign-in, once an open question here, works in the embedded view, with an authenticator
 code or a passkey: see [the third spike](#the-third-spike).
 
@@ -753,6 +762,9 @@ one 908-byte version from January 2021, a library only, with no command and no r
 | 2026-12-19 | A run starts from a dialog in its workspace: setup, then credentials when it gets a new container |
 | 2026-12-19 | A new container's credentials are asked on the new run's second page, from defaults in settings, with no "remember this decision" |
 | 2026-12-19 | Adding a workspace is one field for the place; the app finds a devcontainer or a container from what is there |
+| 2026-12-19 | Runs that need you are a queue: "N need you ›" in the title bar and Ctrl+Shift+J go to the next |
+| 2026-12-19 | A run that needs you sends a system notification only when the window is behind; a finished run never does |
+| 2026-12-19 | Sounds as in Herdr, one for needs you and one for done, none for the run on screen, with a setting to turn them off |
 
 ## References
 
