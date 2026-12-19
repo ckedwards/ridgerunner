@@ -72,6 +72,9 @@ pub struct ChangesView {
     /// A file was shown: the first changed one is shown only until then, so
     /// closing every file leaves none shown.
     picked: bool,
+    /// The file shown is the first changed one, shown for the user rather
+    /// than by them: a new base picks again.
+    first_shown: bool,
 }
 
 /// What the files tab asks of the window, by a file's path in the worktree.
@@ -140,6 +143,7 @@ impl ChangesView {
             menu: None,
             focus_file: false,
             picked: false,
+            first_shown: false,
         };
         this.look(cx);
         this
@@ -375,10 +379,23 @@ impl ChangesView {
         }
     }
 
-    /// Sets the branch Branch mode compares with: the pull request's base.
+    /// Sets the branch Branch mode compares with: the pull request's base,
+    /// or the branch below in its stack. A file shown only as the first
+    /// changed one may not be changed against the new base: the first is
+    /// picked again.
     pub fn set_base(&mut self, base: Option<String>, cx: &mut Context<Self>) {
         if self.base != base {
             self.base = base;
+            // Unless it was kept since, by an edit or a double click.
+            let previewed = (self.selected.as_ref())
+                .is_some_and(|file| self.open.iter().any(|o| o.preview && o.path == *file));
+            if std::mem::take(&mut self.first_shown) && previewed {
+                if let Some(file) = self.selected.take() {
+                    self.open.retain(|o| !(o.preview && o.path == file));
+                }
+                self.picked = false;
+                self.diff = None;
+            }
             if self.mode == Mode::Branch {
                 self.look(cx);
             }
@@ -394,16 +411,27 @@ impl ChangesView {
         self.looking = true;
         let view = cx.entity().downgrade();
         let (mode, base) = (self.mode, self.base.clone());
+        let asked = base.clone();
         self.host.update(cx, |h, _| {
-            h.changes(self.path.clone(), mode, base, move |result, cx| {
-                let _ = view.update(cx, |v, cx| v.looked(mode, result, cx));
+            h.changes(self.path.clone(), mode, asked, move |result, cx| {
+                let _ = view.update(cx, |v, cx| v.looked(mode, base, result, cx));
             })
         });
     }
 
-    fn looked(&mut self, mode: Mode, result: Result<ChangeSet, String>, cx: &mut Context<Self>) {
+    /// A look's answer, for the mode and base it asked with: one for a mode
+    /// or base no longer wanted is dropped, and the look asked again, so a
+    /// file isn't picked from changes against the wrong base.
+    fn looked(
+        &mut self,
+        mode: Mode,
+        base: Option<String>,
+        result: Result<ChangeSet, String>,
+        cx: &mut Context<Self>,
+    ) {
         self.looking = false;
-        if mode == self.mode {
+        let stale = mode != self.mode || (mode == Mode::Branch && base != self.base);
+        if !stale {
             self.set = Some(result);
             self.set_mode = mode;
             // The tree in ridged is new: the folders shown are asked for
@@ -425,7 +453,7 @@ impl ChangesView {
                 None => {}
             }
         }
-        if std::mem::take(&mut self.again) || mode != self.mode {
+        if std::mem::take(&mut self.again) || stale {
             self.look(cx);
         }
         cx.notify();
@@ -501,6 +529,7 @@ impl ChangesView {
     fn select(&mut self, file: String, cx: &mut Context<Self>) {
         self.selected = Some(file.clone());
         self.picked = true;
+        self.first_shown = false;
         self.as_diff = None;
         self.diff = None;
         self.show_diff(file, cx);
@@ -511,6 +540,7 @@ impl ChangesView {
         if let Some(row) = self.rows.iter().find(|r| r.change.is_some()) {
             let path = row.path.clone();
             self.show_file(path, false, cx);
+            self.first_shown = true;
         }
     }
 
