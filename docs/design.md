@@ -384,6 +384,22 @@ passkeys themselves in the system keyring.
 The browser sits behind a small interface so a second engine (the system webview, or "open in
 my normal browser") can stand in on any platform where Ladybird is not ready.
 
+In the app, the `browser` crate holds the host's source and build (`crates/browser/engine`) and
+the client:
+
+- **One host for the user's pages,** started when the first page opens and ended with the app.
+  Each page tab is a view in it, and what the host sends is routed to its page by view id.
+- **One profile,** in `$XDG_DATA_HOME/ridgerunner/browser` (or under `~/.local/share`; on macOS,
+  beside the state), so a sign-in survives a restart.
+- **The install** is the newest complete one in the build's cache
+  (`~/.cache/ridgerunner-ladybird`), or `LADYBIRD_DIR`. Without one, a page tab says how to
+  build it.
+- **The color scheme:** pages are told light or dark through Ladybird's own appearance
+  setting, which applies to every view and each page it goes on to load. The host has a
+  message for it, added here.
+- **Hidden pages are dropped:** a page tab that isn't on screen keeps only its URL, and loads
+  again when shown, as the resource rules ask.
+
 ### The agent and the browser
 
 The agent can use its run's browser tabs, as agents in VS Code can use its integrated browser:
@@ -459,7 +475,11 @@ checks and, for a stack, its place in the stack.
   Following a link stays in that tab; a link that asks for a new window opens another tab in the
   run.
 - **What the app adds:** it finds the pull request for the run's branch, shows its review
-  and check state on the run, and opens it with one action.
+  and check state on the run, and opens it with one action. It looks when the run is shown, at
+  most once a minute, through `gh pr view` on the run's host. The tab row shows the number,
+  draft, merged or closed, the review decision, and the checks: ✓ all passed, ✗ how many
+  failed, ● how many are still running. Clicking it opens the page in a tab, or shows the tab
+  it is already in.
 - **Right base for local changes:** the changes view's Branch mode compares against the pull
   request's base, which in a stack is the branch below, not the trunk.
 - **Hands off the branches:** the app never rebases, restacks or merges. That stays with
@@ -550,11 +570,14 @@ known-quantity work.
 | 8 | Full editing, with reload and conflict handling | 1.0 | Agents changing files mid-edit |
 
 From the seventh on the work is the app itself, not a spike to throw away: a Cargo workspace
-in `crates/`, with `proto`, `daemon` (`ridged`), `term` and `app` (the `ridge` command), grown
-from the fourth spike's daemon and link and the first's terminal. The seventh goes in slices,
+in `crates/`, with `proto`, `daemon` (`ridged`), `term`, `browser` and `app` (the `ridge`
+command), grown from the fourth spike's daemon and link, the first's terminal and the third's
+browser. The seventh goes in slices,
 each usable: the window, with workspace tabs, the run strip, the agent sidebar and themes;
 then adding workspaces and starting runs, with run states and the overview; then the changes
-view, files and markdown; then getting your attention, and restoring after a restart.
+view, files and markdown; then getting your attention, and restoring after a restart. After
+editing and settings, the browser comes into the app in slices: page tabs and the run's pull
+request; then markdown through Ladybird; then the agent's browser tools.
 
 After 1.0:
 
@@ -883,6 +906,10 @@ one 908-byte version from January 2021, a library only, with no command and no r
 | 2026-12-19 | A launch only attaches to the sessions `ridged` kept; a run's lost sessions start when it is first shown, its agent resuming the conversation its hooks last reported |
 | 2026-12-19 | Markdown renders natively, in gpui-component, until the browser host is in the app; then Ladybird, as decided |
 | 2026-12-19 | Files open read-only in a tab of their run, in gpui-component's editor, until editing comes with the eighth step |
+| 2026-12-19 | Browser pages share one Ladybird host, started with the first page, with one profile in the app's data folder |
+| 2026-12-19 | A run's pull request is looked up through `gh pr view` when the run is shown, at most once a minute |
+| 2026-12-19 | Pages are told light or dark through Ladybird's own appearance setting, by a message added to the host |
+| 2026-12-19 | Branch mode compares with the base of the run's open pull request when there is one, else the default branch |
 | 2026-12-19 | Containers share one Claude Code sign-in, in a volume, not the host's: copying its credentials is discouraged, and macOS keeps them in the Keychain. Rejected: a `setup-token` token kept by the app |
 
 ## References

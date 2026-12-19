@@ -58,3 +58,24 @@ Tested with a hack that typed and saved for the test, so the keys themselves are
 - [ ] **"Open ›"** over a diff opens the file.
 - [ ] **"Source" and "Rendered"** switch a markdown tab between its text and its rendering.
 - [ ] **Bold in a markdown quote** looked no heavier than the text around it.
+
+## Browser pages and pull requests
+
+Tested against a page served on this machine, with `gh`'s answer faked and a test trigger in
+place of the click on the pull request.
+
+- [ ] **A real pull request:** in a run whose branch has one, the tab row shows its number,
+      review and checks within a minute of showing the run, and they match GitHub.
+- [ ] **A click on it** opens the page in a tab; a second click shows that tab again.
+- [ ] **Signing in to GitHub** in a page tab, passkey prompts included, and still signed in
+      after the app is restarted.
+- [ ] **Clicking, scrolling, typing and copying and pasting** in a page.
+- [ ] **A link that opens a new window** (`target="_blank"`) opens another tab in the run.
+      Untested: Ladybird blocks a scripted click as a pop-up, which is right.
+- [ ] **Switching away from a page tab and back** reloads it: the hidden page is dropped.
+- [ ] **The light theme:** a page that follows `prefers-color-scheme` turns light when the
+      app does. Dark was checked.
+- [ ] **A stacked branch:** with its pull request open against the branch below, the changes
+      view's Branch mode shows only its own commits.
+- [ ] **A narrow window:** a long page title ends in "…", the pull request's words go before
+      "+ run" and "close run", and nothing hides under the agent sidebar.
