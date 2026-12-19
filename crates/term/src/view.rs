@@ -185,11 +185,18 @@ pub struct TerminalView {
     colors: Colors,
 }
 
+/// The terminal's font: `RIDGE_FONT`, else JetBrains Mono, which the app
+/// bundles. Glyphs it lacks, such as a prompt's icons, come from the
+/// system's fonts.
+pub fn font_family() -> SharedString {
+    std::env::var("RIDGE_FONT")
+        .unwrap_or_else(|_| "JetBrains Mono".into())
+        .into()
+}
+
 impl TerminalView {
     pub fn new(pty: Arc<dyn Pty>, colors: Colors, cx: &mut Context<Self>) -> Result<Self> {
-        let family: SharedString = std::env::var("RIDGE_FONT")
-            .unwrap_or_else(|_| "JetBrainsMono Nerd Font".into())
-            .into();
+        let family = font_family();
         let points = std::env::var("RIDGE_FONT_SIZE")
             .ok()
             .and_then(|s| s.parse().ok())
