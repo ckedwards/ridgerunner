@@ -86,7 +86,8 @@ checkpoints, and notes.
   middle click, or from its menu, which a right click opens. Any of them renames from a double
   click or its menu; Enter keeps the name, Esc drops it, and an empty name goes back to the
   tab's own title.
-- **The agent sidebar** on the right of every tab, collapsible. The agent is not a tab.
+- **The agent sidebar** on the right of every tab, collapsible, and resized by dragging its
+  edge. The agent is not a tab.
 - **Run states are small, still dots,** as in Herdr: needs you, the only one that stands out;
   working; done, until you look; and idle. No spinner, and no failed state: an agent stops or
   waits, and failing tests show on the pull request's checks.
@@ -253,7 +254,8 @@ A run closes from the "×" on its place in the run strip, or, with one run and s
 ### The agent
 
 - **One agent per run.** More agents means more runs, each in its own worktree.
-- **A sidebar, not a tab:** the agent's terminal is on the right of every tab, and collapses.
+- **A sidebar, not a tab:** the agent's terminal is on the right of every tab, and collapses,
+  and resizes from its edge.
 - **The app starts the agent** itself, rather than it being typed into a shell, so it knows how
   to resume it. Claude Code comes first; each other agent needs its own way to resume.
 - **The agent can drive the run's browser tabs,** as in
@@ -266,8 +268,8 @@ machine or the daemon restarts, the app reopens everything as it was:
 
 - **Layout:** the workspaces, their runs and tabs (shells, and files by their path, with the
   names given them), the files tab's open files, the one shown and its tree's mode, which tab
-  is shown, when each run was last looked at, the sidebar's state, and each browser tab's
-  page. They are kept in a state file (`$XDG_STATE_HOME/ridgerunner/state.json`, or under
+  is shown, when each run was last looked at, the sidebar's state, the panes' sizes, and each
+  browser tab's page. They are kept in a state file (`$XDG_STATE_HOME/ridgerunner/state.json`, or under
   `~/Library/Application Support/Ridgerunner` on macOS), with the places added before. A run
   keeps the id that names its sessions, so a launch attaches to the sessions `ridged` kept.
 - **Agent conversations:** the app starts Claude Code with a session ID of its own choosing
@@ -543,10 +545,12 @@ One toggle, three comparisons:
 - **One look is three git commands at once:** the mode's `git diff --name-status`, after
   `git merge-base` in Branch mode; the untracked files; and the tracked files, for the tree.
   `git diff --numstat` runs beside the first, for the lines added and removed.
-- **A tab of the run's, first among them:** the mode bar on top, then the tree beside the shown
-  file, with the files open in a short list under the tree. Each part's header folds it. Up and
-  Down go through the changed files; 1, 2 and 3 switch modes; C switches between Changes and
-  All files.
+- **A tab of the run's, first among them:** the tree beside the shown file, with the files open
+  in a short list under the tree. The tree's header has Changes and All files, and under it are
+  the three modes, which decide what's changed in both, with what the mode has changed. Each
+  part's header folds it. The edges between the tree and the shown file, and between the tree
+  and the open files, are dragged to resize them. Up and Down go through the changed files; 1, 2
+  and 3 switch modes; C switches between Changes and All files.
 - **The shown file:** a changed one is its diff in Changes and the file itself in All files,
   with its changed lines marked in the editor's gutter: added, changed, and where lines went,
   in the badges' colors. "Diff" over it switches. A file unchanged is always itself, and a
@@ -1035,6 +1039,8 @@ one 908-byte version from January 2021, a library only, with no command and no r
 | 2026-12-19 | A run's tabs close from a × on each, and rename from a double click; a right click opens a menu with both. A name given is kept with the layout |
 | 2026-12-19 | The changes tab is the files tab: its tree shows Changes or All files, and a changed file is its diff, or itself with its changed lines in the gutter. Picked from mockups over a separate files tab, a folder column beside every tab, and going to files by name only |
 | 2026-12-19 | Files open inside the files tab, in a list under its tree; a file gets a tab of its own only when asked, from its right-click menu. Rejected: a tab for each file opened, and a second row of tabs for open files |
+| 2026-12-19 | The three modes are under the files tab's tree header, beside Changes and All files, as they decide what's badged in both. In place of a bar over the whole tab. Rejected: showing them in Changes only |
+| 2026-12-19 | The agent sidebar, the files tab's tree and its list of open files are resized by dragging their edges |
 
 ## References
 

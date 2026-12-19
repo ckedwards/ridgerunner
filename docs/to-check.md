@@ -146,6 +146,23 @@ seen or clicked.
 - [ ] **Keys in the editor** don't reach the tree: typing c, j, k or 1 to 3 in a file edits it.
 - [ ] **After a restart** the open files, the one shown and the tree's mode come back; the file
       tabs you had before stay tabs.
+- [ ] **Changes | All files** switches the tree without folding it, and the folders opened in
+      All files are open again after switching back and forth.
+- [ ] **The modes** are under the Files header, with the count, lines and base under them, and
+      no bar over the whole tab; in All files they change the badges and the gutter marks.
+- [ ] **No flashing** while an agent works: the tree, in either mode, keeps its rows while it
+      updates, and changing modes keeps the last mode's files until the new ones are in.
+- [ ] **The edges drag:** between the tree and the shown file, and over the Open header,
+      with the resize cursor and the accent on hover; a click on an edge doesn't fold or select
+      anything.
+- [ ] **The sizes** are the same in every run and come back after a restart.
+
+## The agent sidebar
+
+- [ ] **⇥ closes it** whatever has the focus, and ⇤ opens it with the agent focused.
+      Ctrl+Shift+A still opens it, focuses the agent, or closes it from the agent.
+- [ ] **Its left edge drags** to resize it, over the agent's terminal, and the width comes back
+      after a restart.
 
 ## The identity in the window
 
