@@ -85,12 +85,13 @@ checkpoints, and notes.
   a tab of their own. Each but the files tab closes from its ×, shown on the selected tab and the one under the mouse, from a
   middle click, or from its menu, which a right click opens. Any of them renames from a double
   click or its menu; Enter keeps the name, Esc drops it, and an empty name goes back to the
-  tab's own title. Any of them moves by dragging it onto another, whose place it takes; the
+  tab's own title. The name is edited in place, within the tab's width: the arrow keys, Home
+  and End move the blaze cursor, and a long name scrolls under it rather than being cut short. Any of them moves by dragging it onto another, whose place it takes; the
   files tab stays first. Tabs that don't fit scroll sideways, each keeping its title (cut short
   past 220 pixels), and the one shown is scrolled into view; the "+" and the run's controls
   stay put. A thin scrollbar along the row's bottom, as in VS Code, shows while the mouse is
   over the tabs and some are out of sight, and its thumb drags; a tab dragged to an end scrolls
-  the row that way. A tab being renamed grows to fit its name.
+  the row that way.
 - **The agent sidebar** on the right of every tab, collapsible, and resized by dragging its
   edge. Its ⇤ widens it to fill the run, the tabs hidden until its ⇥ or a tab's keys bring them
   back. The agent is not a tab.

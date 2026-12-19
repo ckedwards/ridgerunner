@@ -146,8 +146,9 @@ the tabs weren't seen.
 - [ ] **More tabs than fit** scroll sideways by the wheel or touchpad; a thin scrollbar shows
       along the row's bottom while the mouse is over it, and dragging its thumb scrolls the
       row. A tab dragged to an end scrolls the row that way.
-- [ ] **Renaming a tab with a long name** shows all of it, with no "…", the tab growing as you
-      type.
+- [ ] **Renaming a tab with a long name** keeps the field within the tab's width, with no "…":
+      ← → Home and End move the cursor, the name scrolls to keep it in sight, and typing,
+      Backspace and Delete work at the cursor.
 
 ## The files tab
 

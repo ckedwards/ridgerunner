@@ -21,6 +21,7 @@ use crate::{
     attention::{self, Sound},
     changes::{ChangesView, FilesEvent},
     host::{AgentChanged, Branches, BrowserCall, ConversationChanged, Host},
+    line::Line,
     link::{Daemon, Target, parse_place},
     look,
     split::{self, AgentEdge, Sizes},
@@ -106,7 +107,9 @@ pub struct Root {
     /// Each run's files tab, listened to for what it asks.
     listening: std::collections::HashMap<gpui::EntityId, gpui::Subscription>,
     /// A tab of the active run being renamed, by index, with the name typed.
-    renaming: Option<(usize, String)>,
+    renaming: Option<(usize, Line)>,
+    /// The name being typed, scrolled to keep its cursor in sight.
+    rename_scroll: ScrollHandle,
     /// A tab's menu, by index in the active run, where the right click was.
     tab_menu: Option<(usize, Point<Pixels>)>,
     /// The active run's tabs, scrolled sideways when they don't fit.
@@ -254,6 +257,7 @@ impl Root {
             listening: std::collections::HashMap::new(),
             discard: None,
             renaming: None,
+            rename_scroll: ScrollHandle::new(),
             tab_menu: None,
             tab_scroll: ScrollHandle::new(),
             tab_in_view: Cell::new(None),
@@ -1079,7 +1083,7 @@ impl Root {
             return;
         };
         self.tab_menu = None;
-        self.renaming = Some((index, title));
+        self.renaming = Some((index, Line::new(title)));
         // The keys come here rather than to a terminal.
         window.focus(&self.focus, cx);
         cx.notify();
@@ -1089,7 +1093,7 @@ impl Root {
     /// title isn't given, so a page's title can still change; an empty one
     /// goes back to the title.
     fn finish_rename(&mut self, keep: bool, window: &mut Window, cx: &mut Context<Self>) {
-        let Some((index, text)) = self.renaming.take() else {
+        let Some((index, Line { text, .. })) = self.renaming.take() else {
             return;
         };
         if keep {
@@ -1107,24 +1111,21 @@ impl Root {
         cx.notify();
     }
 
-    /// Keys while a tab is renamed: Enter keeps the name, Esc drops it.
+    /// Keys while a tab is renamed: Enter keeps the name, Esc drops it,
+    /// and the rest edit it at its cursor.
     fn rename_key(&mut self, ev: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
-        let Some((_, text)) = self.renaming.as_mut() else {
+        let Some((_, line)) = self.renaming.as_mut() else {
             return;
         };
-        match ev.keystroke.key.as_str() {
+        let (key, m) = (ev.keystroke.key.as_str(), ev.keystroke.modifiers);
+        match key {
             "enter" => return self.finish_rename(true, window, cx),
             "escape" => return self.finish_rename(false, window, cx),
-            "backspace" => {
-                text.pop();
-            }
             _ => {
-                let m = ev.keystroke.modifiers;
-                if let (false, false, Some(typed)) =
-                    (m.control, m.platform, ev.keystroke.key_char.as_deref())
-                {
-                    text.extend(typed.chars().filter(|c| !c.is_control()));
-                }
+                let typed = (!m.control && !m.platform)
+                    .then_some(ev.keystroke.key_char.as_deref())
+                    .flatten();
+                line.key(key, typed);
             }
         }
         cx.notify();
@@ -1858,25 +1859,50 @@ impl Root {
                 None if ws.tab_dirty(run, tab, cx) => format!("{} •", tab.title(cx)),
                 None => tab.title(cx),
             };
-            let renaming = self.renaming.as_ref().is_some_and(|(r, _)| *r == i);
             let label = match self.renaming.as_ref().filter(|(r, _)| *r == i) {
-                Some((_, text)) => div()
-                    .flex()
-                    .items_center()
-                    .min_w(px(90.))
-                    .h(px(22.))
-                    .px(px(6.))
-                    .bg(t.bg)
-                    .border_1()
-                    .border_color(t.accent)
-                    .rounded(px(4.))
-                    .text_color(t.bright)
-                    .on_mouse_down_out(
-                        cx.listener(|this, _, window, cx| this.finish_rename(true, window, cx)),
-                    )
-                    // All of it while it's typed: the tab grows to fit.
-                    .child(div().whitespace_nowrap().child(text.clone()))
-                    .child(look::cursor(t)),
+                Some((_, line)) => {
+                    let (before, under, after) = line.split();
+                    let text = |s: &str| div().flex_none().whitespace_nowrap().child(s.to_string());
+                    // The blaze over the character it's on, or after the
+                    // last.
+                    let cursor = match under {
+                        Some(c) => text(&c.to_string())
+                            .rounded(px(1.))
+                            .bg(t.blaze)
+                            .text_color(t.bg),
+                        None => look::cursor(t),
+                    };
+                    // As wide as the tab lets it be, the name scrolled
+                    // under it, not cut short, to keep the cursor in
+                    // sight.
+                    self.rename_scroll.scroll_to_item(1);
+                    div()
+                        .flex()
+                        .items_center()
+                        .min_w(px(90.))
+                        .h(px(22.))
+                        .px(px(6.))
+                        .bg(t.bg)
+                        .border_1()
+                        .border_color(t.accent)
+                        .rounded(px(4.))
+                        .text_color(t.bright)
+                        .on_mouse_down_out(
+                            cx.listener(|this, _, window, cx| this.finish_rename(true, window, cx)),
+                        )
+                        .child(
+                            div()
+                                .id("rename")
+                                .min_w_0()
+                                .flex()
+                                .items_center()
+                                .overflow_x_scroll()
+                                .track_scroll(&self.rename_scroll)
+                                .child(text(before))
+                                .child(cursor)
+                                .child(text(after)),
+                        )
+                }
                 None => div().min_w_0().truncate().child(title),
             };
             let group = SharedString::from(format!("tab-{i}"));
@@ -1923,10 +1949,9 @@ impl Root {
                             this.tab_menu = Some((i, ev.position));
                         }),
                     )
-                    // A long title, a page's most of all, is cut short; a
-                    // name being typed isn't.
+                    // A long title, a page's most of all, is cut short.
                     .flex_none()
-                    .when(!renaming, |d| d.max_w(px(220.)))
+                    .max_w(px(220.))
                     .child(label)
                     .child(
                         // Seen on the tab shown, and on the one under the
