@@ -1,6 +1,6 @@
 # Ridgerunner
 
-Rust, with GPUI for the app. The design, the order of work and the decisions made so far are in `docs/design.md`. The work goes through the spikes listed there, in order; the app itself is not built yet.
+Rust, with GPUI for the app. The design, the order of work and the decisions made so far are in `docs/design.md`. The work goes through the spikes listed there, in order; the app is being built in `crates/`, from the seventh on.
 
 ## Before 1.0
 
@@ -53,3 +53,5 @@ Actions used in `.github/workflows/` are pinned in `.github/workflows/actions.lo
 - The hooks: `scripts/setup.sh` turns them on, once per clone. Worktrees of a clone share them.
 - The hooks' own tests: `scripts/commit-lint.test.sh`.
 - Spikes: each is a project of its own in `experiments/<name>/`, committed as `test:` with no scope.
+- The app: Rust and Zig are pinned (`rust-toolchain.toml`, `mise.toml`; Zig builds libghostty). Build `ridged` with `cargo build --release -p daemon --target x86_64-unknown-linux-musl`, then run `mise exec -- cargo run --release -p ridgerunner -- [place…]`: a place is a folder, or `<target>:<folder>` such as `ssh:devbox:/srv/api`.
+- Tests: `cargo test --workspace`.

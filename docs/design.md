@@ -1,7 +1,7 @@
 # Ridgerunner: initial design
 
 Status: spikes 1 to 6 done (in `experiments/`, the browser on Linux only), the window mocked
-up (on the `test/mockups` branch), the app not built yet · Started 2026-12-18
+up (on the `test/mockups` branch), the app being built in `crates/` · Started 2026-12-18
 
 A ridgerunner walks a stretch of the Appalachian Trail, keeps watch over it, and helps hikers along.
 This app does the same for coding agents working in their own worktrees.
@@ -467,6 +467,13 @@ known-quantity work.
 | 7 | Markdown view; workspace tabs, the run strip and the agent sidebar; adding workspaces and starting runs; restoring after a restart | The app is usable day to day | — |
 | 8 | Full editing, with reload and conflict handling | 1.0 | Agents changing files mid-edit |
 
+From the seventh on the work is the app itself, not a spike to throw away: a Cargo workspace
+in `crates/`, with `proto`, `daemon` (`ridged`), `term` and `app` (the `ridge` command), grown
+from the fourth spike's daemon and link and the first's terminal. The seventh goes in slices,
+each usable: the window, with workspace tabs, the run strip, the agent sidebar and themes;
+then adding workspaces and starting runs, with run states and the overview; then the changes
+view, files and markdown; then getting your attention, and restoring after a restart.
+
 After 1.0:
 
 - Hover docs and jump-to-definition, through language servers run by the daemon.
@@ -780,6 +787,8 @@ one 908-byte version from January 2021, a library only, with no command and no r
 | 2026-12-19 | A run that needs you sends a system notification only when the window is behind; a finished run never does |
 | 2026-12-19 | Sounds as in Herdr, one for needs you and one for done, none for the run on screen, with a setting to turn them off |
 | 2026-12-19 | A light and a dark theme, following the system's setting, with a setting to choose one instead |
+| 2026-12-19 | The seventh spike starts the app itself, a Cargo workspace in `crates/`, grown from the spikes' code |
+| 2026-12-19 | A terminal session runs its command through the user's login shell, for the PATH and environment a login gives |
 
 ## References
 
