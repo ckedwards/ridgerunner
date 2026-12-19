@@ -105,6 +105,19 @@ pub enum Request {
     PullRequest {
         path: String,
     },
+    /// An agent's browser tool, from `ridged mcp` in its session: for the
+    /// app attached to the session, which drives the browser.
+    BrowserCall {
+        session: String,
+        tool: String,
+        /// The tool's arguments, as JSON.
+        arguments: String,
+    },
+    /// The app's answer to [`Event::BrowserCall`] `call`.
+    BrowserAnswer {
+        call: u64,
+        result: Result<Vec<ToolContent>, String>,
+    },
     /// Write a file over the one the app read, unless it changed since: its
     /// bytes must still have digest `base`.
     WriteFile {
@@ -250,6 +263,17 @@ pub enum Event {
     PullRequest {
         path: String,
         result: Result<Option<PullRequest>, String>,
+    },
+    /// An agent's browser tool, for the app to run and answer by `call`.
+    BrowserCall {
+        session: String,
+        call: u64,
+        tool: String,
+        arguments: String,
+    },
+    /// The answer to a [`Request::BrowserCall`], for `ridged mcp`.
+    BrowserAnswer {
+        result: Result<Vec<ToolContent>, String>,
     },
     /// A `WriteFile` done, with the file's new digest, or refused.
     FileWritten {
@@ -405,6 +429,13 @@ pub struct Place {
     /// Has a devcontainer: `.devcontainer/devcontainer.json` or
     /// `.devcontainer.json`.
     pub devcontainer: bool,
+}
+
+/// What a browser tool gives back: text, or a PNG, in base64.
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
+pub enum ToolContent {
+    Text(String),
+    Png(String),
 }
 
 /// A pull request, as `gh pr view` tells it.

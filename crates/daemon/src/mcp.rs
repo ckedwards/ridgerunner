@@ -1,0 +1,202 @@
+//! `ridged mcp`: the agent's browser tools, as an MCP server over stdio.
+//!
+//! The agent starts it in its session. Each tool call goes to the server,
+//! which hands it to the app attached to the session; the app drives a page
+//! in Ladybird, shown in a tab of the run, and its answer comes back the same
+//! way. So the tools work wherever the agent runs, on this machine, over SSH
+//! or in a container, while the browser stays with the app.
+
+use proto::{Event, Request, ToolContent, read_frame, write_frame};
+use serde_json::{Value, json};
+use std::io::{BufRead, Write};
+use std::os::unix::net::UnixStream;
+use std::path::PathBuf;
+use std::time::Duration;
+
+/// How long a tool waits for the app before giving up.
+const ANSWER_WAIT: Duration = Duration::from_secs(120);
+
+/// The tools, as MCP lists them.
+fn tools() -> Value {
+    let selector = json!({
+        "type": "string",
+        "description": "A CSS selector for the element, such as `#submit` or `form input[name=q]`."
+    });
+    json!([
+        {
+            "name": "open",
+            "description": "Opens a URL in your browser page, a tab of your run that the user can see, and waits for it to load. The browser runs on the user's machine with the app, not where you run, and has its own profile: no sign-ins.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {"url": {"type": "string", "description": "The URL to open."}},
+                "required": ["url"]
+            }
+        },
+        {
+            "name": "read",
+            "description": "Reads your browser page: its URL, title and visible text, or the text of one element.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {"selector": selector}
+            }
+        },
+        {
+            "name": "screenshot",
+            "description": "Takes a screenshot of your browser page, as the user sees it.",
+            "inputSchema": {"type": "object", "properties": {}}
+        },
+        {
+            "name": "click",
+            "description": "Clicks an element of your browser page.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {"selector": selector},
+                "required": ["selector"]
+            }
+        },
+        {
+            "name": "type",
+            "description": "Types text into an element of your browser page, such as a field, after clicking it; with `submit`, presses Enter after.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "selector": selector,
+                    "text": {"type": "string"},
+                    "submit": {"type": "boolean"}
+                },
+                "required": ["selector", "text"]
+            }
+        },
+        {
+            "name": "console",
+            "description": "Reads what your browser page logged to its console, and its errors, since the last time you read it.",
+            "inputSchema": {"type": "object", "properties": {}}
+        }
+    ])
+}
+
+pub fn serve(build: &str) {
+    let session = std::env::var("RIDGE_SESSION").ok();
+    let uid = unsafe { libc::getuid() };
+    let socket = PathBuf::from(format!("/tmp/ridgerunner-{uid}/ridged-{build}.sock"));
+    let stdin = std::io::stdin().lock();
+    let mut stdout = std::io::stdout().lock();
+    for line in stdin.lines() {
+        let Ok(line) = line else { break };
+        let Ok(message) = serde_json::from_str::<Value>(&line) else {
+            continue;
+        };
+        let Some(id) = message.get("id").cloned() else {
+            continue; // A notification: nothing to answer.
+        };
+        let reply = match answer(&message, session.as_deref(), &socket) {
+            Ok(result) => json!({"jsonrpc": "2.0", "id": id, "result": result}),
+            Err((code, text)) => {
+                json!({"jsonrpc": "2.0", "id": id, "error": {"code": code, "message": text}})
+            }
+        };
+        if writeln!(stdout, "{reply}")
+            .and_then(|_| stdout.flush())
+            .is_err()
+        {
+            break;
+        }
+    }
+}
+
+fn answer(
+    message: &Value,
+    session: Option<&str>,
+    socket: &std::path::Path,
+) -> Result<Value, (i64, String)> {
+    let params = &message["params"];
+    match message["method"].as_str().unwrap_or_default() {
+        "initialize" => Ok(json!({
+            "protocolVersion": params["protocolVersion"].as_str().unwrap_or("2025-06-18"),
+            "capabilities": {"tools": {}},
+            "serverInfo": {"name": "ridgerunner-browser", "version": env!("CARGO_PKG_VERSION")},
+            "instructions": "A browser page of your own, shown to the user in a tab of your run: to check a page you are building, or read one you need."
+        })),
+        "ping" => Ok(json!({})),
+        "tools/list" => Ok(json!({"tools": tools()})),
+        "tools/call" => {
+            let tool = params["name"].as_str().unwrap_or_default().to_string();
+            let arguments = params.get("arguments").cloned().unwrap_or(json!({}));
+            Ok(match call(session, socket, tool, arguments.to_string()) {
+                Ok(content) => {
+                    json!({"content": content.iter().map(content_json).collect::<Vec<_>>()})
+                }
+                Err(text) => json!({"content": [{"type": "text", "text": text}], "isError": true}),
+            })
+        }
+        method => Err((-32601, format!("no method {method}"))),
+    }
+}
+
+fn content_json(content: &ToolContent) -> Value {
+    match content {
+        ToolContent::Text(text) => json!({"type": "text", "text": text}),
+        ToolContent::Png(data) => json!({"type": "image", "data": data, "mimeType": "image/png"}),
+    }
+}
+
+/// Asks the app, through the server, to run `tool`.
+fn call(
+    session: Option<&str>,
+    socket: &std::path::Path,
+    tool: String,
+    arguments: String,
+) -> Result<Vec<ToolContent>, String> {
+    let session = session.ok_or("RIDGE_SESSION isn't set: start the agent from Ridgerunner")?;
+    let mut stream = UnixStream::connect(socket)
+        .map_err(|e| format!("Ridgerunner's server isn't running here: {e}"))?;
+    let _ = stream.set_read_timeout(Some(ANSWER_WAIT));
+    let request = Request::BrowserCall {
+        session: session.to_string(),
+        tool,
+        arguments,
+    };
+    write_frame(&mut stream, &request).map_err(|e| e.to_string())?;
+    loop {
+        match read_frame::<Event>(&mut stream) {
+            Ok(Some(Event::BrowserAnswer { result })) => return result,
+            Ok(Some(_)) => continue,
+            Ok(None) => return Err("Ridgerunner's server closed the connection".into()),
+            Err(e) => return Err(format!("No answer from Ridgerunner: {e}")),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn answers_the_handshake_and_lists_its_tools() {
+        let socket = std::path::Path::new("/nonexistent");
+        let init = json!({"jsonrpc": "2.0", "id": 1, "method": "initialize",
+            "params": {"protocolVersion": "2025-06-18", "capabilities": {}}});
+        let result = answer(&init, None, socket).unwrap();
+        assert_eq!(result["protocolVersion"], "2025-06-18");
+        assert!(result["capabilities"]["tools"].is_object());
+
+        let list = json!({"jsonrpc": "2.0", "id": 2, "method": "tools/list"});
+        let names: Vec<_> = answer(&list, None, socket).unwrap()["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|t| t["name"].as_str().unwrap().to_string())
+            .collect();
+        assert_eq!(
+            names,
+            ["open", "read", "screenshot", "click", "type", "console"]
+        );
+
+        // Outside a session, a call says so rather than failing the agent.
+        let call = json!({"jsonrpc": "2.0", "id": 3, "method": "tools/call",
+            "params": {"name": "read", "arguments": {}}});
+        let result = answer(&call, None, socket).unwrap();
+        assert_eq!(result["isError"], true);
+        assert!(answer(&json!({"id": 4, "method": "nope"}), None, socket).is_err());
+    }
+}

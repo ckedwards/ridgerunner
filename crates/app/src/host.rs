@@ -83,6 +83,17 @@ pub struct AgentChanged {
 
 impl gpui::EventEmitter<AgentChanged> for Host {}
 
+/// An agent's browser tool, from `ridged mcp` in its session, for the app to
+/// run and answer with [`Host::answer_browser`].
+pub struct BrowserCall {
+    pub session: String,
+    pub call: u64,
+    pub tool: String,
+    pub arguments: String,
+}
+
+impl gpui::EventEmitter<BrowserCall> for Host {}
+
 pub struct Host {
     pub target: Target,
     daemon: Arc<Daemon>,
@@ -346,6 +357,11 @@ impl Host {
     }
 
     /// The pull request for the branch checked out at `path`.
+    /// Answers an agent's browser tool.
+    pub fn answer_browser(&self, call: u64, result: Result<Vec<proto::ToolContent>, String>) {
+        self.send(Request::BrowserAnswer { call, result });
+    }
+
     pub fn pull_request(
         &mut self,
         path: String,
@@ -768,6 +784,19 @@ impl Host {
                     s.asleep = true;
                 }
             }
+            Event::BrowserCall {
+                session,
+                call,
+                tool,
+                arguments,
+            } => cx.emit(BrowserCall {
+                session,
+                call,
+                tool,
+                arguments,
+            }),
+            // For `ridged mcp`, not the app.
+            Event::BrowserAnswer { .. } => {}
             Event::AgentState {
                 session,
                 state,

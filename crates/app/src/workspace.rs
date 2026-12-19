@@ -24,12 +24,20 @@ use term::{Colors, TerminalView};
 /// first prompt is sent; `--resume` before then fails, and `--session-id`
 /// after it. The choice is made by `sh`, whatever the user's shell.
 pub fn agent_command(id: &str) -> String {
-    let settings = format!("--settings {}", quote(&hooks()));
+    let settings = format!(
+        "--mcp-config {} --settings {}",
+        quote(MCP_CONFIG),
+        quote(&hooks())
+    );
     let script = format!(
         r#"if [ -e "${{CLAUDE_CONFIG_DIR:-$HOME/.claude}}"/projects/*/{id}.jsonl ]; then exec claude --resume {id} {settings}; else exec claude --session-id {id} {settings}; fi"#
     );
     format!("sh -c {}", quote(&script))
 }
+
+/// The agent's browser tools: `ridged mcp`, in its session, which relays
+/// each call to the app (`daemon/src/mcp.rs`).
+const MCP_CONFIG: &str = r#"{"mcpServers":{"ridgerunner":{"type":"stdio","command":"sh","args":["-c","exec \"${RIDGED:-ridged}\" mcp"]}}}"#;
 
 /// One word for any shell: single quotes, a quote inside as `'\''`.
 fn quote(s: &str) -> String {
@@ -217,6 +225,11 @@ pub enum Tab {
         url: String,
         view: Option<Entity<PageView>>,
     },
+    /// The agent's page, driven by its browser tools through WebDriver: kept
+    /// while hidden, as WebDriver needs its window, and not restored.
+    Agent {
+        view: Entity<PageView>,
+    },
 }
 
 impl Tab {
@@ -232,6 +245,10 @@ impl Tab {
             Tab::Page { view: Some(v), .. } if !v.read(cx).title().is_empty() => {
                 v.read(cx).title().to_string()
             }
+            Tab::Agent { view } => match view.read(cx).title() {
+                "" => "agent's page".to_string(),
+                title => format!("agent · {title}"),
+            },
             Tab::Page { url, .. } => url
                 .split("://")
                 .nth(1)
@@ -418,7 +435,7 @@ impl Workspace {
                     &format!("{}/{path}", run.path),
                 ));
             }
-            Tab::Page { .. } => {}
+            Tab::Page { .. } | Tab::Agent { .. } => {}
         }
     }
 
@@ -471,7 +488,7 @@ impl Workspace {
         let sessions: Vec<String> = std::iter::once(run.agent.session.clone())
             .chain(run.tabs.iter().filter_map(|t| match t {
                 Tab::Terminal(t) => Some(t.session.clone()),
-                Tab::File { .. } | Tab::Page { .. } => None,
+                Tab::File { .. } | Tab::Page { .. } | Tab::Agent { .. } => None,
             }))
             .collect();
         let asleep = sessions
@@ -637,19 +654,28 @@ impl Run {
             conversation: Some(self.conversation.clone()),
             tabs: Some(
                 (self.tabs.iter())
-                    .map(|t| match t {
-                        Tab::Terminal(t) => SavedTab::Shell(
+                    .filter_map(|t| match t {
+                        Tab::Terminal(t) => Some(SavedTab::Shell(
                             (t.session.rsplit("/shell").next())
                                 .and_then(|n| n.parse().ok())
                                 .unwrap_or(1),
-                        ),
-                        Tab::File { path, .. } => SavedTab::File(path.clone()),
-                        Tab::Page { view: Some(v), .. } => SavedTab::Page(v.read(cx).url().into()),
-                        Tab::Page { url, .. } => SavedTab::Page(url.clone()),
+                        )),
+                        Tab::File { path, .. } => Some(SavedTab::File(path.clone())),
+                        Tab::Page { view: Some(v), .. } => {
+                            Some(SavedTab::Page(v.read(cx).url().into()))
+                        }
+                        Tab::Page { url, .. } => Some(SavedTab::Page(url.clone())),
+                        Tab::Agent { .. } => None,
                     })
                     .collect(),
             ),
-            active_tab: self.active_tab,
+            // Among the tabs kept: the agent's page isn't.
+            active_tab: match self.active() {
+                Some(Tab::Agent { .. }) => 0,
+                _ => (self.tabs[..self.active_tab.min(self.tabs.len())].iter())
+                    .filter(|t| !matches!(t, Tab::Agent { .. }))
+                    .count(),
+            },
             showing_changes: self.showing_changes,
             seen: self.seen.map(to_epoch),
         }
@@ -756,8 +782,14 @@ mod tests {
             let _ = std::fs::remove_dir_all(config.join("projects"));
             let new = run_agent(shell, &config);
             assert!(
-                new.starts_with("--session-id\n1234-abcd\n--settings\n{"),
+                new.starts_with("--session-id\n1234-abcd\n--mcp-config\n{"),
                 "{shell}: {new}"
+            );
+            // The browser tools' config reaches the agent as valid JSON.
+            let mcp: serde_json::Value = serde_json::from_str(new.lines().nth(3).unwrap()).unwrap();
+            assert_eq!(
+                mcp["mcpServers"]["ridgerunner"]["args"][1],
+                r#"exec "${RIDGED:-ridged}" mcp"#
             );
             assert!(
                 new.contains(r#"\"${RIDGED:-true}\" hook done"#),
@@ -768,7 +800,7 @@ mod tests {
             std::fs::write(folder.join("1234-abcd.jsonl"), "{}").unwrap();
             let resumed = run_agent(shell, &config);
             assert!(
-                resumed.starts_with("--resume\n1234-abcd\n--settings\n{"),
+                resumed.starts_with("--resume\n1234-abcd\n--mcp-config\n{"),
                 "{shell}: {resumed}"
             );
         }

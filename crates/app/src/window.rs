@@ -9,13 +9,14 @@
 //! focuses the agent. Ctrl+Shift+N starts a new run in the workspace, and
 //! Ctrl+Shift+O adds a workspace. Ctrl+, opens the settings.
 
+mod agent_browser;
 mod settings;
 
 use crate::file::{FileView, OpenLink};
 use crate::{
     attention::{self, Sound},
     changes::{ChangesView, OpenFile},
-    host::{AgentChanged, Branches, ConversationChanged, Host},
+    host::{AgentChanged, Branches, BrowserCall, ConversationChanged, Host},
     link::{Daemon, Target, parse_place},
     state::{self, SavedRun, SavedWorkspace, State, ThemeChoice},
     theme::Theme,
@@ -70,6 +71,10 @@ pub struct Root {
     container_defaults: Credentials,
     /// The settings dialog, open, with its picked row.
     settings: Option<usize>,
+    /// The agents' pages, driven through WebDriver.
+    agent_browser: agent_browser::AgentBrowser,
+    /// The window, for what arrives outside a render: an agent's page.
+    handle: gpui::AnyWindowHandle,
     /// The browser's engine, for every page tab; its host starts with the
     /// first page.
     pub(crate) engine: Entity<browser::Engine>,
@@ -191,6 +196,8 @@ impl Root {
             scrollback: state.scrollback,
             container_defaults: state.container,
             settings: None,
+            agent_browser: Default::default(),
+            handle: window.window_handle(),
             engine: cx.new(|_| {
                 let profile = state::browser_profile()
                     .unwrap_or_else(|| std::env::temp_dir().join("ridgerunner-browser"));
@@ -296,6 +303,10 @@ impl Root {
         .detach();
         cx.subscribe(&host, |this, host, ev: &ConversationChanged, cx| {
             this.conversation_changed(host, ev, cx)
+        })
+        .detach();
+        cx.subscribe(&host, |this, host, ev: &BrowserCall, cx| {
+            this.browser_call(host, ev, cx)
         })
         .detach();
         self.hosts.push(host.clone());
@@ -562,6 +573,7 @@ impl Root {
                 }),
             ) => view.read(cx).focus_handle(cx),
             (false, Some(Tab::File { view: None, .. } | Tab::Page { view: None, .. })) => return,
+            (false, Some(Tab::Agent { view })) => view.read(cx).focus_handle(cx),
             (false, None) => run.agent.view.read(cx).focus.clone(),
         };
         window.focus(&focus, cx);
@@ -1580,7 +1592,7 @@ impl Root {
                 Tab::Terminal(tab) => (run.place.host.read(cx))
                     .session(&tab.session)
                     .and_then(|s| s.exited),
-                Tab::File { .. } | Tab::Page { .. } => None,
+                Tab::File { .. } | Tab::Page { .. } | Tab::Agent { .. } => None,
             };
             let title = match exited {
                 Some(_) => format!("{} (ended)", tab.title(cx)),
@@ -1920,6 +1932,7 @@ impl Root {
             (false, Some(Tab::Terminal(tab))) => div().size_full().child(tab.view.clone()),
             (false, Some(Tab::File { view, .. })) => div().size_full().children(view.clone()),
             (false, Some(Tab::Page { view, .. })) => div().size_full().children(view.clone()),
+            (false, Some(Tab::Agent { view })) => div().size_full().child(view.clone()),
             (false, None) => div()
                 .size_full()
                 .flex()

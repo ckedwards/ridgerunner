@@ -10,11 +10,14 @@
 //! - `ridged hook <state>` is what an agent's hooks run, in a session: it
 //!   tells the server the agent's state, from the session named in
 //!   `RIDGE_SESSION`. It never fails the hook.
+//! - `ridged mcp` is the agent's browser tools, an MCP server over stdio that
+//!   relays each call to the app attached to its session (`mcp.rs`).
 //!
 //! Each build runs a server of its own, on a socket named by its build id, so
 //! the app's copy always talks to a server of the same build.
 
 mod changes;
+mod mcp;
 
 use portable_pty::{ChildKiller, CommandBuilder, MasterPty, PtySize, native_pty_system};
 use proto::{
@@ -49,8 +52,9 @@ fn main() {
         Some("connect") | None => connect(&build),
         Some("build") => println!("{build}"),
         Some("hook") => hook(&build, std::env::args().nth(2).as_deref().unwrap_or("")),
+        Some("mcp") => mcp::serve(&build),
         Some(other) => {
-            eprintln!("ridged: unknown command {other}; use connect, serve, hook or build");
+            eprintln!("ridged: unknown command {other}; use connect, serve, hook, mcp or build");
             std::process::exit(2);
         }
     }
@@ -229,6 +233,9 @@ struct Server {
     build: String,
     sessions: Mutex<HashMap<String, Arc<Session>>>,
     next_client: AtomicU64,
+    /// Browser calls waiting on the app, by number: where each answer goes.
+    calls: Mutex<HashMap<u64, Sender<Event>>>,
+    next_call: AtomicU64,
 }
 
 struct Session {
@@ -271,6 +278,8 @@ fn serve(build: &str) {
         build: build.to_string(),
         sessions: Mutex::default(),
         next_client: AtomicU64::new(1),
+        calls: Mutex::default(),
+        next_call: AtomicU64::new(1),
     });
     for stream in listener.incoming().flatten() {
         let server = server.clone();
@@ -504,6 +513,39 @@ fn handle(
                     result,
                 });
             });
+        }
+        Request::BrowserCall {
+            session,
+            tool,
+            arguments,
+        } => {
+            let app = (server.sessions.lock().unwrap().get(&session).cloned())
+                .and_then(|s| s.state.lock().unwrap().attached.clone());
+            let Some((_, app)) = app else {
+                let text = "Ridgerunner isn't showing this run: open the app to use the browser.";
+                return send(Event::BrowserAnswer {
+                    result: Err(text.into()),
+                });
+            };
+            let call = server.next_call.fetch_add(1, Ordering::Relaxed);
+            server.calls.lock().unwrap().insert(call, tx.clone());
+            let event = Event::BrowserCall {
+                session,
+                call,
+                tool,
+                arguments,
+            };
+            if app.send(event).is_err() {
+                server.calls.lock().unwrap().remove(&call);
+                send(Event::BrowserAnswer {
+                    result: Err("Ridgerunner went away".into()),
+                });
+            }
+        }
+        Request::BrowserAnswer { call, result } => {
+            if let Some(waiting) = server.calls.lock().unwrap().remove(&call) {
+                let _ = waiting.send(Event::BrowserAnswer { result });
+            }
         }
         Request::AgentState {
             session,
