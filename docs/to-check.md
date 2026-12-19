@@ -112,11 +112,9 @@ test trigger that stepped the pair; the desktop's own light and dark weren't swi
 
 - [ ] **Reading all day** in the theme you'd pick: the interface in Atkinson Hyperlegible
       Next, terminals and code in JetBrains Mono.
-- [ ] **Your prompt's icons:** the terminal's font is the bundled JetBrains Mono now, and a
-      Nerd Font's icons come from the system's fonts. If they show as boxes, `RIDGE_FONT`
-      names the Nerd Font again.
 - [ ] **Mermaid diagrams in a light theme** and in high contrast; only the dark ones were seen.
 - [ ] **A passkey prompt in a page** is drawn in the theme, with the blaze cursor in its PIN
       field.
-- [ ] **When the app is packaged:** the fonts' licenses (`identity/fonts/OFL-*.txt`) go with
-      it, as the OFL asks of a program that bundles them.
+- [ ] **When the app is packaged:** the fonts' licenses go with it: `identity/fonts/OFL-*.txt`,
+      as the OFL asks of a program that bundles them, and `crates/term/fonts/`'s license and
+      list of icon sets, which credits the CC BY ones.

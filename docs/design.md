@@ -154,8 +154,9 @@ on one page (`identity/index.html`), with the files.
 - **Wordmark:** `ridgerunner` in lower case, ending in a blaze-orange cursor.
 - **Type:** National Park for headings, Atkinson Hyperlegible Next for the interface, JetBrains
   Mono for terminals and code. All are under the SIL Open Font License 1.1, which allows
-  bundling them with the app, and it bundles them from `identity/fonts/`. Code is drawn with
-  JetBrains Mono's ligatures off. National Park is for the app's own headings: dialog titles and
+  bundling them with the app, and it bundles them from `identity/fonts/`. Terminals fall back
+  to Symbols Nerd Font Mono, bundled too, for a prompt's icons. Code is drawn with JetBrains
+  Mono's ligatures off. National Park is for the app's own headings: dialog titles and
   the overview's groups. Markdown is the user's own writing, so its headings are in Atkinson.
 - **In the window:** the title bar starts with the two R's; run states stay small still dots;
   the cursor in the app's own prompts is blaze orange, and a terminal's is the theme's; an empty
@@ -991,6 +992,7 @@ one 908-byte version from January 2021, a library only, with no command and no r
 | 2026-12-19 | National Park for headings, Atkinson Hyperlegible Next for the interface, JetBrains Mono for terminals and code |
 | 2026-12-19 | The settings offer the themes as a pair, beside System, Light or Dark. Rejected: one list of the twelve, which would end following the system |
 | 2026-12-19 | The fonts are bundled with the app, so it looks the same with nothing installed. Rejected: using them only where they are installed |
+| 2026-12-19 | Terminals fall back to a bundled Symbols Nerd Font Mono for icons, so a prompt's icons show with nothing installed and with any `RIDGE_FONT`. Rejected: bundling JetBrains Mono's Nerd Font build, three times the size, in place of the identity's JetBrains Mono |
 
 ## References
 
