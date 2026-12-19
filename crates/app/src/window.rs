@@ -36,7 +36,8 @@ use browser::{PageEvent, PageView};
 use gpui::{
     AnyElement, App, ClickEvent, Context, Div, DragMoveEvent, Entity, FocusHandle, Focusable,
     FontWeight, Hsla, KeyDownEvent, MouseButton, MouseDownEvent, Pixels, Point, ScrollHandle,
-    SharedString, Stateful, Window, anchored, deferred, div, prelude::*, px, relative,
+    SharedString, Stateful, Window, anchored, deferred, div, linear_color_stop, linear_gradient,
+    prelude::*, px, relative,
 };
 use proto::{AgentState, Container, Place};
 use std::{
@@ -113,6 +114,11 @@ pub struct Root {
     tab_scroll: ScrollHandle,
     /// The tab last brought into view, and what the row's width was then.
     tab_in_view: Cell<Option<TabInView>>,
+    /// While a tab is dragged near an end of the row, how fast the row
+    /// scrolls that way, in pixels a frame: less than 0 to the start.
+    tab_drag_speed: f32,
+    /// Scrolls the row while a dragged tab is held near one of its ends.
+    tab_drag_scrolling: Option<gpui::Task<()>>,
     /// Saves the state file once the panes stop being dragged.
     saving_sizes: Option<gpui::Task<()>>,
 }
@@ -249,6 +255,8 @@ impl Root {
             tab_menu: None,
             tab_scroll: ScrollHandle::new(),
             tab_in_view: Cell::new(None),
+            tab_drag_speed: 0.,
+            tab_drag_scrolling: None,
             saving_sizes: None,
         };
         cx.set_global(crate::file::PageEngine(root.engine.clone()));
@@ -927,6 +935,97 @@ impl Root {
             self.save(cx);
             cx.notify();
         }
+    }
+
+    /// While a tab is dragged, scrolls the row when it's held within
+    /// `TAB_DRAG_EDGE` of either end, or past it: faster the nearer the end,
+    /// so a tab can be dropped on one scrolled out of sight.
+    fn drag_tab_near_end(&mut self, ev: &DragMoveEvent<DraggedTab>, cx: &mut Context<Self>) {
+        let (at, row) = (ev.event.position, ev.bounds);
+        // Only along the row: a tab dragged well below it is being dropped
+        // somewhere else.
+        let along = at.y > row.top() - px(TAB_DRAG_EDGE) && at.y < row.bottom() + px(TAB_DRAG_EDGE);
+        let from_start = f32::from(at.x - row.left());
+        let from_end = f32::from(row.right() - at.x);
+        let nearness = |d: f32| ((TAB_DRAG_EDGE - d) / TAB_DRAG_EDGE).clamp(0., 1.);
+        self.tab_drag_speed = match along {
+            true if from_start < TAB_DRAG_EDGE => -nearness(from_start) * TAB_DRAG_SPEED,
+            true if from_end < TAB_DRAG_EDGE => nearness(from_end) * TAB_DRAG_SPEED,
+            _ => 0.,
+        };
+        if self.tab_drag_speed == 0. || self.tab_drag_scrolling.is_some() {
+            return;
+        }
+        self.tab_drag_scrolling = Some(cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor()
+                    .timer(Duration::from_millis(16))
+                    .await;
+                let going = this.update(cx, |this, cx| {
+                    if this.tab_drag_speed == 0. || !cx.has_active_drag() {
+                        this.tab_drag_scrolling = None;
+                        return false;
+                    }
+                    let (offset, max) = (this.tab_scroll.offset(), this.tab_scroll.max_offset());
+                    let x = (offset.x - px(this.tab_drag_speed)).clamp(-max.x, px(0.));
+                    if x != offset.x {
+                        this.tab_scroll.set_offset(gpui::point(x, offset.y));
+                        cx.notify();
+                    }
+                    true
+                });
+                if !matches!(going, Ok(true)) {
+                    return;
+                }
+            }
+        }));
+    }
+
+    /// The row of tabs, faded at either end with tabs scrolled out of sight
+    /// there. The scroll offsets are those of the frame before: once this
+    /// one is drawn, it's drawn again if they say otherwise. `to_view` is a
+    /// tab being scrolled into view, which then moves clear of the fades.
+    fn tab_fades(
+        &self,
+        row: Stateful<Div>,
+        to_view: Option<usize>,
+        t: &Theme,
+        window: &Window,
+        cx: &Context<Self>,
+    ) -> Div {
+        let hidden = |scroll: &ScrollHandle| {
+            let (x, max) = (scroll.offset().x, scroll.max_offset().x);
+            (x < px(-0.5), x > -max + px(0.5))
+        };
+        let (start, end) = hidden(&self.tab_scroll);
+        let (scroll, view) = (self.tab_scroll.clone(), cx.entity_id());
+        window.on_next_frame(move |_, cx| {
+            let moved = to_view.is_some_and(|at| clear_of_fades(&scroll, at));
+            if moved || hidden(&scroll) != (start, end) {
+                cx.notify(view);
+            }
+        });
+        let fade = |angle: f32| {
+            div()
+                .absolute()
+                .top_0()
+                .bottom_0()
+                .w(px(TAB_FADE))
+                .bg(linear_gradient(
+                    angle,
+                    linear_color_stop(t.chrome, 0.),
+                    linear_color_stop(t.chrome.opacity(0.), 1.),
+                ))
+        };
+        div()
+            .relative()
+            .min_w_0()
+            .h_full()
+            .flex()
+            .child(row)
+            // From the end toward the middle: 90° points right.
+            .when(start, |d| d.child(fade(90.).left_0()))
+            .when(end, |d| d.child(fade(270.).right_0()))
     }
 
     /// Starts renaming the active run's tab at `index`, from its title.
@@ -1676,8 +1775,9 @@ impl Root {
             window: window.viewport_size().width,
             agent: (self.agent_open, Sizes::get(cx).agent),
         };
-        if self.tab_in_view.replace(Some(shown)) != Some(shown) {
-            self.tab_scroll.scroll_to_item(shown.at);
+        let to_view = (self.tab_in_view.replace(Some(shown)) != Some(shown)).then_some(shown.at);
+        if let Some(at) = to_view {
+            self.tab_scroll.scroll_to_item(at);
         }
         let mut row = div()
             .id("tabs")
@@ -1685,7 +1785,10 @@ impl Root {
             .h_full()
             .flex()
             .overflow_x_scroll()
-            .track_scroll(&self.tab_scroll);
+            .track_scroll(&self.tab_scroll)
+            .on_drag_move(cx.listener(|this, ev: &DragMoveEvent<DraggedTab>, _, cx| {
+                this.drag_tab_near_end(ev, cx)
+            }));
         let count = run.changes.read(cx).count();
         let unsaved = !run.changes.read(cx).unsaved(cx).is_empty();
         row = row.child(
@@ -1804,7 +1907,7 @@ impl Root {
             .bg(t.chrome)
             .border_b_1()
             .border_color(t.border)
-            .child(row)
+            .child(self.tab_fades(row, to_view, t, window, cx))
             .child(
                 div()
                     .id("new-shell")
@@ -3366,6 +3469,39 @@ fn dot(color: Hsla, hollow: bool) -> Div {
     } else {
         d.bg(color)
     }
+}
+
+/// How near an end of the row of tabs a dragged tab scrolls it, in pixels.
+const TAB_DRAG_EDGE: f32 = 48.;
+/// The fastest a dragged tab scrolls the row, in pixels a frame.
+const TAB_DRAG_SPEED: f32 = 14.;
+/// The width of the fade at an end of the row with tabs out of sight.
+const TAB_FADE: f32 = 36.;
+
+/// Scrolls the row of tabs so the tab at `at`, already in view, isn't under
+/// a fade: a fade's width short of an end with more tabs past it. Whether it
+/// moved.
+fn clear_of_fades(scroll: &ScrollHandle, at: usize) -> bool {
+    let Some(tab) = scroll.bounds_for_item(at) else {
+        return false;
+    };
+    let (row, offset, max) = (scroll.bounds(), scroll.offset(), scroll.max_offset().x);
+    let margin = px(TAB_FADE);
+    // The tab's bounds are where it is unscrolled.
+    let x = if tab.left() + offset.x < row.left() + margin {
+        row.left() + margin - tab.left()
+    } else if tab.right() + offset.x > row.right() - margin {
+        row.right() - margin - tab.right()
+    } else {
+        return false;
+    };
+    // At either end there's no fade to keep clear of.
+    let x = x.clamp(-max, px(0.));
+    if x == offset.x {
+        return false;
+    }
+    scroll.set_offset(gpui::point(x, offset.y));
+    true
 }
 
 /// A run's tab brought into view: its place in the row, the files tab first,
