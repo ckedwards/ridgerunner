@@ -1,2 +1,5 @@
 # Cargo's build output
 target/
+
+# Python bytecode, from the Ladybird build script
+__pycache__/

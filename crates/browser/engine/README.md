@@ -1,0 +1,49 @@
+# The engine side: zgx's Ladybird host, copied and changed
+
+The `host/` and `ladybird/` folders and `LICENSE-zgx` are copied from
+[zgx](https://github.com/zeronsh/zgx), `crates/zgx-ladybird-sys/`, at commit `c968d019a086`,
+under zgx's MIT licence. `ladybird/rustc-cap-lints.sh` and this README are Ridgerunner's own.
+
+- `ladybird/build.py` fetches Ladybird at a pinned release and vcpkg at Ladybird's baseline,
+  and builds them unmodified, with the host in place of Ladybird's Qt browser. It leaves out
+  what would bring a copyleft licence.
+- `host/main.cpp` is the host process: it links Ladybird's LibWebView, starts Ladybird's helper
+  processes, and talks to the app over one socket, with the protocol in `host/Protocol.h`.
+The agent's WebDriver comes in a later slice; until then its build is the spike's
+`experiments/browser/engine/webdriver.sh`.
+
+```
+python3 crates/browser/engine/ladybird/build.py --print-install-dir
+```
+
+## Changes from zgx
+
+In `ladybird/build.py`:
+
+- **The release:** Ladybird's latest, 2026.51.1, where zgx pins 2026.47.8. To move to a newer
+  one, change `RELEASE` and `COMMIT` (the commit the release's tag points to).
+- **The cache:** in `~/.cache/ridgerunner-ladybird` rather than `~/.cache/zgx-ladybird`.
+- **No cpptrace:** it passes `-DCMAKE_DISABLE_FIND_PACKAGE_cpptrace=ON`. Ladybird looks for
+  cpptrace even with it off, and a cpptrace installed on the system (Arch's, here) brings a
+  `Findzstd.cmake` that defines `zstd::libzstd_shared`, which stops vcpkg's zstd config loading.
+- **Ladybird's Rust:** it sets `RUSTUP_TOOLCHAIN` to the Rust Ladybird pins. The build directory
+  isn't under Ladybird's source, so rustup otherwise picks whatever Rust is active where the
+  script runs.
+- **Lints don't fail the build:** it runs Ladybird's rustc through `rustc-cap-lints.sh`, which
+  caps lints at warnings. Ladybird builds its crates with `-Dwarnings`, and 2026.51.1 fails on
+  constants only its JIT uses, when LibWeb's bindings build LibJS without the JIT.
+
+In `host/`:
+
+- **LibWebView's API at 2026.51.1:** `load_from_browser_ui` for a URL, `cut_selection`,
+  `request_screenshot_of_page` and its `did_receive_screenshot`, the favicon callback's icon URL,
+  and `initialize_tab` returning an error.
+- **FFmpeg in the install:** since about 2026.49, Ladybird loads FFmpeg at runtime, so no binary
+  names it and the install missed it. `CMakeLists.txt` adds it as Ladybird's own install rules
+  do.
+- **Passkey prompts:** Ladybird asks the embedder to draw them. The host forwards the account
+  choice, the PIN, the security key prompt, its messages and their dismissal to the app, and
+  takes the answers back: eight messages added to `Protocol.h`, five from the host and three to
+  it.
+- **The color scheme:** `ColorScheme` tells every page whether the app is light or dark
+  (`prefers-color-scheme`), through Ladybird's own appearance setting.

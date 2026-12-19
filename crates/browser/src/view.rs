@@ -1,0 +1,714 @@
+//! A page: a view in the Ladybird host, drawn as an image of its latest
+//! frame, with the mouse, wheel and keys sent to it. Adapted from the third
+//! spike's window.
+
+use std::{
+    cell::Cell,
+    collections::HashMap,
+    path::PathBuf,
+    rc::Rc,
+    sync::{Arc, Mutex},
+};
+
+use futures::{StreamExt, channel::mpsc};
+use gpui::{
+    App, Bounds, ClipboardItem, Context, Corners, Entity, EventEmitter, FocusHandle, Focusable,
+    KeyDownEvent, KeyUpEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels,
+    RenderImage, ScrollDelta, ScrollEvent, SharedString, Task, WeakEntity, Window, canvas, div,
+    prelude::FluentBuilder, prelude::*, px, rgb, size,
+};
+
+use crate::host::{self, Delivery, Frame, Host};
+use crate::passkey;
+use crate::protocol::{FromHost, Message, ToHost};
+use crate::{install_dir, keys};
+
+const MOUSE_DOWN: u8 = 0;
+const MOUSE_UP: u8 = 1;
+const MOUSE_MOVE: u8 = 2;
+const KEY_DOWN: u8 = 0;
+const KEY_UP: u8 = 1;
+
+/// The Ladybird host and its pages: started when the first page opens, with
+/// one profile for them all.
+pub struct Engine {
+    profile: PathBuf,
+    host: Option<Arc<Host>>,
+    pages: HashMap<u64, WeakEntity<PageView>>,
+    next: u64,
+    /// Whether pages are told the app is dark (`prefers-color-scheme`).
+    dark: bool,
+    _router: Option<Task<()>>,
+}
+
+impl Engine {
+    /// Pages keep their cookies and storage in `profile`.
+    pub fn new(profile: PathBuf) -> Self {
+        Self {
+            profile,
+            host: None,
+            pages: HashMap::new(),
+            next: 1,
+            dark: false,
+            _router: None,
+        }
+    }
+
+    /// Tells pages, now and later, whether the app is dark.
+    pub fn set_dark(&mut self, dark: bool) {
+        if self.dark != dark {
+            self.dark = dark;
+            if let Some(host) = &self.host {
+                host.send(color_scheme(dark));
+            }
+        }
+    }
+
+    /// The host, started if it isn't, with what it says routed to its pages.
+    fn host(&mut self, cx: &mut Context<Self>) -> Result<Arc<Host>, String> {
+        if let Some(host) = &self.host {
+            return Ok(host.clone());
+        }
+        let install = install_dir().ok_or(
+            "Ladybird isn't installed: run crates/browser/engine/ladybird/build.py, \
+             or point LADYBIRD_DIR at an install",
+        )?;
+        std::fs::create_dir_all(&self.profile)
+            .map_err(|e| format!("{}: {e}", self.profile.display()))?;
+        let (tx, mut rx) = mpsc::unbounded();
+        let host = Host::start(
+            &install.join("bin/zgx-ladybird-host"),
+            &[format!("--profile-path={}", self.profile.display())],
+            tx,
+        )
+        .map_err(|e| format!("can't start the Ladybird host: {e}"))?;
+        host.send(color_scheme(self.dark));
+        self._router = Some(cx.spawn(async move |this, cx| {
+            while let Some(delivery) = rx.next().await {
+                if this
+                    .update(cx, |engine, cx| engine.route(delivery, cx))
+                    .is_err()
+                {
+                    break;
+                }
+            }
+        }));
+        self.host = Some(host.clone());
+        Ok(host)
+    }
+
+    fn route(&mut self, delivery: Delivery, cx: &mut Context<Self>) {
+        let page = |engine: &Self, view: u64| engine.pages.get(&view).and_then(|p| p.upgrade());
+        match delivery {
+            Delivery::Frame(view) => {
+                if let Some(page) = page(self, view) {
+                    page.update(cx, |p, cx| p.take_frame(cx));
+                }
+            }
+            Delivery::Gone => {
+                // Started again by the next page; the pages open now say so.
+                self.host = None;
+                self._router = None;
+                for page in self.pages.values().filter_map(|p| p.upgrade()) {
+                    page.update(cx, |p, cx| p.gone(cx));
+                }
+            }
+            Delivery::Message(FromHost::ClipboardWrite { text, .. }) => {
+                cx.write_to_clipboard(ClipboardItem::new_string(text))
+            }
+            Delivery::Message(FromHost::ClipboardRead { request }) => {
+                let text = cx
+                    .read_from_clipboard()
+                    .and_then(|item| item.text())
+                    .unwrap_or_default();
+                let view = self.pages.keys().next().copied().unwrap_or(0);
+                if let Some(host) = &self.host {
+                    host.send(
+                        Message::new(ToHost::ClipboardData, view)
+                            .u64(request)
+                            .str(&text)
+                            .str(""),
+                    );
+                }
+            }
+            Delivery::Message(message) => {
+                if let Some(page) = message.view().and_then(|v| page(self, v)) {
+                    page.update(cx, |p, cx| p.deliver(message, cx));
+                }
+            }
+        }
+    }
+}
+
+/// The message that tells every page the app's color scheme.
+fn color_scheme(dark: bool) -> Message {
+    Message::new(ToHost::ColorScheme, 0).u8(if dark { 2 } else { 1 })
+}
+
+/// What a page tells the tab it is in.
+pub enum PageEvent {
+    /// Its title changed.
+    Title,
+    /// It asked for a new window: a page for this URL.
+    NewWindow(String),
+}
+
+pub struct PageView {
+    id: u64,
+    host: Option<Arc<Host>>,
+    frame: Arc<Mutex<Frame>>,
+    title: SharedString,
+    url: SharedString,
+    /// Why there's no page: the host couldn't start, or ended.
+    error: Option<String>,
+    /// The frame to draw, and frames drawn before it, to free from the atlas.
+    image: Option<Arc<RenderImage>>,
+    stale: Rc<std::cell::RefCell<Vec<Arc<RenderImage>>>>,
+    /// The page's box, and the size and scale last asked of the host.
+    bounds: Rc<Cell<Bounds<Pixels>>>,
+    asked: Rc<Cell<(u32, u32, f32)>>,
+    scale: Rc<Cell<f32>>,
+    focus: FocusHandle,
+    buttons: u8,
+    /// A passkey prompt Ladybird asked the app to show.
+    prompt: Option<passkey::Prompt>,
+}
+
+impl EventEmitter<PageEvent> for PageView {}
+
+impl PageView {
+    /// A page in `engine`'s host, loading `url`.
+    pub fn new(
+        engine: &Entity<Engine>,
+        url: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let this = cx.entity().downgrade();
+        let (id, host) = engine.update(cx, |engine, cx| {
+            let id = engine.next;
+            engine.next += 1;
+            engine.pages.insert(id, this);
+            (id, engine.host(cx))
+        });
+        let (host, error) = match host {
+            Ok(host) => (Some(host), None),
+            Err(e) => (None, Some(e)),
+        };
+        if let Some(host) = &host {
+            // Made at a size of its own until its box is laid out.
+            host.send(
+                Message::new(ToHost::CreateView, id)
+                    .u32(800)
+                    .u32(600)
+                    .f64(1.),
+            );
+            host.send(Message::new(ToHost::Visible, id).u8(1));
+            host.send(Message::new(ToHost::LoadUrl, id).str(&url));
+        }
+        let focus = cx.focus_handle();
+        cx.on_focus(&focus, window, |this, _, _| {
+            this.send(Message::new(ToHost::Focus, this.id).u8(1))
+        })
+        .detach();
+        cx.on_blur(&focus, window, |this, _, _| {
+            this.send(Message::new(ToHost::Focus, this.id).u8(0))
+        })
+        .detach();
+        let engine = engine.downgrade();
+        cx.on_release(move |this, cx| {
+            this.send(Message::new(ToHost::CloseView, this.id));
+            let _ = engine.update(cx, |e, _| e.pages.remove(&this.id));
+        })
+        .detach();
+        Self {
+            frame: host.as_ref().map(|h| h.frame(id)).unwrap_or_default(),
+            id,
+            host,
+            title: SharedString::default(),
+            url: url.into(),
+            error,
+            image: None,
+            stale: Default::default(),
+            bounds: Rc::new(Cell::new(Bounds::default())),
+            asked: Rc::new(Cell::new((0, 0, 0.))),
+            scale: Rc::new(Cell::new(1.)),
+            focus,
+            buttons: 0,
+            prompt: None,
+        }
+    }
+
+    /// The page's URL, as it last said.
+    pub fn url(&self) -> &str {
+        &self.url
+    }
+
+    /// The page's title, as it last said; empty before it has one.
+    pub fn title(&self) -> &str {
+        &self.title
+    }
+
+    pub fn load(&self, url: &str) {
+        self.send(Message::new(ToHost::LoadUrl, self.id).str(url));
+    }
+
+    fn send(&self, message: Message) {
+        if let Some(host) = &self.host {
+            host.send(message);
+        }
+    }
+
+    fn gone(&mut self, cx: &mut Context<Self>) {
+        self.host = None;
+        self.error = Some("The browser's host process ended. Open the page again.".into());
+        cx.notify();
+    }
+
+    fn deliver(&mut self, message: FromHost, cx: &mut Context<Self>) {
+        match message {
+            FromHost::Title { title, .. } => {
+                self.title = title.into();
+                cx.emit(PageEvent::Title);
+                cx.notify();
+            }
+            FromHost::Url { url, .. } | FromHost::LoadFinished { url, .. } => {
+                self.url = url.into();
+                cx.notify();
+            }
+            FromHost::NewWindow { url, .. } => cx.emit(PageEvent::NewWindow(url)),
+            FromHost::Crashed { reason, .. } => {
+                self.error = Some(format!("The page's process ended ({reason})."));
+                cx.notify();
+            }
+            FromHost::PasskeyChoice {
+                request,
+                kind,
+                rp_id,
+                options,
+                ..
+            } => self.show_prompt(passkey::Prompt::choice(request, kind, &rp_id, options), cx),
+            FromHost::Pin {
+                request,
+                reason,
+                rp_id,
+                ..
+            } => self.show_prompt(passkey::Prompt::pin(request, reason, &rp_id), cx),
+            FromHost::SecurityKeyPrompt {
+                request,
+                kind,
+                rp_id,
+                ..
+            } => self.show_prompt(passkey::Prompt::security_key(request, kind, &rp_id), cx),
+            FromHost::PasskeyMessage { message, rp_id, .. } => {
+                self.show_prompt(passkey::Prompt::message(message, &rp_id), cx)
+            }
+            FromHost::PasskeyDismiss { .. } => {
+                if self.prompt.as_ref().is_some_and(|p| p.is_question()) {
+                    self.prompt = None;
+                    cx.notify();
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// Copies the newest frame out of shared memory into an image GPUI can
+    /// draw, and gives the store back to the host.
+    fn take_frame(&mut self, cx: &mut Context<Self>) {
+        let (store_id, image) = {
+            let mut frame = self.frame.lock().unwrap();
+            frame.told = false;
+            frame.damage = None;
+            let Some((store_id, store)) = frame.front.clone() else {
+                return;
+            };
+            (store_id, bgra_image(&store))
+        };
+        self.send(Message::new(ToHost::Done, self.id).i32(store_id));
+        if let Some(old) = self.image.replace(Arc::new(image)) {
+            self.stale.borrow_mut().push(old);
+        }
+        cx.notify();
+    }
+
+    /// A point in the window as a point in the page, in device pixels.
+    fn local(&self, position: gpui::Point<Pixels>) -> (f64, f64) {
+        let origin = self.bounds.get().origin;
+        let scale = self.scale.get() as f64;
+        (
+            f64::from(position.x - origin.x) * scale,
+            f64::from(position.y - origin.y) * scale,
+        )
+    }
+
+    fn mouse(
+        &mut self,
+        kind: u8,
+        position: gpui::Point<Pixels>,
+        button: u8,
+        modifiers: &gpui::Modifiers,
+        clicks: u8,
+    ) {
+        let (x, y) = self.local(position);
+        self.send(
+            Message::new(ToHost::Mouse, self.id)
+                .u8(kind)
+                .f64(x)
+                .f64(y)
+                .u8(button)
+                .u8(self.buttons)
+                .u8(keys::modifiers(modifiers))
+                .u8(clicks),
+        );
+    }
+
+    fn mouse_down(&mut self, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        window.focus(&self.focus, cx);
+        let bit = button_bit(event.button);
+        self.buttons |= bit;
+        self.mouse(
+            MOUSE_DOWN,
+            event.position,
+            bit,
+            &event.modifiers,
+            event.click_count as u8,
+        );
+    }
+
+    fn mouse_up(&mut self, event: &MouseUpEvent, _: &mut Window, _: &mut Context<Self>) {
+        let bit = button_bit(event.button);
+        self.buttons &= !bit;
+        self.mouse(
+            MOUSE_UP,
+            event.position,
+            bit,
+            &event.modifiers,
+            event.click_count as u8,
+        );
+    }
+
+    fn mouse_move(&mut self, event: &MouseMoveEvent, _: &mut Window, _: &mut Context<Self>) {
+        self.mouse(MOUSE_MOVE, event.position, 0, &event.modifiers, 0);
+    }
+
+    fn scroll(&mut self, event: &ScrollEvent, window: &mut Window, _: &mut Context<Self>) {
+        let (x, y) = self.local(event.position);
+        let scale = window.scale_factor() as f64;
+        // GPUI's deltas are positive away from the user; Ladybird's toward.
+        let (dx, dy, precise) = match event.delta {
+            ScrollDelta::Pixels(p) => (-f64::from(p.x) * scale, -f64::from(p.y) * scale, 1),
+            ScrollDelta::Lines(l) => (-l.x as f64 * 40. * scale, -l.y as f64 * 40. * scale, 0),
+        };
+        self.send(
+            Message::new(ToHost::Wheel, self.id)
+                .f64(x)
+                .f64(y)
+                .f64(dx)
+                .f64(dy)
+                .u8(precise)
+                .u8(keys::modifiers(&event.modifiers)),
+        );
+    }
+
+    fn show_prompt(&mut self, prompt: passkey::Prompt, cx: &mut Context<Self>) {
+        self.prompt = Some(prompt);
+        cx.notify();
+    }
+
+    fn prompt_outcome(&mut self, outcome: passkey::Outcome, cx: &mut Context<Self>) {
+        if let passkey::Outcome::Close(answer) = outcome {
+            self.prompt = None;
+            if let Some(answer) = answer {
+                self.send(answer);
+            }
+        }
+        cx.notify();
+    }
+
+    fn render_prompt(&self, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
+        let prompt = self.prompt.as_ref()?;
+        let button = |label: &'static str| {
+            div()
+                .px_3()
+                .py_1()
+                .rounded_md()
+                .bg(rgb(0x3a3d41))
+                .cursor_pointer()
+                .child(label)
+        };
+        let mut card = div()
+            .w(px(420.))
+            .p_4()
+            .flex()
+            .flex_col()
+            .gap_3()
+            .rounded_lg()
+            .bg(rgb(0x252526))
+            .border_1()
+            .border_color(rgb(0x454545))
+            .child(
+                div()
+                    .text_color(rgb(0xeeeeee))
+                    .child(prompt.title().to_string()),
+            );
+        match prompt {
+            passkey::Prompt::Choice {
+                options, selected, ..
+            } => {
+                for (index, option) in options.iter().enumerate() {
+                    card = card.child(
+                        div()
+                            .px_2()
+                            .py_1()
+                            .rounded_md()
+                            .cursor_pointer()
+                            .when(index == *selected, |d| d.bg(rgb(0x094771)))
+                            .child(option.clone())
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(move |this, _, _, cx| {
+                                    if let Some(prompt) = &this.prompt {
+                                        let outcome = prompt.choose(Some(index));
+                                        this.prompt_outcome(outcome, cx);
+                                    }
+                                }),
+                            ),
+                    );
+                }
+            }
+            passkey::Prompt::Pin { pin, .. } => {
+                card = card.child(
+                    div()
+                        .px_2()
+                        .py_1()
+                        .rounded_md()
+                        .bg(rgb(0x1e1e1e))
+                        .border_1()
+                        .border_color(rgb(0x007acc))
+                        .child(format!("{}▏", "•".repeat(pin.chars().count()))),
+                );
+            }
+            _ => {}
+        }
+        let ok = button(if prompt.is_question() { "OK" } else { "Close" }).on_mouse_down(
+            MouseButton::Left,
+            cx.listener(|this, _, _, cx| {
+                if let Some(prompt) = &this.prompt {
+                    let outcome = prompt.confirm();
+                    this.prompt_outcome(outcome, cx);
+                }
+            }),
+        );
+        let cancel = button("Cancel").on_mouse_down(
+            MouseButton::Left,
+            cx.listener(|this, _, _, cx| {
+                if let Some(prompt) = &this.prompt {
+                    let outcome = prompt.cancel();
+                    this.prompt_outcome(outcome, cx);
+                }
+            }),
+        );
+        let buttons = div().flex().justify_end().gap_2();
+        let buttons = match prompt {
+            passkey::Prompt::Message { .. } => buttons.child(ok),
+            passkey::Prompt::SecurityKey { .. } => buttons.child(cancel),
+            _ => buttons.child(cancel).child(ok),
+        };
+        Some(
+            div()
+                .absolute()
+                .top_0()
+                .left_0()
+                .size_full()
+                .flex()
+                .justify_center()
+                .items_start()
+                .pt_10()
+                .bg(gpui::rgba(0x00000080))
+                .occlude()
+                .child(card.child(buttons))
+                .into_any_element(),
+        )
+    }
+
+    fn key_down(&mut self, event: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
+        let keystroke = &event.keystroke;
+        // An open passkey prompt takes the keys.
+        if let Some(prompt) = &mut self.prompt {
+            let outcome = prompt.key(&keystroke.key, keystroke.key_char.as_deref());
+            self.prompt_outcome(outcome, cx);
+            return cx.stop_propagation();
+        }
+        let m = &keystroke.modifiers;
+        // Back, forward and reload, as browsers have them.
+        match (keystroke.key.as_str(), m.alt, m.control) {
+            ("left", true, false) => {
+                return self.send(Message::new(ToHost::Traverse, self.id).i32(-1));
+            }
+            ("right", true, false) => {
+                return self.send(Message::new(ToHost::Traverse, self.id).i32(1));
+            }
+            ("f5", false, false) => return self.send(Message::new(ToHost::Reload, self.id)),
+            _ => {}
+        }
+        let (code, character) = keys::code(keystroke);
+        // A chord types nothing (Ctrl+A selects all).
+        let types = character != 0 && !m.control && !m.platform;
+        self.send(
+            Message::new(ToHost::Key, self.id)
+                .u8(KEY_DOWN)
+                .u32(code)
+                .u8(keys::modifiers(m))
+                .u32(if types { character } else { 0 })
+                .u8(u8::from(event.is_held)),
+        );
+        cx.stop_propagation();
+    }
+
+    fn key_up(&mut self, event: &KeyUpEvent, _: &mut Window, _: &mut Context<Self>) {
+        let (code, _) = keys::code(&event.keystroke);
+        self.send(
+            Message::new(ToHost::Key, self.id)
+                .u8(KEY_UP)
+                .u32(code)
+                .u8(keys::modifiers(&event.keystroke.modifiers))
+                .u32(0)
+                .u8(0),
+        );
+    }
+}
+
+impl Focusable for PageView {
+    fn focus_handle(&self, _: &App) -> FocusHandle {
+        self.focus.clone()
+    }
+}
+
+/// Ladybird's mouse button bits.
+fn button_bit(button: MouseButton) -> u8 {
+    match button {
+        MouseButton::Left => 1,
+        MouseButton::Right => 2,
+        MouseButton::Middle => 4,
+        MouseButton::Navigate(gpui::NavigationDirection::Back) => 8,
+        MouseButton::Navigate(gpui::NavigationDirection::Forward) => 16,
+    }
+}
+
+/// A store's pixels as the BGRA image GPUI draws: Ladybird's BGR stores
+/// copied, its RGB ones swapped, and those without alpha made opaque.
+fn bgra_image(store: &host::Mapping) -> RenderImage {
+    let (width, height, pitch) = (
+        store.width as usize,
+        store.height as usize,
+        store.pitch as usize,
+    );
+    let bytes = store.bytes();
+    let mut out = vec![0u8; width * height * 4];
+    let swap = matches!(store.format, 3 | 4);
+    let opaque = matches!(store.format, 1 | 3);
+    for row in 0..height {
+        let from = &bytes[row * pitch..row * pitch + width * 4];
+        let to = &mut out[row * width * 4..(row + 1) * width * 4];
+        to.copy_from_slice(from);
+        if swap || opaque {
+            for pixel in to.chunks_exact_mut(4) {
+                if swap {
+                    pixel.swap(0, 2);
+                }
+                if opaque {
+                    pixel[3] = 255;
+                }
+            }
+        }
+    }
+    let buffer = image::RgbaImage::from_raw(width as u32, height as u32, out).expect("frame size");
+    RenderImage::new(vec![image::Frame::new(buffer)])
+}
+
+impl Render for PageView {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if let Some(error) = &self.error {
+            return div()
+                .size_full()
+                .p(px(24.))
+                .text_color(rgb(0xcc6666))
+                .child(error.clone())
+                .into_any_element();
+        }
+        let image = self.image.clone();
+        let stale = self.stale.clone();
+        let (bounds_cell, asked, scale_cell, host, id) = (
+            self.bounds.clone(),
+            self.asked.clone(),
+            self.scale.clone(),
+            self.host.clone(),
+            self.id,
+        );
+        div()
+            .id("page")
+            .relative()
+            .size_full()
+            .track_focus(&self.focus)
+            .on_any_mouse_down(cx.listener(Self::mouse_down))
+            .on_mouse_up(MouseButton::Left, cx.listener(Self::mouse_up))
+            .on_mouse_up(MouseButton::Right, cx.listener(Self::mouse_up))
+            .on_mouse_up(MouseButton::Middle, cx.listener(Self::mouse_up))
+            .on_mouse_move(cx.listener(Self::mouse_move))
+            .on_scroll(cx.listener(Self::scroll))
+            .on_key_down(cx.listener(Self::key_down))
+            .on_key_up(cx.listener(Self::key_up))
+            .child(
+                canvas(
+                    move |bounds, window, _| {
+                        bounds_cell.set(bounds);
+                        let scale = window.scale_factor();
+                        scale_cell.set(scale);
+                        let width = (f32::from(bounds.size.width) * scale).round().max(1.) as u32;
+                        let height = (f32::from(bounds.size.height) * scale).round().max(1.) as u32;
+                        if asked.get() != (width, height, scale) {
+                            asked.set((width, height, scale));
+                            if let Some(host) = &host {
+                                host.send(
+                                    Message::new(ToHost::Resize, id)
+                                        .u32(width)
+                                        .u32(height)
+                                        .f64(scale as f64),
+                                );
+                            }
+                        }
+                    },
+                    move |bounds, _, window, _| {
+                        for old in stale.borrow_mut().drain(..) {
+                            let _ = window.drop_image(old);
+                        }
+                        if let Some(image) = image {
+                            // The image is in device pixels: draw it at its
+                            // own size from the box's corner.
+                            let scale = window.scale_factor();
+                            let frame = image.size(0);
+                            let shown = Bounds::new(
+                                bounds.origin,
+                                size(
+                                    px(frame.width.0 as f32 / scale),
+                                    px(frame.height.0 as f32 / scale),
+                                ),
+                            );
+                            let _ = window.paint_image(
+                                bounds,
+                                shown,
+                                Corners::default(),
+                                image,
+                                0,
+                                false,
+                            );
+                        }
+                    },
+                )
+                .size_full(),
+            )
+            .children(self.render_prompt(cx))
+            .into_any_element()
+    }
+}
