@@ -343,6 +343,7 @@ impl FileView {
             e.fold_candidates(),
             scrolled,
             |line| map.buffer_line_to_display_row(line),
+            |line| crate::sticky::is_bracket(e.text().slice_line(line).chars()),
             crate::sticky::MOST,
         );
         let sources: Vec<(usize, f32, String)> = (lines.into_iter())
