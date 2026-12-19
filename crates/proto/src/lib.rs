@@ -76,6 +76,27 @@ pub enum Request {
         /// host, in a volume of their own.
         claude: bool,
     },
+    /// A mode's changes in the checkout or worktree at `path`. `ridged` keeps
+    /// its tree, for [`Request::Children`].
+    Changes {
+        path: String,
+        mode: Mode,
+    },
+    /// A folder's entries in the tree of the last [`Request::Changes`] for
+    /// `path`: `""` is the top.
+    Children {
+        path: String,
+        folder: String,
+    },
+    /// One file's diff, in the mode of the last [`Request::Changes`].
+    FileDiff {
+        path: String,
+        file: String,
+    },
+    /// A file's contents, for viewing.
+    ReadFile {
+        path: String,
+    },
     /// How many uncommitted changes the checkout or worktree at `path` has,
     /// untracked files among them.
     Dirty {
@@ -144,6 +165,8 @@ pub enum Event {
     /// Paths that changed under a watched folder, gathered over a short
     /// interval.
     Changed {
+        /// The folder watched, as asked.
+        root: String,
         paths: Vec<String>,
     },
     PtyOpened {
@@ -177,6 +200,25 @@ pub enum Event {
         path: String,
         result: Result<usize, String>,
     },
+    Changes {
+        path: String,
+        mode: Mode,
+        result: Result<ChangeSet, String>,
+    },
+    Children {
+        path: String,
+        folder: String,
+        result: Result<Vec<TreeEntry>, String>,
+    },
+    FileDiff {
+        path: String,
+        file: String,
+        result: Result<Vec<DiffLine>, String>,
+    },
+    FileRead {
+        path: String,
+        result: Result<String, String>,
+    },
     WorktreeRemoved {
         path: String,
         result: Result<(), String>,
@@ -207,6 +249,94 @@ pub enum Event {
     Error {
         message: String,
     },
+}
+
+/// What the changes view compares the working tree with.
+#[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Mode {
+    /// The index.
+    Unstaged,
+    /// `HEAD`.
+    Uncommitted,
+    /// The merge-base with the base branch.
+    Branch,
+}
+
+impl Mode {
+    pub const ALL: [Mode; 3] = [Mode::Unstaged, Mode::Uncommitted, Mode::Branch];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Mode::Unstaged => "Unstaged",
+            Mode::Uncommitted => "Uncommitted",
+            Mode::Branch => "Branch",
+        }
+    }
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
+pub enum Change {
+    Added,
+    Modified,
+    Deleted,
+    /// Renamed from the path given.
+    Renamed(String),
+}
+
+impl Change {
+    pub fn letter(&self) -> &'static str {
+        match self {
+            Change::Added => "A",
+            Change::Modified => "M",
+            Change::Deleted => "D",
+            Change::Renamed(_) => "R",
+        }
+    }
+}
+
+/// A changed file, with its lines added and removed; none for a binary.
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
+pub struct Changed {
+    pub path: String,
+    pub change: Change,
+    pub lines: Option<(u32, u32)>,
+}
+
+/// A mode's changes: the files, in path order, and what they're against.
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
+pub struct ChangeSet {
+    /// "the index", "HEAD", or the base branch.
+    pub against: String,
+    pub files: Vec<Changed>,
+}
+
+/// An entry of a folder in the tree: every tracked and untracked file, and
+/// deleted ones as ghosts.
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
+pub struct TreeEntry {
+    pub name: String,
+    pub dir: bool,
+    pub change: Option<Change>,
+    /// Changed files at or below it.
+    pub changed: u32,
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LineKind {
+    Header,
+    Hunk,
+    Context,
+    Added,
+    Removed,
+}
+
+/// A line of a unified diff, with its numbers in the old and new file.
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
+pub struct DiffLine {
+    pub kind: LineKind,
+    pub old: Option<u32>,
+    pub new: Option<u32>,
+    pub text: String,
 }
 
 /// A devcontainer, up, and how to work in it.

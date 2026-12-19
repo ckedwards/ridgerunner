@@ -14,6 +14,8 @@
 //! Each build runs a server of its own, on a socket named by its build id, so
 //! the app's copy always talks to a server of the same build.
 
+mod changes;
+
 use portable_pty::{ChildKiller, CommandBuilder, MasterPty, PtySize, native_pty_system};
 use proto::{
     AgentState, Container, Entry, Event, GitEntry, Kind, Place, Request, read_frame, write_frame,
@@ -272,8 +274,9 @@ fn client(server: &Arc<Server>, stream: UnixStream) {
     });
     let mut reader = std::io::BufReader::new(stream);
     let mut watchers = Vec::new();
+    let looks = Looks::default();
     while let Ok(Some(request)) = read_frame::<Request>(&mut reader) {
-        handle(server, id, &tx, &mut watchers, request);
+        handle(server, id, &tx, &mut watchers, &looks, request);
     }
     // Gone: its sessions go on, detached.
     for session in server.sessions.lock().unwrap().values() {
@@ -290,11 +293,15 @@ fn client(server: &Arc<Server>, stream: UnixStream) {
     let _ = writing.join();
 }
 
+/// The changes view's last look at each folder, for one client.
+type Looks = Arc<Mutex<HashMap<String, changes::Look>>>;
+
 fn handle(
     server: &Arc<Server>,
     client: u64,
     tx: &Sender<Event>,
     watchers: &mut Vec<Arc<Mutex<notify::RecommendedWatcher>>>,
+    looks: &Looks,
     request: Request,
 ) {
     let send = |event: Event| {
@@ -373,6 +380,45 @@ fn handle(
             std::thread::spawn(move || {
                 let result = devcontainer_up(&path, ssh_agent, gh, claude);
                 let _ = tx.send(Event::DevcontainerUp { path, result });
+            });
+        }
+        Request::Changes { path, mode } => {
+            let (tx, looks) = (tx.clone(), looks.clone());
+            std::thread::spawn(move || {
+                let result = changes::look(&path, mode).map(|(set, look)| {
+                    looks.lock().unwrap().insert(path.clone(), look);
+                    set
+                });
+                let _ = tx.send(Event::Changes { path, mode, result });
+            });
+        }
+        Request::Children { path, folder } => {
+            let result = match looks.lock().unwrap().get(&path) {
+                Some(look) => look.children(&folder),
+                None => Err(format!("{path} hasn't been looked at")),
+            };
+            send(Event::Children {
+                path,
+                folder,
+                result,
+            });
+        }
+        Request::FileDiff { path, file } => {
+            let (tx, looks) = (tx.clone(), looks.clone());
+            std::thread::spawn(move || {
+                // git runs outside the lock: the look only names the base.
+                let result = match looks.lock().unwrap().get(&path) {
+                    Some(look) => look.diff(&path, &file),
+                    None => Err(format!("{path} hasn't been looked at")),
+                };
+                let _ = tx.send(Event::FileDiff { path, file, result });
+            });
+        }
+        Request::ReadFile { path } => {
+            let tx = tx.clone();
+            std::thread::spawn(move || {
+                let result = changes::read_file(&path);
+                let _ = tx.send(Event::FileRead { path, result });
             });
         }
         Request::Dirty { path } => {
@@ -1070,7 +1116,8 @@ fn watch(
                     let _ = w.watch(dir, RecursiveMode::NonRecursive);
                 }
             }
-            if !paths.is_empty() && tx.send(Event::Changed { paths }).is_err() {
+            let root = root.to_string_lossy().into_owned();
+            if !paths.is_empty() && tx.send(Event::Changed { root, paths }).is_err() {
                 break;
             }
         }

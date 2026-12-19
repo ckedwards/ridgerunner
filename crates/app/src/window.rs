@@ -302,11 +302,11 @@ impl Root {
             window.focus(&self.focus, cx);
             return;
         };
-        let view = match run.active() {
-            Some(tab) => &tab.view,
-            None => &run.agent.view,
+        let focus = match (run.showing_changes, run.active()) {
+            (true, _) => run.changes.read(cx).focus.clone(),
+            (false, Some(tab)) => tab.view.read(cx).focus.clone(),
+            (false, None) => run.agent.view.read(cx).focus.clone(),
         };
-        let focus = view.read(cx).focus.clone();
         window.focus(&focus, cx);
     }
 
@@ -348,6 +348,22 @@ impl Root {
     fn select_tab(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(ws) = self.workspaces.get_mut(self.active) {
             ws.select_tab(index);
+            self.focus_active(window, cx);
+            cx.notify();
+        }
+    }
+
+    /// Selects the changes tab at 0, else the run's tab before `position`.
+    fn select_position(&mut self, position: usize, window: &mut Window, cx: &mut Context<Self>) {
+        match position {
+            0 => self.select_changes(window, cx),
+            n => self.select_tab(n - 1, window, cx),
+        }
+    }
+
+    fn select_changes(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(ws) = self.workspaces.get_mut(self.active) {
+            ws.select_changes();
             self.focus_active(window, cx);
             cx.notify();
         }
@@ -920,17 +936,23 @@ impl Root {
             return;
         }
         let Some(ws) = self.workspace() else { return };
-        let (tabs, current) = ws
+        let (tabs, current, changes) = ws
             .run()
-            .map(|run| (run.tabs.len(), run.active_tab))
-            .unwrap_or((0, 0));
+            .map(|run| (run.tabs.len(), run.active_tab, run.showing_changes))
+            .unwrap_or((0, 0, false));
+        let has_run = ws.run().is_some();
+        // Ctrl+Tab goes through the changes tab, then the others.
+        let positions = tabs + 1;
+        let at = if changes { 0 } else { current + 1 };
         match (m.shift, key) {
             (true, "t") => self.new_shell(window, cx),
-            (true, "w") if tabs > 0 => self.close_tab(current, window, cx),
+            (true, "w") if tabs > 0 && !changes => self.close_tab(current, window, cx),
             (true, "a") => self.toggle_agent(window, cx),
             (true, "n") => self.open_new_run(window, cx),
-            (false, "tab") if tabs > 0 => self.select_tab((current + 1) % tabs, window, cx),
-            (true, "tab") if tabs > 0 => self.select_tab((current + tabs - 1) % tabs, window, cx),
+            (false, "tab") if has_run => self.select_position((at + 1) % positions, window, cx),
+            (true, "tab") if has_run => {
+                self.select_position((at + positions - 1) % positions, window, cx)
+            }
             (false, "pagedown") => {
                 let next = (self.active + 1) % self.workspaces.len();
                 self.select_workspace(next, window, cx)
@@ -1111,8 +1133,21 @@ impl Root {
             .bg(t.chrome)
             .border_b_1()
             .border_color(t.border);
+        let count = run.changes.read(cx).count();
+        row = row.child(
+            tab_button("tab-changes".into(), t, run.showing_changes)
+                .gap(px(6.))
+                .on_click(cx.listener(|this, _, window, cx| this.select_changes(window, cx)))
+                .child("changes")
+                .children(count.filter(|n| *n > 0).map(|n| {
+                    div()
+                        .text_size(px(11.))
+                        .text_color(t.muted)
+                        .child(n.to_string())
+                })),
+        );
         for (i, tab) in run.tabs.iter().enumerate() {
-            let selected = i == run.active_tab;
+            let selected = i == run.active_tab && !run.showing_changes;
             let exited = (run.place.host.read(cx))
                 .session(&tab.session)
                 .and_then(|s| s.exited);
@@ -1372,9 +1407,10 @@ impl Root {
                     .child(add_run_button(&t, "Start a run ›", cx)),
             );
         };
-        let content = match run.active() {
-            Some(tab) => div().size_full().child(tab.view.clone()),
-            None => div()
+        let content = match (run.showing_changes, run.active()) {
+            (true, _) => div().size_full().child(run.changes.clone()),
+            (false, Some(tab)) => div().size_full().child(tab.view.clone()),
+            (false, None) => div()
                 .size_full()
                 .flex()
                 .items_center()

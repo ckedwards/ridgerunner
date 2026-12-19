@@ -81,6 +81,23 @@ pub struct Host {
     wanted_removals: HashMap<String, Then<Result<(), String>>>,
     /// Stopped for good: its container is gone.
     stopped: bool,
+    /// Questions with one answer each, by [`answer_key`], with the request
+    /// to ask again on a new link: they're reads, so asking twice is
+    /// harmless.
+    asked: HashMap<String, (Request, Vec<Then<Event>>)>,
+    /// Folders watched, each with who to tell when something in it changes.
+    watched: HashMap<String, Vec<std::rc::Rc<dyn Fn(&mut App)>>>,
+}
+
+/// The key a question and its answer share.
+fn answer_key(event: &Event) -> Option<String> {
+    Some(match event {
+        Event::Changes { path, mode, .. } => format!("changes {mode:?} {path}"),
+        Event::Children { path, folder, .. } => format!("children {path}\0{folder}"),
+        Event::FileDiff { path, file, .. } => format!("diff {path}\0{file}"),
+        Event::FileRead { path, .. } => format!("read {path}"),
+        _ => return None,
+    })
 }
 
 impl Host {
@@ -125,6 +142,8 @@ impl Host {
             wanted_dirty: HashMap::new(),
             wanted_removals: HashMap::new(),
             stopped: false,
+            asked: HashMap::new(),
+            watched: HashMap::new(),
         };
         host.connect(Duration::ZERO);
         host
@@ -251,6 +270,88 @@ impl Host {
         (self.wanted_containers.entry(path).or_default()).push((request, Box::new(then)));
     }
 
+    /// Asks a question with one answer, by the key its answer will have.
+    fn ask(&mut self, key: String, request: Request, then: impl FnOnce(Event, &mut App) + 'static) {
+        let waiting = self.asked.get(&key).is_some_and(|(_, w)| !w.is_empty());
+        if !waiting {
+            self.send(request.clone());
+        }
+        let entry = self.asked.entry(key).or_insert((request, Vec::new()));
+        entry.1.push(Box::new(then));
+    }
+
+    /// A mode's changes in the folder at `path`.
+    pub fn changes(
+        &mut self,
+        path: String,
+        mode: proto::Mode,
+        then: impl FnOnce(Result<proto::ChangeSet, String>, &mut App) + 'static,
+    ) {
+        let key = format!("changes {mode:?} {path}");
+        self.ask(key, Request::Changes { path, mode }, move |event, cx| {
+            if let Event::Changes { result, .. } = event {
+                then(result, cx)
+            }
+        });
+    }
+
+    /// A folder's entries in the tree of the last look at `path`.
+    pub fn children(
+        &mut self,
+        path: String,
+        folder: String,
+        then: impl FnOnce(Result<Vec<proto::TreeEntry>, String>, &mut App) + 'static,
+    ) {
+        let key = format!("children {path}\0{folder}");
+        self.ask(key, Request::Children { path, folder }, move |event, cx| {
+            if let Event::Children { result, .. } = event {
+                then(result, cx)
+            }
+        });
+    }
+
+    /// One file's diff, in the mode last looked at.
+    pub fn file_diff(
+        &mut self,
+        path: String,
+        file: String,
+        then: impl FnOnce(Result<Vec<proto::DiffLine>, String>, &mut App) + 'static,
+    ) {
+        let key = format!("diff {path}\0{file}");
+        self.ask(key, Request::FileDiff { path, file }, move |event, cx| {
+            if let Event::FileDiff { result, .. } = event {
+                then(result, cx)
+            }
+        });
+    }
+
+    /// A file's contents.
+    pub fn read_file(
+        &mut self,
+        path: String,
+        then: impl FnOnce(Result<String, String>, &mut App) + 'static,
+    ) {
+        let key = format!("read {path}");
+        self.ask(key, Request::ReadFile { path }, move |event, cx| {
+            if let Event::FileRead { result, .. } = event {
+                then(result, cx)
+            }
+        });
+    }
+
+    /// Watches what git doesn't ignore in the folder at `path`, and its git
+    /// directory: `on_change` hears of each batch of changes.
+    pub fn watch(&mut self, path: String, on_change: impl Fn(&mut App) + 'static) {
+        let first = !self.watched.contains_key(&path);
+        self.watched
+            .entry(path.clone())
+            .or_default()
+            .push(std::rc::Rc::new(on_change));
+        if first {
+            self.send(Request::Watch { path, all: false });
+        }
+    }
+
     /// How many uncommitted changes the folder at `path` has.
     pub fn dirty(
         &mut self,
@@ -306,6 +407,12 @@ impl Host {
         }
         self.send(request);
         self.wanted_removals.insert(key, Box::new(then));
+    }
+
+    fn tell_watchers(&self, path: &str, cx: &mut Context<Self>) {
+        for on_change in self.watched.get(path).cloned().unwrap_or_default() {
+            cx.defer(move |cx| on_change(cx));
+        }
     }
 
     /// Stops for good, as for a container that is gone: the link ends, and
@@ -485,6 +592,22 @@ impl Host {
                         self.send(request.clone());
                     }
                 }
+                for (request, waiting) in self.asked.values() {
+                    if !waiting.is_empty() {
+                        self.send(request.clone());
+                    }
+                }
+                for path in self.watched.keys() {
+                    self.send(Request::Watch {
+                        path: path.clone(),
+                        all: false,
+                    });
+                }
+                // What changed while the link was down isn't known: look again.
+                let told: Vec<String> = self.watched.keys().cloned().collect();
+                for path in told {
+                    self.tell_watchers(&path, cx);
+                }
             }
             Message::Failed(generation, why) if generation == self.generation => {
                 self.reconnect(why, cx);
@@ -611,10 +734,25 @@ impl Host {
                 self.branches.insert(path, branch);
             }
             Event::Error { message } => eprintln!("ridged: {message}"),
-            Event::Hello { .. }
-            | Event::DirListing { .. }
-            | Event::Watching { .. }
-            | Event::Changed { .. } => {}
+            Event::Hello { .. } | Event::DirListing { .. } | Event::Watching { .. } => {}
+            Event::Changed { root, .. } => self.tell_watchers(&root, cx),
+            event @ (Event::Changes { .. }
+            | Event::Children { .. }
+            | Event::FileDiff { .. }
+            | Event::FileRead { .. }) => {
+                let key = answer_key(&event).unwrap();
+                if let Some((_, waiting)) = self.asked.remove(&key) {
+                    let mut waiting = waiting.into_iter();
+                    let last = waiting.next_back();
+                    for then in waiting {
+                        let event = event.clone();
+                        cx.defer(move |cx| then(event, cx));
+                    }
+                    if let Some(then) = last {
+                        cx.defer(move |cx| then(event, cx));
+                    }
+                }
+            }
         }
     }
 }

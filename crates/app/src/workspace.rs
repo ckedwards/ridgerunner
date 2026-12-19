@@ -2,9 +2,10 @@
 //! working there, with its terminals, in the workspace's checkout as it is or
 //! in a worktree of its own.
 
+use crate::changes::ChangesView;
 use crate::host::Host;
 use crate::link::{Hop, Target};
-use gpui::{App, Entity};
+use gpui::{App, AppContext, Entity};
 use proto::{AgentState, Container};
 use serde::{Deserialize, Serialize};
 use std::time::Instant;
@@ -127,6 +128,10 @@ pub struct Run {
     pub path: String,
     pub place: Place,
     pub agent: Tab,
+    /// The changes tab, first among the run's tabs.
+    pub changes: Entity<ChangesView>,
+    /// The changes tab is shown, rather than the active one of `tabs`.
+    pub showing_changes: bool,
     pub tabs: Vec<Tab>,
     pub active_tab: usize,
     next_shell: u32,
@@ -225,11 +230,19 @@ impl Workspace {
             colors,
             cx,
         );
+        // On the workspace's host, where the folder is, even for a run in a
+        // container: git there reaches it as quickly.
+        let changes = {
+            let (host, path) = (self.host.clone(), path.clone());
+            cx.new(|cx| ChangesView::new(host, path, cx))
+        };
         let mut run = Run {
             id,
             path,
             place,
             agent,
+            changes,
+            showing_changes: false,
             tabs: Vec::new(),
             active_tab: 0,
             next_shell: 1,
@@ -296,7 +309,14 @@ impl Workspace {
         if let Some(run) = self.runs.get_mut(self.active_run) {
             if index < run.tabs.len() {
                 run.active_tab = index;
+                run.showing_changes = false;
             }
+        }
+    }
+
+    pub fn select_changes(&mut self) {
+        if let Some(run) = self.runs.get_mut(self.active_run) {
+            run.showing_changes = true;
         }
     }
 
@@ -318,6 +338,7 @@ impl Run {
         };
         self.tabs.push(tab);
         self.active_tab = self.tabs.len() - 1;
+        self.showing_changes = false;
     }
 
     pub fn active(&self) -> Option<&Tab> {

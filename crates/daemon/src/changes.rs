@@ -1,0 +1,536 @@
+//! The changes view's side in `ridged`, from the sixth spike: a mode's
+//! changes, the tree of every file with those changes on it, and one file's
+//! diff. Each mode is one `git diff` against its own base, with the
+//! untracked files added, as the design counts them as added.
+//!
+//! | Mode        | git                                   |
+//! |-------------|---------------------------------------|
+//! | Unstaged    | `git diff` (the index)                |
+//! | Uncommitted | `git diff HEAD`                       |
+//! | Branch      | `git diff <merge-base of HEAD, base>` |
+
+use proto::{Change, ChangeSet, Changed, DiffLine, LineKind, Mode, TreeEntry};
+use std::{
+    collections::{HashMap, HashSet},
+    path::{Path, PathBuf},
+    process::{Command, Stdio},
+};
+
+type Result<T> = std::result::Result<T, String>;
+
+/// What the last look at a folder found: the changes, what they're against,
+/// and the tree, for the children and diffs asked for after.
+pub struct Look {
+    /// The commit compared with: none for the index.
+    base: Option<String>,
+    files: Vec<Changed>,
+    untracked: HashSet<String>,
+    tree: Tree,
+}
+
+/// A mode's changes in the checkout or worktree at `path`, and the look kept
+/// for what is asked next. The diff, after the merge-base in Branch mode,
+/// runs alongside the listings of untracked and tracked files.
+pub fn look(path: &str, mode: Mode) -> Result<(ChangeSet, Look)> {
+    let repo = Repo::new(path);
+    let (diffed, untracked, tracked) = std::thread::scope(|scope| {
+        let untracked = scope.spawn(|| repo.list(&["--others", "--exclude-standard"]));
+        let tracked = scope.spawn(|| repo.list(&[]));
+        let diffed = (|| {
+            let (base, against) = match mode {
+                Mode::Unstaged => (None, "the index".to_string()),
+                Mode::Uncommitted => (Some("HEAD".to_string()), "HEAD".to_string()),
+                Mode::Branch => {
+                    let branch = repo
+                        .base_branch()
+                        .ok_or("no base branch: no origin/HEAD, main or master")?;
+                    let out = repo.run(&["merge-base", "HEAD", &branch], &[])?;
+                    (
+                        Some(String::from_utf8_lossy(&out).trim().to_string()),
+                        branch,
+                    )
+                }
+            };
+            let mut args = vec!["diff", "-z", "-M", "--no-ext-diff"];
+            if let Some(base) = &base {
+                args.push(base);
+            }
+            let (status, counts) = std::thread::scope(|scope| {
+                let status = scope.spawn(|| {
+                    let mut a = args.clone();
+                    a.push("--name-status");
+                    repo.run(&a, &[])
+                });
+                let counts = scope.spawn(|| {
+                    let mut a = args.clone();
+                    a.push("--numstat");
+                    repo.run(&a, &[])
+                });
+                (status.join().unwrap(), counts.join().unwrap())
+            });
+            let counts = parse_numstat(&counts?);
+            let files: Vec<Changed> = parse_name_status(&status?)
+                .into_iter()
+                .map(|(path, change)| Changed {
+                    lines: counts.get(&path).copied().flatten(),
+                    path,
+                    change,
+                })
+                .collect();
+            Ok::<_, String>((base, against, files))
+        })();
+        (diffed, untracked.join().unwrap(), tracked.join().unwrap())
+    });
+    let (base, against, mut files) = diffed?;
+    let untracked = untracked?;
+    let tracked = tracked?;
+    files.extend(untracked.iter().map(|file| Changed {
+        lines: count_lines(&repo.path.join(file)).map(|n| (n, 0)),
+        path: file.clone(),
+        change: Change::Added,
+    }));
+    files.sort_by(|a, b| a.path.cmp(&b.path));
+    let mut all = tracked;
+    all.extend(untracked.iter().cloned());
+    let tree = Tree::build(&all, &files);
+    let set = ChangeSet {
+        against,
+        files: files.clone(),
+    };
+    Ok((
+        set,
+        Look {
+            base,
+            files,
+            untracked: untracked.into_iter().collect(),
+            tree,
+        },
+    ))
+}
+
+impl Look {
+    /// A folder's entries, folders first: `""` is the top.
+    pub fn children(&self, folder: &str) -> Result<Vec<TreeEntry>> {
+        let node = match folder {
+            "" => Some(0),
+            folder => self.tree.find(folder),
+        }
+        .ok_or_else(|| format!("{folder} isn't in the tree"))?;
+        Ok(self.tree.nodes[node]
+            .children
+            .iter()
+            .map(|&c| {
+                let n = &self.tree.nodes[c];
+                TreeEntry {
+                    name: n.name.clone(),
+                    dir: n.dir,
+                    change: n.change.clone(),
+                    changed: n.changed,
+                }
+            })
+            .collect())
+    }
+
+    /// One file's diff, as unified diff lines; an untracked file against
+    /// nothing.
+    pub fn diff(&self, path: &str, file: &str) -> Result<Vec<DiffLine>> {
+        let repo = Repo::new(path);
+        let out = if self.untracked.contains(file) {
+            let full = repo.path.join(file);
+            repo.run(
+                &[
+                    "diff",
+                    "--no-ext-diff",
+                    "--no-color",
+                    "--no-index",
+                    "--",
+                    "/dev/null",
+                    &full.to_string_lossy(),
+                ],
+                &[1],
+            )?
+        } else {
+            let mut args = vec!["diff", "--no-ext-diff", "--no-color", "-M"];
+            if let Some(base) = &self.base {
+                args.push(base);
+            }
+            args.push("--");
+            let changed = self.files.iter().find(|f| f.path == file);
+            if let Some(Changed {
+                change: Change::Renamed(from),
+                ..
+            }) = changed
+            {
+                args.push(from);
+            }
+            args.push(file);
+            repo.run(&args, &[])?
+        };
+        Ok(parse_unified(&out))
+    }
+}
+
+/// A file's contents, for viewing, up to 64 MiB.
+pub fn read_file(path: &str) -> Result<String> {
+    const LIMIT: u64 = 64 << 20;
+    let meta = std::fs::metadata(path).map_err(|e| format!("{path}: {e}"))?;
+    if meta.len() > LIMIT {
+        return Err(format!("{path} is over 64 MiB"));
+    }
+    let bytes = std::fs::read(path).map_err(|e| format!("{path}: {e}"))?;
+    if bytes.iter().take(8000).any(|b| *b == 0) {
+        return Err("a binary file".into());
+    }
+    Ok(String::from_utf8_lossy(&bytes).into_owned())
+}
+
+/// Lines in a new file, for its count; none for a binary or a large one.
+fn count_lines(path: &Path) -> Option<u32> {
+    let meta = std::fs::metadata(path).ok()?;
+    if !meta.is_file() || meta.len() > 16 << 20 {
+        return None;
+    }
+    let bytes = std::fs::read(path).ok()?;
+    if bytes.iter().take(8000).any(|b| *b == 0) {
+        return None;
+    }
+    let lines = bytes.iter().filter(|b| **b == b'\n').count();
+    let unterminated = bytes.last().is_some_and(|b| *b != b'\n');
+    Some((lines + unterminated as usize) as u32)
+}
+
+struct Repo {
+    path: PathBuf,
+}
+
+impl Repo {
+    fn new(path: &str) -> Self {
+        let path = PathBuf::from(path);
+        // Absolute, as untracked files are named by their path for
+        // `git diff --no-index`.
+        let path = std::fs::canonicalize(&path).unwrap_or(path);
+        Self { path }
+    }
+
+    /// Runs git, returning stdout; `ok` lists the exit codes that aren't
+    /// failures (`git diff --no-index` exits 1 when files differ).
+    fn run(&self, args: &[&str], ok: &[i32]) -> Result<Vec<u8>> {
+        let output = Command::new("git")
+            .arg("-C")
+            .arg(&self.path)
+            .args(["-c", "core.quotePath=false"])
+            .args(args)
+            .stdin(Stdio::null())
+            .output()
+            .map_err(|e| format!("git: {e}"))?;
+        match output.status.code() {
+            Some(code) if code == 0 || ok.contains(&code) => Ok(output.stdout),
+            _ => Err(format!(
+                "git {}: {}",
+                args.join(" "),
+                String::from_utf8_lossy(&output.stderr).trim()
+            )),
+        }
+    }
+
+    /// `git ls-files`, with `args`.
+    fn list(&self, args: &[&str]) -> Result<Vec<String>> {
+        let mut all = vec!["ls-files", "-z"];
+        all.extend(args);
+        Ok(split_z(&self.run(&all, &[])?))
+    }
+
+    /// The branch a run is compared with: the remote's default branch, as
+    /// `origin/HEAD` names it, else a local `main` or `master`.
+    fn base_branch(&self) -> Option<String> {
+        if let Ok(out) = self.run(
+            &["symbolic-ref", "--short", "refs/remotes/origin/HEAD"],
+            &[],
+        ) {
+            let name = String::from_utf8_lossy(&out).trim().to_string();
+            if !name.is_empty() {
+                return Some(name);
+            }
+        }
+        ["main", "master"]
+            .into_iter()
+            .find(|b| {
+                self.run(
+                    &["rev-parse", "--verify", "-q", &format!("refs/heads/{b}")],
+                    &[],
+                )
+                .is_ok()
+            })
+            .map(String::from)
+    }
+}
+
+fn split_z(bytes: &[u8]) -> Vec<String> {
+    bytes
+        .split(|b| *b == 0)
+        .filter(|s| !s.is_empty())
+        .map(|s| String::from_utf8_lossy(s).into_owned())
+        .collect()
+}
+
+/// `git diff --name-status -z`: a status, then one path, or two for a
+/// rename or copy.
+fn parse_name_status(bytes: &[u8]) -> Vec<(String, Change)> {
+    let mut fields = split_z(bytes).into_iter();
+    let mut files = Vec::new();
+    while let Some(status) = fields.next() {
+        let change = match status.as_bytes().first() {
+            Some(b'A') => Change::Added,
+            Some(b'D') => Change::Deleted,
+            Some(b'R') => Change::Renamed(fields.next().unwrap_or_default()),
+            // A copy: the new path is what's added.
+            Some(b'C') => {
+                fields.next();
+                Change::Added
+            }
+            _ => Change::Modified,
+        };
+        if let Some(path) = fields.next() {
+            files.push((path, change));
+        }
+    }
+    files
+}
+
+/// `git diff --numstat -z`: lines added and removed by path, `-` for a
+/// binary. A rename is `added removed` then an empty path, then the old and
+/// new paths, each ended by a NUL.
+fn parse_numstat(bytes: &[u8]) -> HashMap<String, Option<(u32, u32)>> {
+    let text = String::from_utf8_lossy(bytes);
+    let mut fields = text.split('\0');
+    let mut counts = HashMap::new();
+    while let Some(field) = fields.next() {
+        let mut parts = field.splitn(3, '\t');
+        let (Some(added), Some(removed), Some(path)) = (parts.next(), parts.next(), parts.next())
+        else {
+            continue;
+        };
+        let path = match path {
+            "" => {
+                fields.next();
+                fields.next().unwrap_or_default()
+            }
+            path => path,
+        };
+        let lines = added.parse().ok().zip(removed.parse().ok());
+        counts.insert(path.to_string(), lines);
+    }
+    counts
+}
+
+fn parse_unified(bytes: &[u8]) -> Vec<DiffLine> {
+    let text = String::from_utf8_lossy(bytes);
+    let mut lines = Vec::new();
+    let (mut old, mut new) = (0u32, 0u32);
+    let mut in_hunk = false;
+    let line = |kind, old, new, text: &str| DiffLine {
+        kind,
+        old,
+        new,
+        text: text.to_string(),
+    };
+    for raw in text.lines() {
+        if raw.starts_with("@@") {
+            in_hunk = true;
+            // @@ -a,b +c,d @@
+            let mut parts = raw.split_whitespace().skip(1);
+            let start = |s: Option<&str>| {
+                s.and_then(|s| s.get(1..)?.split(',').next()?.parse::<u32>().ok())
+                    .unwrap_or(0)
+            };
+            old = start(parts.next());
+            new = start(parts.next());
+            lines.push(line(LineKind::Hunk, None, None, raw));
+            continue;
+        }
+        if !in_hunk || raw.starts_with("diff --git") {
+            in_hunk = false;
+            lines.push(line(LineKind::Header, None, None, raw));
+            continue;
+        }
+        let (kind, o, n) = match raw.as_bytes().first() {
+            Some(b'+') => (LineKind::Added, None, Some(new)),
+            Some(b'-') => (LineKind::Removed, Some(old), None),
+            Some(b'\\') => (LineKind::Header, None, None),
+            _ => (LineKind::Context, Some(old), Some(new)),
+        };
+        if o.is_some() {
+            old += 1;
+        }
+        if n.is_some() {
+            new += 1;
+        }
+        lines.push(line(kind, o, n, raw.get(1..).unwrap_or("")));
+    }
+    lines
+}
+
+struct Node {
+    name: String,
+    parent: Option<usize>,
+    children: Vec<usize>,
+    dir: bool,
+    change: Option<Change>,
+    /// Changed files at or below this node.
+    changed: u32,
+}
+
+/// Every tracked and untracked file, deleted files as ghost entries, and
+/// each folder's count of changes below it.
+struct Tree {
+    nodes: Vec<Node>,
+}
+
+impl Tree {
+    /// The tree of `files`, with `changes` on it. Deleted files aren't among
+    /// `files` in every mode, so they're added.
+    fn build(files: &[String], changes: &[Changed]) -> Self {
+        let mut tree = Tree {
+            nodes: vec![Node {
+                name: String::new(),
+                parent: None,
+                children: Vec::new(),
+                dir: true,
+                change: None,
+                changed: 0,
+            }],
+        };
+        let mut index: HashMap<(usize, String), usize> = HashMap::new();
+        let mut insert = |tree: &mut Tree, path: &str| -> usize {
+            let mut at = 0;
+            let mut parts = path.split('/').peekable();
+            while let Some(part) = parts.next() {
+                let dir = parts.peek().is_some();
+                at = match index.get(&(at, part.to_string())) {
+                    Some(&child) => child,
+                    None => {
+                        let child = tree.nodes.len();
+                        tree.nodes.push(Node {
+                            name: part.to_string(),
+                            parent: Some(at),
+                            children: Vec::new(),
+                            dir,
+                            change: None,
+                            changed: 0,
+                        });
+                        tree.nodes[at].children.push(child);
+                        index.insert((at, part.to_string()), child);
+                        child
+                    }
+                };
+            }
+            at
+        };
+        for file in files {
+            insert(&mut tree, file);
+        }
+        for changed in changes {
+            let node = insert(&mut tree, &changed.path);
+            tree.nodes[node].change = Some(changed.change.clone());
+            let mut at = Some(node);
+            while let Some(n) = at {
+                tree.nodes[n].changed += 1;
+                at = tree.nodes[n].parent;
+            }
+        }
+        // Folders first, then by name.
+        let order: Vec<(bool, String)> = tree
+            .nodes
+            .iter()
+            .map(|n| (!n.dir, n.name.clone()))
+            .collect();
+        for node in &mut tree.nodes {
+            node.children.sort_by(|a, b| order[*a].cmp(&order[*b]));
+        }
+        tree
+    }
+
+    fn find(&self, path: &str) -> Option<usize> {
+        let mut at = 0;
+        for part in path.split('/') {
+            at = *self.nodes[at]
+                .children
+                .iter()
+                .find(|&&c| self.nodes[c].name == part)?;
+        }
+        Some(at)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn name_status() {
+        let files = parse_name_status(b"M\0a.rs\0R087\0old.rs\0new.rs\0D\0gone\0A\0added\0");
+        assert_eq!(files.len(), 4);
+        assert_eq!(
+            files[1],
+            ("new.rs".into(), Change::Renamed("old.rs".into()))
+        );
+        assert_eq!(files[2].1, Change::Deleted);
+    }
+
+    #[test]
+    fn numstat() {
+        let counts = parse_numstat(b"3\t1\ta.rs\0-\t-\tbin.png\x002\t0\t\0old.rs\0new.rs\0");
+        assert_eq!(counts["a.rs"], Some((3, 1)));
+        assert_eq!(counts["bin.png"], None);
+        assert_eq!(counts["new.rs"], Some((2, 0)));
+    }
+
+    #[test]
+    fn unified() {
+        let lines = parse_unified(
+            b"diff --git a/x b/x\n--- a/x\n+++ b/x\n@@ -3,2 +3,3 @@ fn\n a\n-b\n+c\n+d\n",
+        );
+        let body: Vec<_> = lines
+            .iter()
+            .filter(|l| l.kind != LineKind::Header)
+            .collect();
+        assert_eq!(body[0].kind, LineKind::Hunk);
+        assert_eq!((body[1].old, body[1].new), (Some(3), Some(3)));
+        assert_eq!((body[2].kind, body[2].old), (LineKind::Removed, Some(4)));
+        assert_eq!((body[4].kind, body[4].new), (LineKind::Added, Some(5)));
+    }
+
+    #[test]
+    fn the_tree_has_ghosts_and_counts() {
+        let files = ["a/x.rs", "a/y.rs", "top.md"].map(String::from);
+        let changed = |path: &str, change| Changed {
+            path: path.into(),
+            change,
+            lines: None,
+        };
+        let changes = [
+            changed("a/y.rs", Change::Modified),
+            changed("c/gone.rs", Change::Deleted),
+        ];
+        let tree = Tree::build(&files, &changes);
+        assert_eq!(tree.nodes[0].changed, 2);
+        let look = Look {
+            base: None,
+            files: changes.to_vec(),
+            untracked: HashSet::new(),
+            tree,
+        };
+        let top: Vec<_> = look
+            .children("")
+            .unwrap()
+            .into_iter()
+            .map(|e| (e.name, e.changed))
+            .collect();
+        assert_eq!(
+            top,
+            [("a".into(), 1), ("c".into(), 1), ("top.md".into(), 0)]
+        );
+        let c = look.children("c").unwrap();
+        assert_eq!(c[0].change, Some(Change::Deleted));
+    }
+}

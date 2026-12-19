@@ -30,6 +30,17 @@ pub struct Theme {
     pub done: Hsla,
     pub idle: Hsla,
     pub error: Hsla,
+    /// Changes: the letters in the tree, and a diff's lines.
+    pub added: Hsla,
+    pub modified: Hsla,
+    pub deleted: Hsla,
+    pub renamed: Hsla,
+    /// A folder with changes below it.
+    pub folder: Hsla,
+    pub added_bg: Hsla,
+    pub deleted_bg: Hsla,
+    /// The selected row.
+    pub select: Hsla,
     pub terminal: Colors,
 }
 
@@ -70,6 +81,14 @@ impl Theme {
             done: c(0x7fbf6a),
             idle: c(0x5c6370),
             error: c(0xe06c75),
+            added: c(0x98c379),
+            modified: c(0xe5c07b),
+            deleted: c(0xe06c75),
+            renamed: c(0x61afef),
+            folder: c(0xd7b98a),
+            added_bg: gpui::hsla(101. / 360., 0.4, 0.58, 0.12),
+            deleted_bg: gpui::hsla(355. / 360., 0.65, 0.65, 0.13),
+            select: c(0x2d3a52),
             terminal: Colors {
                 foreground: rgb8(0xc9d1d9),
                 background: rgb8(0x16181c),
@@ -101,6 +120,14 @@ impl Theme {
             done: c(0x3f8f3a),
             idle: c(0x9aa1ab),
             error: c(0xcf3b4a),
+            added: c(0x1a7f37),
+            modified: c(0x9a6700),
+            deleted: c(0xcf222e),
+            renamed: c(0x0550ae),
+            folder: c(0x8a5a00),
+            added_bg: gpui::hsla(130. / 360., 0.6, 0.45, 0.13),
+            deleted_bg: gpui::hsla(355. / 360., 0.75, 0.55, 0.12),
+            select: c(0xdbe7fb),
             terminal: Colors {
                 foreground: rgb8(0x24292f),
                 background: rgb8(0xffffff),
