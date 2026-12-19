@@ -2,19 +2,21 @@
 //! title bar. A change applies at once and is saved with the state.
 
 use super::*;
-use crate::state::{SCROLLBACKS, ThemeChoice};
+use crate::state::{Appearance, SCROLLBACKS};
+use crate::theme::Pair;
 
 /// The rows, in order, for the keys.
 const THEME: usize = 0;
-const SOUNDS: usize = 1;
-const SCROLLBACK: usize = 2;
-const CLAUDE: usize = 3;
-const SSH_AGENT: usize = 4;
-const GH: usize = 5;
-const WORKTREE: usize = 6;
-const ROWS: usize = 7;
+const APPEARANCE: usize = 1;
+const SOUNDS: usize = 2;
+const SCROLLBACK: usize = 3;
+const CLAUDE: usize = 4;
+const SSH_AGENT: usize = 5;
+const GH: usize = 6;
+const WORKTREE: usize = 7;
+const ROWS: usize = 8;
 
-const THEMES: [ThemeChoice; 3] = [ThemeChoice::System, ThemeChoice::Light, ThemeChoice::Dark];
+const APPEARANCES: [Appearance; 3] = [Appearance::System, Appearance::Light, Appearance::Dark];
 const WORKTREES: [Option<bool>; 3] = [None, Some(false), Some(true)];
 
 impl Root {
@@ -23,14 +25,28 @@ impl Root {
         cx.notify();
     }
 
-    /// The theme the setting picks: the system's light or dark, or one.
+    /// The theme the settings pick: of the chosen pair, the one for the
+    /// system's appearance, or the light or dark one.
     pub(super) fn apply_theme(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let theme = match self.theme_choice {
-            ThemeChoice::System => Theme::for_appearance(window.appearance()),
-            ThemeChoice::Light => Theme::light(),
-            ThemeChoice::Dark => Theme::dark(),
+        let pair = self.theme_pair;
+        let theme = match self.appearance {
+            Appearance::System => Theme::for_appearance(pair, window.appearance()),
+            Appearance::Light => Theme::new(pair, false),
+            Appearance::Dark => Theme::new(pair, true),
         };
         cx.set_global(theme);
+        cx.set_global(browser::Palette {
+            bg: theme.bg,
+            raised: theme.raised,
+            hover: theme.hover,
+            border: theme.border,
+            text: theme.text,
+            bright: theme.bright,
+            accent: theme.accent,
+            select: theme.select,
+            error: theme.error,
+            cursor: theme.blaze,
+        });
         theme.apply_to_components(Some(window), cx);
         self.engine.update(cx, |e, _| e.set_dark(theme.dark));
         for host in self.hosts.clone() {
@@ -49,7 +65,11 @@ impl Root {
     ) {
         match row {
             THEME => {
-                self.theme_choice = THEMES[index % THEMES.len()];
+                self.theme_pair = Pair::ALL[index % Pair::ALL.len()];
+                self.apply_theme(window, cx);
+            }
+            APPEARANCE => {
+                self.appearance = APPEARANCES[index % APPEARANCES.len()];
                 self.apply_theme(window, cx);
             }
             SOUNDS => self.sounds = !self.sounds,
@@ -77,12 +97,12 @@ impl Root {
     ) {
         let moved = |at: usize, n: usize| (at as isize + step).rem_euclid(n as isize) as usize;
         let index = match row {
-            THEME => moved(
-                THEMES
-                    .iter()
-                    .position(|c| *c == self.theme_choice)
+            THEME => moved(self.theme_pair as usize, Pair::ALL.len()),
+            APPEARANCE => moved(
+                (APPEARANCES.iter())
+                    .position(|c| *c == self.appearance)
                     .unwrap_or(0),
-                3,
+                APPEARANCES.len(),
             ),
             SCROLLBACK => {
                 let at = SCROLLBACKS
@@ -199,10 +219,11 @@ impl Root {
                 )
                 .child(div().text_color(t.text).child(label))
         };
-        let theme_at = THEMES
-            .iter()
-            .position(|c| *c == self.theme_choice)
+        let appearance_at = (APPEARANCES.iter())
+            .position(|c| *c == self.appearance)
             .unwrap_or(0);
+        let pairs = Pair::ALL.map(Pair::label);
+        let (dark_name, light_name) = self.theme_pair.names();
         let scroll_at = SCROLLBACKS
             .iter()
             .position(|s| *s == self.scrollback)
@@ -216,10 +237,25 @@ impl Root {
             .child(dialog_title(&t, "Settings"))
             .child(row(THEME, "Theme", cx).child(segment(
                 THEME,
-                &["System", "Light", "Dark"],
-                theme_at,
+                &pairs,
+                self.theme_pair as usize,
                 cx,
             )))
+            .child(
+                row(APPEARANCE, "Appearance", cx)
+                    .child(segment(
+                        APPEARANCE,
+                        &["System", "Light", "Dark"],
+                        appearance_at,
+                        cx,
+                    ))
+                    .child(
+                        div()
+                            .text_size(px(12.))
+                            .text_color(t.faint)
+                            .child(format!("{dark_name} and {light_name}")),
+                    ),
+            )
             .child(row(SOUNDS, "Sounds", cx).child(check(
                 SOUNDS,
                 self.sounds,

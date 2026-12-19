@@ -3,6 +3,7 @@
 //! ids, which name their sessions, so a launch attaches to the sessions
 //! `ridged` kept.
 
+use crate::theme::Pair;
 use crate::workspace::Credentials;
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
@@ -21,8 +22,12 @@ pub struct State {
     /// until settings can.
     #[serde(default = "on")]
     pub sounds: bool,
+    /// Which pair of themes.
     #[serde(default)]
-    pub theme: ThemeChoice,
+    pub theme: Pair,
+    /// Which of the pair: the system's, or one chosen.
+    #[serde(default)]
+    pub appearance: Appearance,
     /// Lines each new terminal keeps.
     #[serde(default = "scrollback")]
     pub scrollback: u32,
@@ -40,7 +45,8 @@ impl Default for State {
             recent: Vec::new(),
             close_removes_worktree: None,
             sounds: true,
-            theme: ThemeChoice::System,
+            theme: Pair::House,
+            appearance: Appearance::System,
             scrollback: scrollback(),
             container: Credentials::default(),
         }
@@ -50,7 +56,7 @@ impl Default for State {
 /// Light or dark: the system's, or one chosen.
 #[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Debug, Default)]
 #[serde(rename_all = "lowercase")]
-pub enum ThemeChoice {
+pub enum Appearance {
     #[default]
     System,
     Light,
@@ -295,7 +301,8 @@ mod tests {
         for state in [empty, State::default()] {
             assert!(state.sounds);
             assert_eq!(state.scrollback, 10_000);
-            assert_eq!(state.theme, ThemeChoice::System);
+            assert_eq!(state.theme, Pair::House);
+            assert_eq!(state.appearance, Appearance::System);
             assert_eq!(state.container, Credentials::default());
             assert_eq!(state.close_removes_worktree, None);
         }

@@ -12,6 +12,7 @@ mod changes;
 mod file;
 mod host;
 mod link;
+mod look;
 mod markdown;
 mod state;
 mod theme;
@@ -67,25 +68,29 @@ fn main() {
     let daemon = Arc::new(daemon().unwrap_or_else(|e| fail(e)));
     let state = state::load();
 
-    application().run(move |cx: &mut App| {
-        gpui_kit::init(cx);
-        file::bind_keys(cx);
-        let theme = Theme::for_appearance(cx.window_appearance());
-        cx.set_global(theme);
-        theme.apply_to_components(None, cx);
-        let bounds = Bounds::centered(None, size(px(1440.), px(900.)), cx);
-        // Through gpui-kit, whose root view the editor's inputs need.
-        gpui_kit::open_window(
-            WindowOptions {
-                window_bounds: Some(WindowBounds::Windowed(bounds)),
-                app_id: Some("ridgerunner".into()),
-                ..Default::default()
-            },
-            cx,
-            move |window, cx| cx.new(|cx| Root::new(state, places, daemon, window, cx)),
-        )
-        .detach_and_log_err(cx);
-        cx.on_window_closed(|cx, _| cx.quit()).detach();
-        cx.activate(true);
-    });
+    application()
+        .with_assets(look::Assets)
+        .run(move |cx: &mut App| {
+            gpui_kit::init(cx);
+            file::bind_keys(cx);
+            theme::load_fonts(cx);
+            // The window applies the setting; this is for until it opens.
+            let theme = Theme::for_appearance(state.theme, cx.window_appearance());
+            cx.set_global(theme);
+            theme.apply_to_components(None, cx);
+            let bounds = Bounds::centered(None, size(px(1440.), px(900.)), cx);
+            // Through gpui-kit, whose root view the editor's inputs need.
+            gpui_kit::open_window(
+                WindowOptions {
+                    window_bounds: Some(WindowBounds::Windowed(bounds)),
+                    app_id: Some("ridgerunner".into()),
+                    ..Default::default()
+                },
+                cx,
+                move |window, cx| cx.new(|cx| Root::new(state, places, daemon, window, cx)),
+            )
+            .detach_and_log_err(cx);
+            cx.on_window_closed(|cx, _| cx.quit()).detach();
+            cx.activate(true);
+        });
 }

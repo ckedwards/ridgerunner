@@ -481,7 +481,8 @@ impl ChangesView {
                     .flex()
                     .items_center()
                     .whitespace_nowrap()
-                    .font_family(mono())
+                    .font_family(crate::theme::mono())
+                    .font_features(gpui::FontFeatures::disable_ligatures())
                     .text_size(px(12.5))
                     .when_some(bg, |d, bg| d.bg(bg))
                     .child(number(line.old))
@@ -757,11 +758,4 @@ fn change_color(t: &Theme, change: &Change) -> gpui::Hsla {
         Change::Deleted => t.deleted,
         Change::Renamed(_) => t.renamed,
     }
-}
-
-/// The terminal's font, for diffs: `RIDGE_FONT`, else a common monospace.
-pub fn mono() -> SharedString {
-    std::env::var("RIDGE_FONT")
-        .unwrap_or_else(|_| "JetBrainsMono Nerd Font".into())
-        .into()
 }

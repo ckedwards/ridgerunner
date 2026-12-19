@@ -1,9 +1,10 @@
 // Ridgerunner's markdown page: highlights code, draws mermaid diagrams in the
-// app's color scheme, follows links within the page, and takes the app's
-// updates in place (`ridgeShow`), so the scroll position is kept.
+// app's theme, follows links within the page, and takes the app's updates in
+// place, so the scroll position is kept: the markdown (`ridgeShow`) and the
+// theme (`ridgeTheme`).
 (function () {
   "use strict";
-  const dark = matchMedia("(prefers-color-scheme: dark)");
+  const theme = (name) => getComputedStyle(document.documentElement).getPropertyValue(name).trim();
 
   function diagrams() {
     if (!window.mermaid) return;
@@ -17,7 +18,18 @@
     mermaid.initialize({
       startOnLoad: false,
       securityLevel: "strict",
-      theme: dark.matches ? "dark" : "default",
+      theme: "base",
+      themeVariables: {
+        darkMode: theme("color-scheme") === "dark",
+        background: theme("--bg"),
+        primaryColor: theme("--subtle"),
+        primaryTextColor: theme("--text"),
+        primaryBorderColor: theme("--border"),
+        lineColor: theme("--muted"),
+        secondaryColor: theme("--bg"),
+        tertiaryColor: theme("--bg"),
+        fontFamily: '"Atkinson Hyperlegible Next", sans-serif',
+      },
     });
     mermaid.run({ nodes: blocks }).catch(() => {});
   }
@@ -36,6 +48,11 @@
     draw();
   };
 
+  window.ridgeTheme = function (css) {
+    document.getElementById("ridge-theme").textContent = css;
+    diagrams();
+  };
+
   // Every other link opens a tab in the run (`<base target="_blank">`).
   document.addEventListener("click", (event) => {
     const link = event.target.closest('a[href^="#"]');
@@ -45,6 +62,5 @@
     if (target) target.scrollIntoView();
   });
 
-  dark.addEventListener("change", diagrams);
   document.addEventListener("DOMContentLoaded", draw);
 })();

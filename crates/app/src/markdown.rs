@@ -12,8 +12,8 @@ use std::path::{Path, PathBuf};
 
 use pulldown_cmark::{CodeBlockKind, Event, Options, Parser, Tag, TagEnd, html};
 
-/// The page's assets, written beside it.
-const ASSETS: [(&str, &[u8]); 6] = [
+/// The page's assets, written beside it, with the fonts in `fonts/`.
+const ASSETS: [(&str, &[u8]); 4] = [
     (
         "markdown.css",
         include_bytes!("../assets/markdown/markdown.css"),
@@ -25,14 +25,6 @@ const ASSETS: [(&str, &[u8]); 6] = [
     (
         "highlight.min.js",
         include_bytes!("../assets/markdown/highlight.min.js"),
-    ),
-    (
-        "hljs-github.min.css",
-        include_bytes!("../assets/markdown/hljs-github.min.css"),
-    ),
-    (
-        "hljs-github-dark.min.css",
-        include_bytes!("../assets/markdown/hljs-github-dark.min.css"),
     ),
     (
         "mermaid.min.js",
@@ -172,14 +164,16 @@ impl Pages {
         }
     }
 
-    /// Writes the page for the markdown file at `path`, showing `body`, and
-    /// gives its URL. Relative links and images resolve in `folder`, the
-    /// file's folder, when it is on this machine.
+    /// Writes the page for the markdown file at `path`, showing `body` in
+    /// the theme `css` gives (`Theme::page_css`), and gives its URL. Relative
+    /// links and images resolve in `folder`, the file's folder, when it is on
+    /// this machine.
     pub fn write(
         &mut self,
         path: &str,
         folder: Option<&str>,
         body: &str,
+        css: &str,
     ) -> std::io::Result<String> {
         self.assets()?;
         let page = self
@@ -196,12 +190,11 @@ impl Pages {
 <html>
 <head>
 <meta charset="utf-8">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src file:; style-src file: 'unsafe-inline'; img-src file: http: https: data:">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src file:; style-src file: 'unsafe-inline'; font-src file:; img-src file: http: https: data:">
 <base href="{base}" target="_blank">
 <title>{title}</title>
 <link rel="stylesheet" href="{assets}markdown.css">
-<link rel="stylesheet" href="{assets}hljs-github.min.css" media="(prefers-color-scheme: light)">
-<link rel="stylesheet" href="{assets}hljs-github-dark.min.css" media="(prefers-color-scheme: dark)">
+<style id="ridge-theme">{css}</style>
 <script src="{assets}highlight.min.js"></script>
 <script src="{assets}mermaid.min.js"></script>
 <script src="{assets}markdown.js"></script>
@@ -223,10 +216,23 @@ impl Pages {
             for (name, bytes) in ASSETS {
                 std::fs::write(self.dir.join(name), bytes)?;
             }
+            let fonts = self.dir.join("fonts");
+            std::fs::create_dir_all(&fonts)?;
+            for (name, bytes) in crate::theme::FONTS {
+                std::fs::write(fonts.join(name), bytes)?;
+            }
             self.written = true;
         }
         Ok(())
     }
+}
+
+/// The script that restyles a page already open in the theme `css` gives.
+pub fn theme_script(css: &str) -> String {
+    format!(
+        "window.ridgeTheme && window.ridgeTheme({})",
+        serde_json::to_string(css).unwrap_or_default()
+    )
 }
 
 /// The script that shows `body` in a page already open, keeping its scroll.

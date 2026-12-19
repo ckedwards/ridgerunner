@@ -1,37 +1,33 @@
-/* Ridgerunner's markdown page: close to GitHub's, light and dark. */
+/* Ridgerunner's markdown page: laid out close to GitHub's, in the app's theme,
+   which the app sets in the page as variables (`#ridge-theme`) and changes in
+   place. The values here are the house light theme's, for before it does. */
+@font-face { font-family: "Atkinson Hyperlegible Next"; font-weight: 400; src: url("fonts/atkinson-hyperlegible-next-400-normal.ttf"); }
+@font-face { font-family: "Atkinson Hyperlegible Next"; font-weight: 600; src: url("fonts/atkinson-hyperlegible-next-600-normal.ttf"); }
+@font-face { font-family: "JetBrains Mono"; font-weight: 400; src: url("fonts/jetbrains-mono-400-normal.ttf"); }
+@font-face { font-family: "JetBrains Mono"; font-weight: 400; font-style: italic; src: url("fonts/jetbrains-mono-400-italic.ttf"); }
+@font-face { font-family: "JetBrains Mono"; font-weight: 700; src: url("fonts/jetbrains-mono-700-normal.ttf"); }
 :root {
-  color-scheme: light dark;
-  --text: #1f2328;
-  --muted: #59636e;
-  --bg: #ffffff;
-  --subtle: #f6f8fa;
-  --border: #d1d9e0;
-  --link: #0969da;
-  --code: rgba(129, 139, 152, 0.12);
-}
-@media (prefers-color-scheme: dark) {
-  :root {
-    --text: #f0f6fc;
-    --muted: #9198a1;
-    --bg: #0d1117;
-    --subtle: #151b23;
-    --border: #3d444d;
-    --link: #4493f8;
-    --code: rgba(101, 108, 118, 0.2);
-  }
+  color-scheme: light;
+  --bg: #fbfcfd;
+  --subtle: #ffffff;
+  --border: #d3dbe2;
+  --text: #22303c;
+  --bright: #0c1722;
+  --muted: #5f6f80;
+  --link: #2468a8;
 }
 html { background: var(--bg); }
 body {
   margin: 0;
   color: var(--text);
   background: var(--bg);
-  font: 16px/1.5 -apple-system, "Segoe UI", "Noto Sans", Helvetica, Arial, sans-serif;
+  font: 16px/1.55 "Atkinson Hyperlegible Next", system-ui, sans-serif;
 }
 .markdown-body { max-width: 860px; margin: 0 auto; padding: 24px 32px 64px; word-wrap: break-word; }
 .markdown-body > :first-child { margin-top: 0; }
 a { color: var(--link); text-decoration: none; }
 a:hover { text-decoration: underline; }
-h1, h2, h3, h4, h5, h6 { margin: 24px 0 16px; font-weight: 600; line-height: 1.25; }
+h1, h2, h3, h4, h5, h6 { margin: 24px 0 16px; font-weight: 600; line-height: 1.25; color: var(--bright); }
 h1 { font-size: 2em; padding-bottom: 0.3em; border-bottom: 1px solid var(--border); }
 h2 { font-size: 1.5em; padding-bottom: 0.3em; border-bottom: 1px solid var(--border); }
 h3 { font-size: 1.25em; }
@@ -47,14 +43,34 @@ li:has(> input[type="checkbox"]) { list-style: none; }
 hr { height: 0.25em; margin: 24px 0; padding: 0; border: 0; background: var(--border); }
 img { max-width: 100%; }
 code, pre {
-  font: 85%/1.45 ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, "Liberation Mono", monospace;
+  font: 85%/1.45 "JetBrains Mono", ui-monospace, monospace;
+  font-variant-ligatures: none;
 }
-code { padding: 0.2em 0.4em; border-radius: 6px; background: var(--code); }
-pre { padding: 16px; overflow: auto; border-radius: 6px; background: var(--subtle); }
-pre code, pre code.hljs { padding: 0; background: transparent; font-size: 100%; }
-pre.mermaid { background: transparent; text-align: center; }
+code { padding: 0.2em 0.4em; border-radius: 6px; background: var(--subtle); border: 1px solid var(--border); }
+pre { padding: 16px; overflow: auto; border-radius: 6px; background: var(--subtle); border: 1px solid var(--border); }
+pre code, pre code.hljs { padding: 0; border: 0; background: transparent; font-size: 100%; }
+pre.mermaid { background: transparent; border: 0; text-align: center; }
 table { border-collapse: collapse; display: block; width: max-content; max-width: 100%; overflow: auto; }
 th, td { padding: 6px 13px; border: 1px solid var(--border); }
 th { font-weight: 600; }
 tr:nth-child(2n) { background: var(--subtle); }
 .footnotes { font-size: 12px; color: var(--muted); border-top: 1px solid var(--border); }
+
+/* Code, in the theme's colors, which follow its terminal's. */
+.hljs { color: var(--text); }
+.hljs-comment, .hljs-quote, .hljs-meta { color: var(--s-comment); font-style: italic; }
+.hljs-keyword, .hljs-selector-tag, .hljs-doctag, .hljs-meta .hljs-keyword { color: var(--s-keyword); }
+.hljs-string, .hljs-meta .hljs-string { color: var(--s-string); }
+.hljs-regexp, .hljs-char.escape_, .hljs-symbol, .hljs-subst, .hljs-template-variable { color: var(--s-escape); }
+.hljs-number, .hljs-literal, .hljs-attr, .hljs-attribute, .hljs-selector-attr { color: var(--s-number); }
+.hljs-title, .hljs-title.function_, .hljs-name, .hljs-selector-id, .hljs-tag { color: var(--s-function); }
+.hljs-type, .hljs-built_in, .hljs-title.class_, .hljs-selector-class, .hljs-variable.constant_ { color: var(--s-type); }
+.hljs-variable.language_, .hljs-template-tag { color: var(--s-variable); }
+.hljs-property, .hljs-params { color: var(--s-property); }
+.hljs-punctuation, .hljs-operator { color: var(--s-punctuation); }
+.hljs-section { color: var(--s-title); font-weight: 700; }
+.hljs-link { color: var(--s-link); }
+.hljs-addition { color: var(--added); background: var(--added-bg); }
+.hljs-deletion { color: var(--deleted); background: var(--deleted-bg); }
+.hljs-emphasis { font-style: italic; }
+.hljs-strong { font-weight: 700; }

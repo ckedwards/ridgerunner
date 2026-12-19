@@ -18,8 +18,9 @@ use crate::{
     changes::{ChangesView, OpenFile},
     host::{AgentChanged, Branches, BrowserCall, ConversationChanged, Host},
     link::{Daemon, Target, parse_place},
-    state::{self, SavedRun, SavedWorkspace, State, ThemeChoice},
-    theme::Theme,
+    look,
+    state::{self, Appearance, SavedRun, SavedWorkspace, State},
+    theme::{self, Theme},
     workspace::{
         Credentials, Pending, Place as RunPlace, Run, RunState, Tab, Workspace, agent_command,
         container_target,
@@ -63,8 +64,10 @@ pub struct Root {
     close_removes_worktree: Option<bool>,
     /// Sounds for runs off screen that need you or finish.
     sounds: bool,
-    /// Light or dark, or the system's.
-    theme_choice: ThemeChoice,
+    /// Which pair of themes.
+    theme_pair: theme::Pair,
+    /// Which of the pair: the system's, or one chosen.
+    appearance: Appearance,
     /// Lines each new terminal keeps.
     scrollback: u32,
     /// What a new worktree's container gets, to start.
@@ -160,7 +163,7 @@ impl Root {
         .detach();
         // Follow the system between light and dark.
         cx.observe_window_appearance(window, |this, window, cx| {
-            if this.theme_choice == ThemeChoice::System {
+            if this.appearance == Appearance::System {
                 this.apply_theme(window, cx);
             }
         })
@@ -192,7 +195,8 @@ impl Root {
             closing: None,
             close_removes_worktree: state.close_removes_worktree,
             sounds: state.sounds,
-            theme_choice: state.theme,
+            theme_pair: state.theme,
+            appearance: state.appearance,
             scrollback: state.scrollback,
             container_defaults: state.container,
             settings: None,
@@ -210,11 +214,7 @@ impl Root {
         };
         // The settings, before any terminal opens.
         term::set_scrollback_lines(root.scrollback as usize);
-        if root.theme_choice != ThemeChoice::System {
-            root.apply_theme(window, cx);
-        }
-        let dark = Theme::get(cx).dark;
-        root.engine.update(cx, |e, _| e.set_dark(dark));
+        root.apply_theme(window, cx);
         let colors = Theme::get(cx).terminal;
         for saved in state.workspaces {
             let Ok(target) = Target::parse(&saved.target) else {
@@ -347,7 +347,8 @@ impl Root {
             recent: self.recent.clone(),
             close_removes_worktree: self.close_removes_worktree,
             sounds: self.sounds,
-            theme: self.theme_choice,
+            theme: self.theme_pair,
+            appearance: self.appearance,
             scrollback: self.scrollback,
             container: self.container_defaults,
         });
@@ -1383,6 +1384,15 @@ impl Root {
             .iter()
             .map(|ws| ws.attention(cx))
             .fold((0, false), |(n, d), (wn, wd)| (n + wn, d || wd));
+        bar = bar.child(
+            div()
+                .flex_none()
+                .flex()
+                .items_center()
+                .pl(px(12.))
+                .pr(px(10.))
+                .child(look::mark(t)),
+        );
         let mut overview = div()
             .id("overview")
             .flex_none()
@@ -1545,7 +1555,9 @@ impl Root {
                     .px(px(8.))
                     .py(px(2.))
                     .rounded(px(4.))
-                    .text_size(px(12.5))
+                    .text_size(px(12.))
+                    .font_family(theme::mono())
+                    .font_features(gpui::FontFeatures::disable_ligatures())
                     .text_color(if selected { t.bright } else { t.muted })
                     .when(selected, |d| d.bg(t.raised))
                     .child(state_dot(t, state))
@@ -1803,6 +1815,7 @@ impl Render for Root {
         div()
             .relative()
             .size_full()
+            .font_family(theme::UI_FONT)
             .child(body)
             .children(self.new_run_dialog(&t, cx))
             .children(self.add_workspace_dialog(&t, cx))
@@ -1878,7 +1891,7 @@ impl Root {
             return root.child(self.overview(&t, cx));
         }
         let Some(ws) = self.workspace() else {
-            return root;
+            return root.child(look::empty(&t, 1.3, div()));
         };
         let trouble = (ws.host.read(cx).trouble()).or_else(|| {
             let run = ws.run()?;
@@ -1904,13 +1917,13 @@ impl Root {
         }
         let Some(run) = ws.run() else {
             // Added, with no run started yet.
-            return root.child(
+            return root.child(look::empty(
+                &t,
+                2.1,
                 div()
-                    .flex_1()
                     .flex()
                     .flex_col()
                     .items_center()
-                    .justify_center()
                     .gap(px(10.))
                     .text_color(t.muted)
                     .children(ws.pending.iter().map(|p| {
@@ -1925,7 +1938,7 @@ impl Root {
                     }))
                     .when(ws.pending.is_empty(), |d| d.child("No runs here yet."))
                     .child(add_run_button(&t, "Start a run ›", cx)),
-            );
+            ));
         };
         let content = match (run.showing_changes, run.active()) {
             (true, _) => div().size_full().child(run.changes.clone()),
@@ -1970,6 +1983,9 @@ impl Root {
                 let (state, since) = run.state(cx);
                 rows.push((state, since, w, r));
             }
+        }
+        if rows.is_empty() {
+            return look::empty(t, 0.7, div().text_color(t.muted).child("No runs yet"));
         }
         let order = [
             RunState::NeedsYou,
@@ -2040,11 +2056,10 @@ impl Root {
                     .gap(px(8.))
                     .max_w(px(900.))
                     .child(
-                        div()
-                            .text_size(px(12.))
+                        heading(&format!("{} · {}", state.label(), group.len()))
+                            .text_size(px(13.))
                             .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(t.muted)
-                            .child(format!("{} · {}", state.label(), group.len())),
+                            .text_color(t.muted),
                     )
                     .child(list),
             );
@@ -2102,13 +2117,7 @@ impl Root {
             .border_color(t.border)
             .rounded(px(10.))
             .shadow_lg()
-            .child(
-                div()
-                    .text_size(px(15.))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(t.bright)
-                    .child(format!("New run in {}", ws.name)),
-            )
+            .child(dialog_title(t, &format!("New run in {}", ws.name)))
             .child(
                 option(
                     "new-worktree",
@@ -2214,7 +2223,7 @@ impl Root {
                             true => div().text_color(t.faint).child("feat/…"),
                             false => div().text_color(t.bright).child(dialog.name.clone()),
                         })
-                        .child(div().w(px(1.)).h(px(16.)).bg(t.bright)),
+                        .child(look::cursor(&t)),
                 );
         }
         if dialog.busy && ws.devcontainer && !dialog.worktree {
@@ -2326,7 +2335,7 @@ impl Root {
                     .child("~/code/app, devbox:/srv/api, docker:web:/workspace"),
                 false => div().text_color(t.bright).child(dialog.text.clone()),
             })
-            .child(div().w(px(1.)).h(px(16.)).bg(t.bright));
+            .child(look::cursor(&t));
         let status = match (&dialog.error, dialog.busy) {
             (Some(e), _) => Some(
                 div()
@@ -2353,13 +2362,7 @@ impl Root {
             .border_color(t.border)
             .rounded(px(10.))
             .shadow_lg()
-            .child(
-                div()
-                    .text_size(px(15.))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(t.bright)
-                    .child("Add a workspace"),
-            )
+            .child(dialog_title(t, "Add a workspace"))
             .child(field)
             .children(status)
             .when(!recent.is_empty(), |d| {
@@ -3124,12 +3127,18 @@ fn dialog_card(t: &Theme, width: f32) -> Div {
         .shadow_lg()
 }
 
-fn dialog_title(t: &Theme, title: &str) -> Div {
+/// A heading of the app's own: National Park, in capitals.
+fn heading(text: &str) -> Div {
     div()
-        .text_size(px(15.))
-        .font_weight(FontWeight::SEMIBOLD)
+        .font_family(theme::HEADING_FONT)
+        .child(text.to_uppercase())
+}
+
+fn dialog_title(t: &Theme, title: &str) -> Div {
+    heading(title)
+        .text_size(px(17.))
+        .font_weight(FontWeight::EXTRA_BOLD)
         .text_color(t.bright)
-        .child(title.to_string())
 }
 
 /// A dialog's card over the dimmed window.
@@ -3195,9 +3204,9 @@ fn button(t: &Theme, id: &'static str, label: &'static str, primary: bool) -> St
         .cursor_pointer()
         .border_1()
         .when(primary, |d| {
-            d.bg(t.accent)
-                .border_color(t.accent)
-                .text_color(gpui::white())
+            // The background holds its contrast with the accent in every
+            // theme, light accents and dark.
+            d.bg(t.accent).border_color(t.accent).text_color(t.bg)
         })
         .when(!primary, |d| {
             d.border_color(t.border)
@@ -3246,7 +3255,7 @@ fn badges(t: &Theme, need: usize, done: bool) -> Vec<AnyElement> {
                 .px(px(4.))
                 .rounded_full()
                 .bg(t.input)
-                .text_color(gpui::black())
+                .text_color(t.chrome)
                 .text_size(px(10.5))
                 .font_weight(FontWeight::BOLD)
                 .flex()

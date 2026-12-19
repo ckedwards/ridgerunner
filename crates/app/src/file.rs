@@ -83,6 +83,7 @@ pub struct FileView {
     keeping: Option<gpui::Task<()>>,
     _edits: gpui::Subscription,
     _quit: gpui::Subscription,
+    _theme: gpui::Subscription,
 }
 
 impl FileView {
@@ -157,6 +158,7 @@ impl FileView {
             keeping: None,
             _edits: edits,
             _quit: quit,
+            _theme: cx.observe_global::<Theme>(|this, cx| this.retheme(cx)),
         };
         this.restore_unsaved(window, cx);
         this.read(cx);
@@ -228,8 +230,9 @@ impl FileView {
     fn page(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<Entity<PageView>> {
         if self.page.is_none() && self.base.is_some() {
             let body = crate::markdown::to_html(&self.editor.read(cx).value());
+            let css = Theme::get(cx).page_css();
             let written = cx.update_default_global(|pages: &mut crate::markdown::Pages, _| {
-                pages.write(&self.path, self.folder.as_deref(), &body)
+                pages.write(&self.path, self.folder.as_deref(), &body, &css)
             });
             match written {
                 Ok(url) => {
@@ -254,9 +257,18 @@ impl FileView {
         let body = crate::markdown::to_html(&self.editor.read(cx).value());
         page.read(cx)
             .run_script(&crate::markdown::update_script(&body));
+        let css = Theme::get(cx).page_css();
         let _ = cx.update_default_global(|pages: &mut crate::markdown::Pages, _| {
-            pages.write(&self.path, self.folder.as_deref(), &body)
+            pages.write(&self.path, self.folder.as_deref(), &body, &css)
         });
+    }
+
+    /// Restyles the rendered page in the theme now in use, in place.
+    fn retheme(&mut self, cx: &mut Context<Self>) {
+        let Some(page) = &self.page else { return };
+        let css = Theme::get(cx).page_css();
+        page.read(cx)
+            .run_script(&crate::markdown::theme_script(&css));
     }
 
     /// The buffer has edits not saved.
@@ -552,7 +564,7 @@ impl Render for FileView {
                     .min_h_0()
                     .flex()
                     .flex_col()
-                    .font_family(crate::changes::mono())
+                    .font_family(crate::theme::mono())
                     .text_size(px(12.))
                     .child(
                         div()
@@ -598,10 +610,12 @@ impl Render for FileView {
                 .flex_1()
                 .into_any_element(),
         };
+        // Code's characters stay as typed: two characters stay two.
         div()
             .size_full()
             .flex()
             .flex_col()
+            .font_features(gpui::FontFeatures::disable_ligatures())
             .key_context("FileView")
             .on_action(cx.listener(Self::save))
             .children(changed)
