@@ -206,8 +206,13 @@ One small static binary runs wherever a trail lives. The app never touches a tra
 Devcontainers are the main case; plain docker and podman containers are also supported.
 
 - **Devcontainers:** the plan is to shell out to the reference `devcontainer` CLI to build and
-  start the container, so features and lifecycle hooks behave exactly as they do elsewhere. The
-  app then starts `ridged` inside it with `docker exec`.
+  start the container, so features and lifecycle hooks behave exactly as they do elsewhere,
+  with `--no-lockfile` so it writes nothing into the worktree. The app then starts `ridged`
+  inside it with `docker exec -u` as the devcontainer's `remoteUser`, from `devcontainer up`'s
+  result: plain `docker exec` runs as the image's user, usually root, and `devcontainer exec`
+  costs 450 ms a call to `docker exec`'s 50.
+- **Git identity:** the CLI doesn't copy the host's git config, so the app passes the user's name
+  and email into the container as environment.
 - **Plain containers:** pick a running container and a path; the app execs `ridged` into it. They
   open only as they are, with no new worktrees inside them.
 - **Remote hosts:** the same steps run over `ssh` on the machine that owns the container.
@@ -222,10 +227,21 @@ Worktrees and containers: **one container per worktree.**
 - **Why:** isolating each agent is the point of worktrees, and a devcontainer is built around
   one checkout. A shared container would mean shared ports, processes and dependencies.
 - **Keeping it light:** a container stops when its trail is idle, and build caches are
-  shared through volumes.
+  shared through volumes. Stopping a container ends its terminals, so what idle means is still
+  open: see [To verify](#to-verify).
 - **Git inside the container:** a worktree's `.git` file points at the main repository by
   absolute path. The main repository's git directory, found with
-  `git rev-parse --git-common-dir`, is mounted at that same path so git resolves it.
+  `git rev-parse --git-common-dir`, is mounted at that same path so git resolves it. Not the
+  CLI's `--mount-git-worktree-common-dir`: it needs worktrees with relative paths, which set a
+  repository-wide extension that git before 2.48 refuses, for every worktree. The official
+  language images have git 2.47.
+- **Worktrees are locked:** in a container, other trails' worktrees aren't mounted and look
+  missing to git, so a `git worktree prune` there would delete their metadata. The app makes
+  each worktree with `git worktree add --lock`.
+- **No root writes to the shared repository:** under rootful Docker, a container running as root
+  writes root-owned files into the main repository's `.git`, which breaks git on the host for
+  every worktree. The app refuses that case, pointing at a non-root `remoteUser` or rootless
+  Podman, where root in the container is the user.
 
 ### The browser host
 
@@ -539,6 +555,26 @@ Alpine containers under Docker and Podman, directly and behind SSH.
 - **Still open:** drawing a session's screen on attach from more than its last 1 MiB of output,
   and what an upgrade does to the old build's server and its terminals.
 
+### The fifth spike
+
+A devcontainer project in a new worktree, with a container of its own, and Claude Code inside.
+It is in `experiments/devcontainer/`, and its README has the measurements. On 2026-12-18, on
+Linux, with rootful Docker and rootless Podman, and the `devcontainer` CLI 0.93.0.
+
+- **It works end to end:** Claude Code, in the trail's terminal inside the container, changed a
+  file and committed. On the host the commit was on the trail's branch, and the repository was
+  intact and still the user's.
+- **Git resolves the worktree** with the main repository's git directory mounted at its host
+  path, on images with old git and new. The CLI's own option breaks the repository for git
+  before 2.48, which the official language images have.
+- **Three ways to break the shared repository,** each now avoided: an unlocked worktree pruned
+  from another container; a root user under rootful Docker writing root-owned files; and the
+  CLI's relative worktrees.
+- **Fast once built:** a new worktree's container in 3 s, 48 s the first time while the image
+  and features build; a stopped one back in 0.5 s.
+- **Still open:** what idle means when stopping a container ends its terminals, sharing Claude
+  Code's sign-in with containers, and pushing from inside one.
+
 ## Open questions
 
 1. **Ladybird on macOS too, or the system webview there?** Ladybird is the engine on Linux,
@@ -546,6 +582,11 @@ Alpine containers under Docker and Podman, directly and behind SSH.
    system webview can also be a tab, with less risk but a second engine to support. The browser
    spike decides: Ladybird on both if its macOS path works, the system webview on macOS if not.
    The spike skipped macOS, to be tried later on a Mac.
+
+2. **Does Claude Code's sign-in reach a trail's container?** Each container starts without one,
+   so with one container per worktree, every new trail asks again. The app could share the
+   host's sign-in with each container, which puts the credentials inside every container an
+   agent runs in.
 
 GitHub sign-in, once an open question here, works in the embedded view, with an authenticator
 code or a passkey: see [the third spike](#the-third-spike).
@@ -570,8 +611,9 @@ one 908-byte version from January 2021, a library only, with no command and no r
 - The name is free on GitHub. On crates.io, `ridgerunner` is free; only `ridge` and `ridge-core`
   exist (checked 2026-12-18). A web search found no dev tool called Ridgerunner. RidgeRun is an
   unrelated embedded-Linux company.
-- Whether the `devcontainer` CLI has its own option for mounting a worktree's shared git
-  directory. A search found none documented, and the CLI is not installed here to check.
+- When a trail's container counts as idle, as stopping it ends its terminals and agent: when
+  nothing runs in any of them, or always, with the agent resumed after.
+- How an agent in a container pushes: it has none of the host's credentials for a remote.
 - Who draws the JetBrains terminal. Their post announcing the move to Ghostty could not be
   fetched, so the claim that they render it themselves is inferred from the library having no renderer.
 - What a full scrollback costs in memory per terminal, to set its default. Not yet measured.
@@ -633,6 +675,10 @@ one 908-byte version from January 2021, a library only, with no command and no r
 | 2026-12-18 | `ridged` is a server, one per user and build, that outlives connections; the app's command only bridges stdio to it |
 | 2026-12-18 | `ridged` watches only what git doesn't ignore, and the git directory |
 | 2026-12-18 | The app notices a dead link by its own ping: every second, given up after 3 s |
+| 2026-12-18 | Git in a container reaches the main repository through its git directory mounted at the host path, not the CLI's relative worktrees |
+| 2026-12-18 | The app makes worktrees locked, so git in another trail's container never prunes them |
+| 2026-12-18 | The app runs `ridged` in a devcontainer as its `remoteUser`, through `docker exec -u` |
+| 2026-12-18 | Under rootful Docker, the app refuses a devcontainer that would write the shared repository as root |
 
 ## References
 
