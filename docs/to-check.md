@@ -39,6 +39,8 @@ Tested with a hack that typed and saved for the test, so the keys themselves are
 - [ ] **An agent edits a file you're editing:** the bar shows; "Show diff", "Reload" (then an
       undo brings your edits back) and "Keep mine" each do what they say.
 - [ ] **Closing a tab with unsaved edits** asks; closing its run names the file.
+- [ ] **Quitting with unsaved edits,** by closing the window: they're back on reopening.
+      Tested by killing the app after the half-second pause, not by closing it.
 
 ## Files and markdown
 
