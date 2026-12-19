@@ -127,10 +127,12 @@ pub const FONTS: [(&str, &[u8]); 7] = {
 };
 
 pub fn load_fonts(cx: &App) {
-    let fonts = FONTS
+    let mut fonts: Vec<_> = FONTS
         .iter()
         .map(|(_, bytes)| Cow::Borrowed(*bytes))
         .collect();
+    // The terminal's icons, which it falls back to.
+    fonts.push(Cow::Borrowed(term::SYMBOLS_FONT));
     if let Err(e) = cx.text_system().add_fonts(fonts) {
         eprintln!("ridge: the bundled fonts didn't load: {e}");
     }

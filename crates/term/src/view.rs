@@ -10,10 +10,11 @@ use std::{
 
 use gpui::{
     BorderStyle, Bounds, ClipboardItem, Context, CursorStyle, ElementInputHandler, FocusHandle,
-    Font, FontFeatures, FontStyle, FontWeight, Hsla, KeyDownEvent, KeyUpEvent, Modifiers,
-    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, ScrollDelta,
-    ScrollEvent, ShapedLine, SharedString, StrikethroughStyle, TextAlign, TextRun, UTF16Selection,
-    UnderlineStyle, Window, canvas, div, fill, outline, point, prelude::*, px, size,
+    Font, FontFallbacks, FontFeatures, FontStyle, FontWeight, Hsla, KeyDownEvent, KeyUpEvent,
+    Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point,
+    ScrollDelta, ScrollEvent, ShapedLine, SharedString, StrikethroughStyle, TextAlign, TextRun,
+    UTF16Selection, UnderlineStyle, Window, canvas, div, fill, outline, point, prelude::*, px,
+    size,
 };
 use libghostty_vt::{
     Terminal,
@@ -185,9 +186,14 @@ pub struct TerminalView {
     colors: Colors,
 }
 
+/// The font the terminal falls back to for glyphs its own lacks, a prompt's
+/// icons among them: Symbols Nerd Font Mono, which only has icons. The app
+/// loads it (`fonts/README.md`).
+pub const SYMBOLS_FONT: &[u8] = include_bytes!("../fonts/SymbolsNerdFontMono-Regular.ttf");
+const SYMBOLS_FAMILY: &str = "Symbols Nerd Font Mono";
+
 /// The terminal's font: `RIDGE_FONT`, else JetBrains Mono, which the app
-/// bundles. Glyphs it lacks, such as a prompt's icons, come from the
-/// system's fonts.
+/// bundles. Icons come from [`SYMBOLS_FONT`].
 pub fn font_family() -> SharedString {
     std::env::var("RIDGE_FONT")
         .unwrap_or_else(|_| "JetBrains Mono".into())
@@ -323,6 +329,7 @@ impl TerminalView {
         }
         let mut font = gpui::font(self.family.clone());
         font.features = FontFeatures::disable_ligatures();
+        font.fallbacks = Some(FontFallbacks::from_fonts(vec![SYMBOLS_FAMILY.into()]));
         // Points to logical pixels, as GPUI's own text sizes are.
         let font_size = px(self.points * 96.0 / 72.0).round();
         let text = window.text_system();
