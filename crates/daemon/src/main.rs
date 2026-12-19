@@ -708,7 +708,10 @@ fn pull_request(path: &str) -> Result<Option<proto::PullRequest>, String> {
     .map_err(|e| format!("gh: {e}"))?;
     if !output.status.success() {
         let error = String::from_utf8_lossy(&output.stderr);
-        if error.contains("no pull requests found") {
+        // No pull request, or nowhere on GitHub to look for one.
+        if error.contains("no pull requests found")
+            || error.contains("none of the git remotes configured")
+        {
             return Ok(None);
         }
         return Err(error.trim().to_string());
