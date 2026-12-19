@@ -1250,8 +1250,9 @@ fn git_status(path: &str) -> Event {
 }
 
 /// Watches `path`: every folder under it that git doesn't ignore, each
-/// without recursion, and the git directory itself (`HEAD`, the index) so
-/// commits and staging show. Folders made later are added as they appear.
+/// without recursion, and what of git moves its changes ([`git_dirs`]) so
+/// commits, staging and the branch below show. Folders made later are added
+/// as they appear.
 /// With `all`, the whole tree, recursively, for comparison. Changes go out
 /// in batches gathered over 50 ms.
 fn watch(
@@ -1276,8 +1277,8 @@ fn watch(
         for dir in &dirs {
             let _ = w.watch(dir, RecursiveMode::NonRecursive);
         }
-        if let Some(git_dir) = git_dir(&root) {
-            let _ = w.watch(&git_dir, RecursiveMode::NonRecursive);
+        for (dir, mode) in git_dirs(&root) {
+            let _ = w.watch(&dir, mode);
         }
         dirs.len()
     };
@@ -1396,18 +1397,39 @@ fn ignored_filter(root: &Path, dirs: Vec<PathBuf>) -> Vec<PathBuf> {
         .collect()
 }
 
-fn git_dir(root: &Path) -> Option<PathBuf> {
+/// What of git to watch for a checkout or worktree at `root`: its own git
+/// directory (`HEAD`, the index); and the repository's, shared by every
+/// worktree, for `packed-refs` and the branches, its own and the remote's,
+/// which another worktree's commits or a fetch move. In a stack the branch
+/// below is often another worktree's, and Branch mode compares with it.
+fn git_dirs(root: &Path) -> Vec<(PathBuf, notify::RecursiveMode)> {
+    use notify::RecursiveMode::{NonRecursive, Recursive};
     let output = Command::new("git")
         .arg("-C")
         .arg(root)
-        .args(["rev-parse", "--absolute-git-dir"])
+        .args([
+            "rev-parse",
+            "--path-format=absolute",
+            "--git-dir",
+            "--git-common-dir",
+        ])
         .stderr(Stdio::null())
-        .output()
-        .ok()?;
-    output
-        .status
-        .success()
-        .then(|| PathBuf::from(String::from_utf8_lossy(&output.stdout).trim()))
+        .output();
+    let Some(output) = output.ok().filter(|o| o.status.success()) else {
+        return Vec::new();
+    };
+    let text = String::from_utf8_lossy(&output.stdout);
+    let mut lines = text.lines().map(PathBuf::from);
+    let (Some(own), Some(common)) = (lines.next(), lines.next()) else {
+        return Vec::new();
+    };
+    let mut dirs = vec![(own.clone(), NonRecursive)];
+    if common != own {
+        dirs.push((common.clone(), NonRecursive));
+    }
+    dirs.push((common.join("refs/heads"), Recursive));
+    dirs.push((common.join("refs/remotes"), Recursive));
+    dirs
 }
 
 fn count_dirs(root: &Path) -> usize {
@@ -1509,6 +1531,56 @@ mod tests {
             }
             _ => unreachable!(),
         }
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn a_worktree_hears_the_branch_below_move() {
+        let root = std::env::temp_dir().join(format!("ridged-below-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let repo = root.join("shop");
+        std::fs::create_dir_all(&repo).unwrap();
+        let repo = repo.to_str().unwrap();
+        let commit = |at: &str| {
+            git(
+                at,
+                &[
+                    "-c",
+                    "user.name=t",
+                    "-c",
+                    "user.email=t@example.com",
+                    "commit",
+                    "-q",
+                    "--allow-empty",
+                    "-m",
+                    "x",
+                ],
+            )
+            .unwrap()
+        };
+        git(repo, &["init", "-q", "-b", "main"]).unwrap();
+        commit(repo);
+        git(repo, &["checkout", "-q", "-b", "feat/below"]).unwrap();
+        let above = worktree_add(repo, "feat/above", "feat/below").unwrap();
+
+        let (tx, rx) = mpsc::channel();
+        let _watcher = watch(&above, false, tx).unwrap();
+        assert!(matches!(
+            rx.recv_timeout(Duration::from_secs(5)),
+            Ok(Event::Watching { .. })
+        ));
+        // The branch below moves in the other checkout, nothing in this one.
+        commit(repo);
+        let heard =
+            std::iter::from_fn(|| rx.recv_timeout(Duration::from_secs(2)).ok()).any(|event| {
+                match event {
+                    Event::Changed { paths, .. } => {
+                        paths.iter().any(|p| p.ends_with("refs/heads/feat/below"))
+                    }
+                    _ => false,
+                }
+            });
+        assert!(heard, "no change heard for refs/heads/feat/below");
         std::fs::remove_dir_all(&root).unwrap();
     }
 

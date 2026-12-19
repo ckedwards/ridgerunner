@@ -565,8 +565,10 @@ One toggle, three comparisons:
 - **Changes and All files:** the tree's two modes, over it: the mode's changed files, or every
   file with the changed ones badged. One tree, not a separate panel.
 - **Base branch:** detected from the remote's default branch, overridable per repository.
-- **Freshness:** the daemon watches what git doesn't ignore in the worktree, and the git
-  directory, and pushes updates.
+- **Freshness:** the daemon watches what git doesn't ignore in the worktree, its git
+  directory, and the repository's branches, its own and the remote's, and pushes updates. The
+  branches are shared by every worktree: in a stack the branch below is often another run's,
+  and its commits move what Branch mode compares with.
 - **The tree lives in `ridged`:** it builds the tree and keeps it. The app gets the mode's
   changed paths, with each folder's count, and a folder's children as it opens. Linux's whole
   file list is 3.9 MB, too much to send on every refresh; a typical branch's changes are a couple
