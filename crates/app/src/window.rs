@@ -22,6 +22,7 @@ use crate::{
     host::{AgentChanged, Branches, BrowserCall, ConversationChanged, Host},
     link::{Daemon, Target, parse_place},
     look,
+    split::{self, AgentEdge, Sizes},
     state::{self, Appearance, SavedRun, SavedWorkspace, State},
     theme::{self, Theme},
     workspace::{
@@ -31,9 +32,9 @@ use crate::{
 };
 use browser::{PageEvent, PageView};
 use gpui::{
-    AnyElement, App, ClickEvent, Context, Div, Entity, FocusHandle, Focusable, FontWeight, Hsla,
-    KeyDownEvent, MouseButton, MouseDownEvent, Pixels, Point, SharedString, Stateful, Window,
-    anchored, deferred, div, prelude::*, px, relative,
+    AnyElement, App, ClickEvent, Context, Div, DragMoveEvent, Entity, FocusHandle, Focusable,
+    FontWeight, Hsla, KeyDownEvent, MouseButton, MouseDownEvent, Pixels, Point, SharedString,
+    Stateful, Window, anchored, deferred, div, prelude::*, px, relative,
 };
 use proto::{AgentState, Container, Place};
 use std::{
@@ -41,9 +42,12 @@ use std::{
     time::{Duration, Instant},
 };
 
-/// The agent sidebar's share of the window, and its widest.
+/// The agent sidebar's share of the window, and its widest, until dragged;
+/// and the least it and the tabs beside it are dragged to.
 const AGENT_SHARE: f32 = 0.4;
 const AGENT_MAX: f32 = 560.;
+const AGENT_MIN: f32 = 260.;
+const TABS_MIN: f32 = 360.;
 
 pub struct Root {
     workspaces: Vec<Workspace>,
@@ -99,6 +103,8 @@ pub struct Root {
     renaming: Option<(usize, String)>,
     /// A tab's menu, by index in the active run, where the right click was.
     tab_menu: Option<(usize, Point<Pixels>)>,
+    /// Saves the state file once the panes stop being dragged.
+    saving_sizes: Option<gpui::Task<()>>,
 }
 
 /// A file with unsaved edits, asked about before it closes.
@@ -230,8 +236,12 @@ impl Root {
             discard: None,
             renaming: None,
             tab_menu: None,
+            saving_sizes: None,
         };
         cx.set_global(crate::file::PageEngine(root.engine.clone()));
+        cx.set_global(state.sizes);
+        cx.observe_global::<Sizes>(|this, cx| this.save_sizes_soon(cx))
+            .detach();
         // The settings, before any terminal opens.
         term::set_scrollback_lines(root.scrollback as usize);
         root.apply_theme(window, cx);
@@ -371,7 +381,22 @@ impl Root {
             appearance: self.appearance,
             scrollback: self.scrollback,
             container: self.container_defaults,
+            sizes: Sizes::get(cx),
         });
+    }
+
+    /// Saves the state file a moment after the panes' sizes last changed, so
+    /// a drag writes it once.
+    fn save_sizes_soon(&mut self, cx: &mut Context<Self>) {
+        self.saving_sizes = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor()
+                .timer(Duration::from_millis(300))
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                this.saving_sizes = None;
+                this.save(cx);
+            });
+        }));
     }
 
     /// Listens to the files tab and file views of each run not yet listened
@@ -899,19 +924,30 @@ impl Root {
         cx.notify();
     }
 
+    /// Ctrl+Shift+A: opens the agent sidebar, focuses the agent, or, with
+    /// the agent focused, closes the sidebar.
     fn toggle_agent(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(run) = self.workspace().and_then(|ws| ws.run()) else {
             return;
         };
         let agent = run.agent.view.read(cx).focus.clone();
-        if !self.agent_open {
-            self.agent_open = true;
+        if self.agent_open && !agent.is_focused(window) {
             window.focus(&agent, cx);
-        } else if agent.is_focused(window) {
-            self.agent_open = false;
-            self.focus_active(window, cx);
+            cx.notify();
         } else {
-            window.focus(&agent, cx);
+            self.show_agent(!self.agent_open, window, cx);
+        }
+    }
+
+    /// Opens the agent sidebar, with the agent focused, or closes it: its
+    /// buttons.
+    fn show_agent(&mut self, open: bool, window: &mut Window, cx: &mut Context<Self>) {
+        self.agent_open = open;
+        let agent = (self.workspace().and_then(|ws| ws.run()))
+            .map(|run| run.agent.view.read(cx).focus.clone());
+        match agent {
+            Some(agent) if open => window.focus(&agent, cx),
+            _ => self.focus_active(window, cx),
         }
         cx.notify();
     }
@@ -1943,7 +1979,7 @@ impl Root {
                 .text_color(t.muted)
                 .cursor_pointer()
                 .hover(|s| s.text_color(t.bright))
-                .on_click(cx.listener(|this, _, window, cx| this.toggle_agent(window, cx)))
+                .on_click(cx.listener(|this, _, window, cx| this.show_agent(true, window, cx)))
                 .child("⇤")
                 .into_any_element();
         }
@@ -1962,9 +1998,12 @@ impl Root {
                 _ => state.label().into(),
             },
         };
-        div()
-            .w(relative(AGENT_SHARE))
-            .max_w(px(AGENT_MAX))
+        let sidebar = match Sizes::get(cx).agent {
+            Some(width) => div().w(px(width)).max_w(relative(0.75)),
+            None => div().w(relative(AGENT_SHARE)).max_w(px(AGENT_MAX)),
+        };
+        sidebar
+            .relative()
             .flex_none()
             .flex()
             .flex_col()
@@ -1998,12 +2037,16 @@ impl Root {
                             .cursor_pointer()
                             .hover(|s| s.text_color(t.bright))
                             .on_click(
-                                cx.listener(|this, _, window, cx| this.toggle_agent(window, cx)),
+                                cx.listener(|this, _, window, cx| {
+                                    this.show_agent(false, window, cx)
+                                }),
                             )
                             .child("⇥"),
                     ),
             )
             .child(div().flex_1().min_h_0().child(agent.view.clone()))
+            // Last, so it's over the agent's terminal.
+            .child(split::handle("agent-edge", AgentEdge, true, t).left_0())
             .into_any_element()
     }
 }
@@ -2158,9 +2201,18 @@ impl Root {
         };
         root.child(
             div()
+                .id("run-body")
                 .flex_1()
                 .min_h_0()
                 .flex()
+                .on_drag_move(cx.listener(|_, ev: &DragMoveEvent<AgentEdge>, _, cx| {
+                    let b = ev.bounds;
+                    let width = f32::from(b.right() - ev.event.position.x);
+                    let max = f32::from(b.size.width) - TABS_MIN;
+                    let width = split::clamp(width, AGENT_MIN, max);
+                    Sizes::set(cx, |s| s.agent = Some(width));
+                    cx.notify();
+                }))
                 .child(
                     div()
                         .flex_1()

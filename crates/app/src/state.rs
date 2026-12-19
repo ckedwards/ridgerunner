@@ -3,6 +3,7 @@
 //! ids, which name their sessions, so a launch attaches to the sessions
 //! `ridged` kept.
 
+use crate::split::Sizes;
 use crate::theme::Pair;
 use crate::workspace::Credentials;
 use serde::{Deserialize, Serialize};
@@ -34,6 +35,9 @@ pub struct State {
     /// What a new worktree's container gets of the host's, to start.
     #[serde(default)]
     pub container: Credentials,
+    /// The panes' sizes, where dragged.
+    #[serde(default)]
+    pub sizes: Sizes,
 }
 
 /// As at a first launch: what the settings start from.
@@ -49,6 +53,7 @@ impl Default for State {
             appearance: Appearance::System,
             scrollback: scrollback(),
             container: Credentials::default(),
+            sizes: Sizes::default(),
         }
     }
 }

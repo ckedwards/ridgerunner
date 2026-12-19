@@ -7,24 +7,36 @@
 
 use crate::file::{FileView, PageEngine};
 use crate::host::Host;
+use crate::split::{self, OpenEdge, Sizes, TreeEdge};
 use crate::state;
 use crate::theme::Theme;
 use gpui::{
-    App, ClickEvent, Context, Entity, FocusHandle, FontWeight, KeyDownEvent, MouseButton,
-    MouseDownEvent, Pixels, Point, ScrollStrategy, SharedString, UniformListScrollHandle, Window,
-    anchored, deferred, div, prelude::*, px, uniform_list,
+    App, ClickEvent, Context, DragMoveEvent, Entity, FocusHandle, FontWeight, KeyDownEvent,
+    MouseButton, MouseDownEvent, Pixels, Point, ScrollStrategy, SharedString,
+    UniformListScrollHandle, Window, anchored, deferred, div, prelude::*, px, uniform_list,
 };
 use proto::{Change, ChangeSet, DiffLine, LineKind, Mode, TreeEntry};
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 const ROW: f32 = 22.;
 const LINE: f32 = 19.;
+/// A section's header, and the shown file's, beside it.
+const HEADER: f32 = 30.;
+/// The tree's width until dragged: a share of the tab, kept between these.
+const TREE_SHARE: f32 = 0.34;
+const TREE_MIN: f32 = 220.;
+const TREE_MAX: f32 = 320.;
+/// The least the shown file is left when the tree is dragged wider.
+const PANE_MIN: f32 = 240.;
 
 pub struct ChangesView {
     host: Entity<Host>,
     /// The checkout or worktree, on the host.
     path: String,
     mode: Mode,
+    /// The mode `set` is from: until a look in a new mode is back, the last
+    /// mode's set stays on screen.
+    set_mode: Mode,
     /// The pull request's base, which Branch mode compares with when known.
     base: Option<String>,
     /// The tree has the mode's changed files only, rather than every file.
@@ -106,6 +118,7 @@ impl ChangesView {
             host,
             path,
             mode: Mode::Branch,
+            set_mode: Mode::Branch,
             base: None,
             changed_only: true,
             set: None,
@@ -392,13 +405,16 @@ impl ChangesView {
         self.looking = false;
         if mode == self.mode {
             self.set = Some(result);
-            // The tree in ridged is new: its folders are asked for again.
-            self.children.clear();
-            if !self.changed_only {
-                let folders: Vec<String> = std::iter::once(String::new())
-                    .chain(self.opened.iter().cloned())
-                    .collect();
-                for folder in folders {
+            self.set_mode = mode;
+            // The tree in ridged is new: the folders shown are asked for
+            // again, and stay on screen as they were until they're back, so
+            // the tree doesn't blank. The rest are asked for when opened.
+            if self.changed_only {
+                self.children.clear();
+            } else {
+                let shown = self.shown_folders();
+                self.children.retain(|folder, _| shown.contains(folder));
+                for folder in shown {
                     self.fetch_children(folder, cx);
                 }
             }
@@ -415,35 +431,53 @@ impl ChangesView {
         cx.notify();
     }
 
+    /// The folders whose entries show with every file in the tree: the top,
+    /// and each one opened.
+    fn shown_folders(&self) -> Vec<String> {
+        std::iter::once(String::new())
+            .chain(self.opened.iter().cloned())
+            .collect()
+    }
+
     fn fetch_children(&mut self, folder: String, cx: &mut Context<Self>) {
         let view = cx.entity().downgrade();
         let path = self.path.clone();
         self.host.update(cx, |h, _| {
             h.children(path, folder.clone(), move |result, cx| {
                 let _ = view.update(cx, |v, cx| {
-                    if let Ok(entries) = result {
-                        v.children.insert(folder, entries);
-                        v.rebuild();
-                        cx.notify();
-                    }
+                    match result {
+                        Ok(entries) => v.children.insert(folder, entries),
+                        // Gone since: its old entries go too.
+                        Err(_) => v.children.remove(&folder),
+                    };
+                    v.rebuild();
+                    cx.notify();
                 });
             })
         });
     }
 
+    /// Looks again in `mode`; the last mode's changes stay on screen until
+    /// the look is back.
     fn set_mode(&mut self, mode: Mode, cx: &mut Context<Self>) {
         if mode != self.mode {
             self.mode = mode;
-            self.set = None;
             self.look(cx);
             cx.notify();
         }
     }
 
+    /// Between the mode's changed files and every file. Every file's
+    /// folders, opened before, open again as they were, each asked for if
+    /// a look since has dropped it.
     fn toggle_changed_only(&mut self, cx: &mut Context<Self>) {
         self.changed_only = !self.changed_only;
         if !self.changed_only {
-            self.fetch_children(String::new(), cx);
+            for folder in self.shown_folders() {
+                if !self.children.contains_key(&folder) {
+                    self.fetch_children(folder, cx);
+                }
+            }
         }
         self.rebuild();
         cx.notify();
@@ -798,22 +832,24 @@ impl ChangesView {
             .collect()
     }
 
-    fn mode_bar(&self, t: &Theme, cx: &mut Context<Self>) -> impl IntoElement {
+    /// Under the tree's header: the three modes, which decide what's
+    /// changed in both of the tree's, and what the mode shown has changed.
+    fn mode_rows(&self, t: &Theme, cx: &mut Context<Self>) -> impl IntoElement {
         let mut seg = div()
-            .flex_none()
             .flex()
             .border_1()
             .border_color(t.border)
-            .rounded(px(6.))
+            .rounded(px(5.))
             .overflow_hidden();
         for (i, mode) in Mode::ALL.into_iter().enumerate() {
             let on = mode == self.mode;
             seg = seg.child(
                 div()
                     .id(SharedString::from(format!("mode-{i}")))
-                    .px(px(10.))
-                    .py(px(3.))
-                    .text_size(px(12.))
+                    .flex_1()
+                    .flex()
+                    .justify_center()
+                    .py(px(2.))
                     .cursor_pointer()
                     .when(i > 0, |d| d.border_l_1().border_color(t.border))
                     .text_color(if on { t.bright } else { t.muted })
@@ -823,10 +859,12 @@ impl ChangesView {
                     .child(mode.name()),
             );
         }
+        let item = || div().mr(px(6.));
         let summary = match &self.set {
-            None => div().text_color(t.muted).child("Looking…"),
-            Some(Err(e)) => div().text_color(t.error).truncate().child(e.clone()),
-            Some(Ok(set)) => {
+            Some(Err(e)) if self.set_mode == self.mode => {
+                div().text_color(t.error).truncate().child(e.clone())
+            }
+            Some(Ok(set)) if self.set_mode == self.mode => {
                 let (add, del) = set
                     .files
                     .iter()
@@ -838,26 +876,25 @@ impl ChangesView {
                 };
                 div()
                     .flex()
-                    .gap(px(6.))
-                    .min_w_0()
-                    .truncate()
+                    .flex_wrap()
                     .text_color(t.muted)
-                    .child(files)
-                    .child(div().text_color(t.added).child(format!("+{add}")))
-                    .child(div().text_color(t.deleted).child(format!("−{del}")))
-                    .child(format!("against {}", set.against))
+                    .child(item().child(files))
+                    .child(item().text_color(t.added).child(format!("+{add}")))
+                    .child(item().text_color(t.deleted).child(format!("−{del}")))
+                    .child(item().child(format!("against {}", set.against)))
             }
+            _ => div().text_color(t.muted).child("Looking…"),
         };
         div()
-            .h(px(38.))
             .flex_none()
             .flex()
-            .items_center()
-            .gap(px(10.))
-            .px(px(10.))
+            .flex_col()
+            .gap(px(5.))
+            .px(px(8.))
+            .py(px(6.))
             .border_b_1()
             .border_color(t.border)
-            .text_size(px(12.))
+            .text_size(px(11.5))
             .child(seg)
             .child(summary)
     }
@@ -876,7 +913,7 @@ impl ChangesView {
             .is_some_and(|o| self.opened_dirty(o, cx));
         let showing_diff = !self.shows_file();
         div()
-            .h(px(32.))
+            .h(px(HEADER))
             .flex_none()
             .flex()
             .items_center()
@@ -943,7 +980,9 @@ impl ChangesView {
                     .text_color(if on { t.bright } else { t.muted })
                     .when(on, |d| d.bg(t.select))
                     .when(!on, |d| d.hover(|s| s.bg(t.hover).text_color(t.text)))
+                    // In the header, which a click otherwise folds.
                     .on_click(cx.listener(move |v, _, _, cx| {
+                        cx.stop_propagation();
                         if v.changed_only != changed_only {
                             v.toggle_changed_only(cx);
                         }
@@ -1146,6 +1185,8 @@ impl Render for ChangesView {
             .track_scroll(&self.tree_scroll)
             .size_full(),
         );
+        let sizes = Sizes::get(cx);
+        let both = !self.tree_folded && !self.open_folded;
         let open_header = section_header(&t, "open-fold", "Open", self.open_folded)
             .on_click(cx.listener(|v, _, _, cx| {
                 v.open_folded = !v.open_folded;
@@ -1156,11 +1197,19 @@ impl Render for ChangesView {
                     .text_size(px(11.))
                     .text_color(t.faint)
                     .child(self.open.len().to_string()),
-            );
+            )
+            .relative()
+            .border_t_1()
+            .when(both, |d| {
+                d.child(split::handle("open-edge", OpenEdge, false, &t).top(px(-3.)))
+            });
         let open_list = div()
             .id("open-files")
             .flex_none()
-            .when(!self.tree_folded, |d| d.max_h(px(ROW * 7. + 8.)))
+            .when(!self.tree_folded, |d| match sizes.open {
+                Some(height) => d.h(px(height)).max_h(gpui::relative(0.75)),
+                None => d.max_h(px(ROW * 7. + 8.)),
+            })
             .when(self.tree_folded, |d| d.flex_1().min_h_0())
             .overflow_y_scroll()
             .py(px(4.))
@@ -1177,20 +1226,38 @@ impl Render for ChangesView {
                 )
             })
             .children(self.open_rows(&t, cx));
-        let panel = div()
+        let panel = match sizes.tree {
+            Some(width) => div().w(px(width)).max_w(gpui::relative(0.6)),
+            None => div()
+                .w(gpui::relative(TREE_SHARE))
+                .min_w(px(TREE_MIN))
+                .max_w(px(TREE_MAX)),
+        };
+        let panel = panel
             .id("files-panel")
-            .w(gpui::relative(0.34))
-            .min_w(px(160.))
-            .max_w(px(300.))
+            .relative()
             .flex_none()
             .flex()
             .flex_col()
             .border_r_1()
             .border_color(t.border)
+            .on_drag_move(cx.listener(|_, ev: &DragMoveEvent<OpenEdge>, _, cx| {
+                let b = ev.bounds;
+                let height = f32::from(b.bottom() - ev.event.position.y) - HEADER;
+                // Room left for the tree's header, its modes and a few rows.
+                let max = f32::from(b.size.height) - HEADER * 2. - 120.;
+                let height = split::clamp(height, ROW + 8., max);
+                Sizes::set(cx, |s| s.open = Some(height));
+                cx.notify();
+            }))
             .child(self.tree_header(&t, cx))
-            .when(!self.tree_folded, |d| d.child(tree))
-            .child(open_header.border_t_1())
-            .when(!self.open_folded, |d| d.child(open_list));
+            .when(!self.tree_folded, |d| {
+                d.child(self.mode_rows(&t, cx)).child(tree)
+            })
+            .child(open_header)
+            .when(!self.open_folded, |d| d.child(open_list))
+            // Last, so it's over the rows.
+            .child(split::handle("tree-edge", TreeEdge, true, &t).right_0());
         div()
             .id("changes")
             .size_full()
@@ -1198,12 +1265,20 @@ impl Render for ChangesView {
             .flex_col()
             .track_focus(&self.focus)
             .on_key_down(cx.listener(Self::key))
-            .child(self.mode_bar(&t, cx))
             .child(
                 div()
+                    .id("files-body")
                     .flex_1()
                     .min_h_0()
                     .flex()
+                    .on_drag_move(cx.listener(|_, ev: &DragMoveEvent<TreeEdge>, _, cx| {
+                        let b = ev.bounds;
+                        let width = f32::from(ev.event.position.x - b.left());
+                        let max = f32::from(b.size.width) - PANE_MIN;
+                        let width = split::clamp(width, TREE_MIN, max);
+                        Sizes::set(cx, |s| s.tree = Some(width));
+                        cx.notify();
+                    }))
                     .child(focus_tree(panel, cx))
                     .child(
                         div()
@@ -1295,7 +1370,7 @@ fn section_header(
 ) -> gpui::Stateful<gpui::Div> {
     div()
         .id(id)
-        .h(px(30.))
+        .h(px(HEADER))
         .flex_none()
         .flex()
         .items_center()
