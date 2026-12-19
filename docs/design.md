@@ -28,6 +28,7 @@ one window.
 - **Picks up where it left off:** a restart reopens the workspaces, their runs and tabs and the agents'
   conversations as they were.
 - **Light on resources:** an idle app with ten runs should cost close to nothing.
+- **Light and dark:** a light and a dark theme, following the system's setting.
 
 ## Principles
 
@@ -97,6 +98,19 @@ When a run that isn't on screen needs you, or finishes:
   tab and in the overview.
 - **Sounds, as in Herdr:** one for a run that needs you, a softer one for a run that finishes,
   none for the run on screen. A setting turns them off. The sounds are the app's own.
+
+### Themes
+
+A light theme and a dark one. The app follows the system's setting, and switches when it
+changes; a setting picks light or dark instead.
+
+- **How the app knows:** GPUI reports the window's appearance and its changes: from macOS
+  itself, and on Linux from the XDG desktop portal's colour scheme. A desktop that states no
+  preference gets light.
+- **What a theme covers:** the window, the terminals' palette, code and diff highlighting, and
+  markdown. Browser pages are told which one is in use (`prefers-color-scheme`), and a page that
+  supports it follows.
+- **Two, not a theme system:** no theme files or editor for them.
 
 The mockups these came from, with the variants not chosen, are on the `test/mockups` branch.
 
@@ -765,6 +779,7 @@ one 908-byte version from January 2021, a library only, with no command and no r
 | 2026-12-19 | Runs that need you are a queue: "N need you ›" in the title bar and Ctrl+Shift+J go to the next |
 | 2026-12-19 | A run that needs you sends a system notification only when the window is behind; a finished run never does |
 | 2026-12-19 | Sounds as in Herdr, one for needs you and one for done, none for the run on screen, with a setting to turn them off |
+| 2026-12-19 | A light and a dark theme, following the system's setting, with a setting to choose one instead |
 
 ## References
 
