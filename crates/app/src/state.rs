@@ -101,9 +101,9 @@ pub struct SavedRun {
     /// The agent's conversation, resumed when `ridged` has lost the agent.
     #[serde(default)]
     pub conversation: Option<String>,
-    /// The tabs after the files tab, in order; none saved means one shell.
+    /// The tabs after the files tab, in order.
     #[serde(default)]
-    pub tabs: Option<Vec<SavedTab>>,
+    pub tabs: Vec<SavedTab>,
     #[serde(default)]
     pub active_tab: usize,
     #[serde(default)]

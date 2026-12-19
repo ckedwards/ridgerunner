@@ -111,6 +111,16 @@ machine, with a test trigger in place of closing the tab.
 - [ ] **Closing the agent's tab** (middle click) ends its session; the agent's next call opens
       a new tab.
 
+## A new run and Tab
+
+A test pressed Tab and Shift+Tab in a terminal under the editor's root; the real keys, the new
+run and pages weren't tried.
+
+- [ ] **A new run** opens on its files tab, with no shell tab; "+" and Ctrl+Shift+T open one.
+- [ ] **Tab completes** in a shell and in the agent, and Shift+Tab reaches programs that use it
+      (Claude Code's mode switch).
+- [ ] **Tab and Shift+Tab in a page** move between its fields, not out of the page.
+
 ## A run's tabs
 
 Built and type-checked, with a test for the state file; the clicks and keys are untried, and

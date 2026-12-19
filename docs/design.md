@@ -241,6 +241,9 @@ It opens a dialog of two pages:
    signs in itself, and whether to forward the host's SSH agent and share its `gh` sign-in. The answers
    start from the defaults in settings: sign-in shared, the SSH agent on, `gh` off.
 
+A new run opens on its files tab, with its agent and no shell; the "+" at the end of its tabs,
+or Ctrl+Shift+T, opens one.
+
 - **A new worktree in a devcontainer workspace** gets a container of its own, as in
   [Containers](#containers).
 - **A plain container's workspace has one run,** as it is. A worktree made inside it would
@@ -1054,6 +1057,7 @@ one 908-byte version from January 2021, a library only, with no command and no r
 | 2026-12-19 | The agent sidebar, the files tab's tree and its list of open files are resized by dragging their edges |
 | 2026-12-19 | Adding a workspace is a dialog in steps: Local, Remote or Container, then the SSH host or running container, then its folder, typed or browsed for, and a Create button. In place of one field for a typed place |
 | 2026-12-19 | Browsing for a local folder uses the system's folder picker; only an SSH host's or a container's folders, which it can't see, are browsed in the app, in a popup over the dialog. Rejected: the app's own browser for every kind |
+| 2026-12-19 | A new run opens on its files tab with no shell, in place of a first shell shown |
 
 ## References
 

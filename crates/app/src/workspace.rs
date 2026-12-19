@@ -337,8 +337,8 @@ impl Workspace {
     }
 
     /// A run under the id that names its sessions: a new one, with its agent
-    /// and one shell, or a saved one, with its tabs, attaching to the
-    /// sessions `ridged` kept. Those it lost start when the run is shown.
+    /// and the files tab shown, or a saved one, with its tabs, attaching to
+    /// the sessions `ridged` kept. Those it lost start when the run is shown.
     pub fn open_run(
         &mut self,
         id: u32,
@@ -391,7 +391,7 @@ impl Workspace {
         };
         match saved {
             Some(SavedRun {
-                tabs: Some(tabs),
+                tabs,
                 active_tab,
                 showing_changes,
                 seen,
@@ -419,11 +419,7 @@ impl Workspace {
                 run.showing_changes = showing_changes || run.tabs.is_empty();
                 run.seen = seen.map(from_epoch);
             }
-            Some(saved) => {
-                run.open_shell(&self.path, 1, true, colors, cx);
-                run.seen = saved.seen.map(from_epoch);
-            }
-            None => run.add_shell(&self.path, colors, cx),
+            None => run.showing_changes = true,
         }
         // In id order: runs restored as their containers come up arrive in
         // any order.
@@ -709,27 +705,23 @@ impl Run {
             path: self.path.clone(),
             container: self.place.container.as_ref().map(|(_, c)| *c),
             conversation: Some(self.conversation.clone()),
-            tabs: Some(
-                (self.tabs.iter())
-                    .filter_map(|t| {
-                        let tab = match t {
-                            Tab::Terminal(t) => SavedKind::Shell(
-                                (t.session.rsplit("/shell").next())
-                                    .and_then(|n| n.parse().ok())
-                                    .unwrap_or(1),
-                            ),
-                            Tab::File { path, .. } => SavedKind::File(path.clone()),
-                            Tab::Page { view: Some(v), .. } => {
-                                SavedKind::Page(v.read(cx).url().into())
-                            }
-                            Tab::Page { url, .. } => SavedKind::Page(url.clone()),
-                            Tab::Agent { .. } => return None,
-                        };
-                        let name = t.name().map(str::to_string);
-                        Some(SavedTab { tab, name })
-                    })
-                    .collect(),
-            ),
+            tabs: (self.tabs.iter())
+                .filter_map(|t| {
+                    let tab = match t {
+                        Tab::Terminal(t) => SavedKind::Shell(
+                            (t.session.rsplit("/shell").next())
+                                .and_then(|n| n.parse().ok())
+                                .unwrap_or(1),
+                        ),
+                        Tab::File { path, .. } => SavedKind::File(path.clone()),
+                        Tab::Page { view: Some(v), .. } => SavedKind::Page(v.read(cx).url().into()),
+                        Tab::Page { url, .. } => SavedKind::Page(url.clone()),
+                        Tab::Agent { .. } => return None,
+                    };
+                    let name = t.name().map(str::to_string);
+                    Some(SavedTab { tab, name })
+                })
+                .collect(),
             // Among the tabs kept: the agent's page isn't.
             active_tab: match self.active() {
                 Some(Tab::Agent { .. }) => 0,
