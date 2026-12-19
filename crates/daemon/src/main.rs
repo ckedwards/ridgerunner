@@ -15,7 +15,7 @@
 //! the app's copy always talks to a server of the same build.
 
 use portable_pty::{ChildKiller, CommandBuilder, MasterPty, PtySize, native_pty_system};
-use proto::{AgentState, Entry, Event, GitEntry, Kind, Request, read_frame, write_frame};
+use proto::{AgentState, Entry, Event, GitEntry, Kind, Place, Request, read_frame, write_frame};
 use std::{
     collections::{HashMap, VecDeque},
     io::{Read, Write},
@@ -353,6 +353,13 @@ fn handle(
                 let _ = s.killer.lock().unwrap().kill();
             }
         }
+        Request::Probe { path } => {
+            let tx = tx.clone();
+            std::thread::spawn(move || {
+                let result = probe(&path);
+                let _ = tx.send(Event::Probed { path, result });
+            });
+        }
         Request::Branches { path } => {
             let tx = tx.clone();
             std::thread::spawn(move || {
@@ -554,6 +561,35 @@ fn list_dir(path: &str) -> Event {
         entries,
         error: None,
     }
+}
+
+/// What is at a path that may become a workspace.
+fn probe(path: &str) -> Result<Place, String> {
+    let expanded = match path.strip_prefix('~') {
+        Some(rest) if rest.is_empty() || rest.starts_with('/') => {
+            let home = std::env::var("HOME").map_err(|_| "no home folder here".to_string())?;
+            format!("{home}{rest}")
+        }
+        _ => path.to_string(),
+    };
+    if !expanded.starts_with('/') {
+        return Err(format!("{path} isn't a full path"));
+    }
+    let resolved = std::fs::canonicalize(&expanded).map_err(|e| format!("{path}: {e}"))?;
+    if !resolved.is_dir() {
+        return Err(format!("{path} isn't a folder"));
+    }
+    let resolved = resolved.to_string_lossy().into_owned();
+    let git = git(&resolved, &["rev-parse", "--show-toplevel"]).is_ok();
+    let devcontainer = Path::new(&resolved)
+        .join(".devcontainer/devcontainer.json")
+        .is_file()
+        || Path::new(&resolved).join(".devcontainer.json").is_file();
+    Ok(Place {
+        path: resolved,
+        git,
+        devcontainer,
+    })
 }
 
 /// Runs git in `path`, for its output, or what it said on failing.
@@ -899,6 +935,9 @@ mod tests {
             "-m",
             "start",
         ]);
+        let place = probe(repo).unwrap();
+        assert!(place.git && !place.devcontainer);
+        assert!(probe(&format!("{repo}/missing")).is_err());
         let folder = worktree_add(repo, "feat/cart", "main").unwrap();
         assert_eq!(folder, format!("{repo}.worktrees/feat-cart"));
         assert_eq!(

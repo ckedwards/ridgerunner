@@ -6,7 +6,7 @@
 use crate::link::{Daemon, Delivery, Link, Sender, Target};
 use futures::{StreamExt, channel::mpsc};
 use gpui::{App, AppContext, Context, Entity};
-use proto::{AgentState, Event, Request};
+use proto::{AgentState, Event, Place, Request};
 use std::{
     collections::HashMap,
     sync::{Arc, Mutex},
@@ -72,6 +72,7 @@ pub struct Host {
     branches: HashMap<String, Option<String>>,
     /// Requests waiting on their answers.
     wanted_branches: HashMap<String, Vec<Then<Result<Branches, String>>>>,
+    wanted_probes: HashMap<String, Vec<Then<Result<Place, String>>>>,
     wanted_worktrees: HashMap<(String, String), Then<Result<String, String>>>,
 }
 
@@ -111,6 +112,7 @@ impl Host {
             sessions: HashMap::new(),
             branches: HashMap::new(),
             wanted_branches: HashMap::new(),
+            wanted_probes: HashMap::new(),
             wanted_worktrees: HashMap::new(),
         };
         host.connect(Duration::ZERO);
@@ -173,6 +175,20 @@ impl Host {
     ) {
         self.send(Request::Branches { path: path.clone() });
         self.wanted_branches
+            .entry(path)
+            .or_default()
+            .push(Box::new(then));
+    }
+
+    /// What is at `path`, for adding it as a workspace. Asked again on each
+    /// new link until answered, as a host just added is still connecting.
+    pub fn probe(
+        &mut self,
+        path: String,
+        then: impl FnOnce(Result<Place, String>, &mut App) + 'static,
+    ) {
+        self.send(Request::Probe { path: path.clone() });
+        self.wanted_probes
             .entry(path)
             .or_default()
             .push(Box::new(then));
@@ -344,6 +360,9 @@ impl Host {
                 for path in self.wanted_branches.keys() {
                     self.send(Request::Branches { path: path.clone() });
                 }
+                for path in self.wanted_probes.keys() {
+                    self.send(Request::Probe { path: path.clone() });
+                }
             }
             Message::Failed(generation, why) if generation == self.generation => {
                 self.reconnect(why, cx);
@@ -426,6 +445,12 @@ impl Host {
                             list: branches.clone(),
                         }),
                     };
+                    cx.defer(move |cx| then(result, cx));
+                }
+            }
+            Event::Probed { path, result } => {
+                for then in self.wanted_probes.remove(&path).unwrap_or_default() {
+                    let result = result.clone();
                     cx.defer(move |cx| then(result, cx));
                 }
             }

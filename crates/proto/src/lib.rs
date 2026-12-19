@@ -55,6 +55,11 @@ pub enum Request {
     PtyClose {
         session: String,
     },
+    /// What is at `path`, for adding it as a workspace; `~` at its start is
+    /// the user's home there.
+    Probe {
+        path: String,
+    },
     /// The local branches of the repository holding `path`, most recently
     /// committed first, and the one checked out there.
     Branches {
@@ -123,6 +128,11 @@ pub enum Event {
         /// and how many seconds ago it was reported.
         agent: Option<(AgentState, u64)>,
     },
+    /// What `Request::Probe` found: the path made absolute, or why not.
+    Probed {
+        path: String,
+        result: Result<Place, String>,
+    },
     Branches {
         path: String,
         current: Option<String>,
@@ -151,6 +161,18 @@ pub enum Event {
     Error {
         message: String,
     },
+}
+
+/// A folder that can be a workspace.
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
+pub struct Place {
+    /// Absolute, with symlinks resolved.
+    pub path: String,
+    /// Inside a git repository, so runs can have worktrees.
+    pub git: bool,
+    /// Has a devcontainer: `.devcontainer/devcontainer.json` or
+    /// `.devcontainer.json`.
+    pub devcontainer: bool,
 }
 
 /// What an agent is doing, as its hooks report it. Idle, before any report

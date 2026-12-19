@@ -31,6 +31,52 @@ pub struct Target {
     pub hops: Vec<Hop>,
 }
 
+/// A place as typed: a folder here (`/srv/app`, `~/app`), `host:folder` over
+/// SSH, or a full target and its folder (`ssh:box/docker:web:/workspace`).
+/// The folder may start with `~`, the user's home on that host.
+pub fn parse_place(text: &str) -> Result<(Target, String), String> {
+    let text = text.trim();
+    if text.starts_with('/') || text.starts_with('~') {
+        return Ok((Target { hops: Vec::new() }, text.to_string()));
+    }
+    let at = [":/", ":~"]
+        .iter()
+        .filter_map(|sep| text.rfind(sep))
+        .max()
+        .ok_or_else(|| format!("{text:?} has no folder: type /path, ~/path or host:/path"))?;
+    let (target, path) = (&text[..at], &text[at + 1..]);
+    let target = match Target::parse(target) {
+        Ok(target) => target,
+        // `host:path`, as scp and rsync write it.
+        Err(_) if !target.contains([':', '/']) && !target.is_empty() => Target {
+            hops: vec![Hop::Ssh(target.into())],
+        },
+        Err(e) => return Err(e),
+    };
+    Ok((target, path.to_string()))
+}
+
+/// The text [`Target::parse`] reads back.
+impl std::fmt::Display for Target {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        if self.hops.is_empty() {
+            return f.write_str("local");
+        }
+        let hops: Vec<String> = self
+            .hops
+            .iter()
+            .map(|hop| match hop {
+                Hop::Ssh(host) => format!("ssh:{host}"),
+                Hop::Container { engine, name, user } => match user {
+                    Some(user) => format!("{engine}:{user}@{name}"),
+                    None => format!("{engine}:{name}"),
+                },
+            })
+            .collect();
+        f.write_str(&hops.join("/"))
+    }
+}
+
 impl Target {
     /// `local`, or hops joined by `/`: `ssh:devbox`, `docker:web`,
     /// `ssh:devbox/podman:web`.
@@ -393,6 +439,27 @@ mod tests {
             .chain(command.get_args())
             .map(|s| s.to_string_lossy().into_owned())
             .collect()
+    }
+
+    #[test]
+    fn places_parse() {
+        let (target, path) = parse_place("~/code/app").unwrap();
+        assert!(target.hops.is_empty());
+        assert_eq!(path, "~/code/app");
+        let (target, path) = parse_place("devbox:/srv/api").unwrap();
+        assert_eq!(target.to_string(), "ssh:devbox");
+        assert_eq!(path, "/srv/api");
+        let (target, path) = parse_place("ssh:box/docker:web:~/w").unwrap();
+        assert_eq!(target.to_string(), "ssh:box/docker:web");
+        assert_eq!(path, "~/w");
+        assert!(parse_place("relative/path").is_err());
+    }
+
+    #[test]
+    fn targets_read_back() {
+        for text in ["local", "ssh:devbox", "ssh:box/docker:vscode@web"] {
+            assert_eq!(Target::parse(text).unwrap().to_string(), text);
+        }
     }
 
     #[test]

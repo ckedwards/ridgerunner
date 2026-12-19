@@ -4537,6 +4537,8 @@ dependencies = [
  "gpui_platform",
  "libc",
  "proto",
+ "serde",
+ "serde_json",
  "term",
 ]
 

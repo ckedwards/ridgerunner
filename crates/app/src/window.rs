@@ -6,18 +6,25 @@
 //! in a terminal needs: Ctrl+Shift+T opens a shell tab, Ctrl+Shift+W closes
 //! it, Ctrl+Shift+Tab and Ctrl+Tab move between the run's tabs, Ctrl+PageUp
 //! and Ctrl+PageDown between workspaces, and Ctrl+Shift+A shows, hides and
-//! focuses the agent. Ctrl+Shift+N starts a new run in the workspace.
+//! focuses the agent. Ctrl+Shift+N starts a new run in the workspace, and
+//! Ctrl+Shift+O adds a workspace.
 
 use crate::{
     host::{Branches, Host},
+    link::{Daemon, Target, parse_place},
+    state::{self, SavedRun, SavedWorkspace, State},
     theme::Theme,
-    workspace::{RunState, Workspace},
+    workspace::{Run, RunState, Workspace},
 };
 use gpui::{
-    AnyElement, Context, Div, FocusHandle, FontWeight, Hsla, KeyDownEvent, MouseButton,
-    SharedString, Stateful, Window, div, prelude::*, px, relative,
+    AnyElement, App, Context, Div, Entity, FocusHandle, FontWeight, Hsla, KeyDownEvent,
+    MouseButton, SharedString, Stateful, Window, div, prelude::*, px, relative,
 };
-use std::time::{Duration, Instant};
+use proto::Place;
+use std::{
+    sync::Arc,
+    time::{Duration, Instant},
+};
 
 /// The agent sidebar's share of the window, and its widest.
 const AGENT_SHARE: f32 = 0.4;
@@ -35,6 +42,22 @@ pub struct Root {
     /// Focus the active terminal at the next frame: a run started from a
     /// callback, which has no window to focus with.
     refocus: bool,
+    add_workspace: Option<AddWorkspace>,
+    /// Every host reached, shared by the workspaces on it.
+    hosts: Vec<Entity<Host>>,
+    daemon: Arc<Daemon>,
+    /// Places added before, most recent first.
+    recent: Vec<String>,
+}
+
+/// The add-workspace dialog: one field for the place, over the places added
+/// before.
+struct AddWorkspace {
+    text: String,
+    /// The recent place picked with ↑ and ↓, among those that match.
+    pick: Option<usize>,
+    error: Option<String>,
+    busy: bool,
 }
 
 /// The new-run dialog's first page: a new worktree from a branch, or the
@@ -51,26 +74,26 @@ struct NewRun {
 }
 
 impl Root {
-    pub fn new(workspaces: Vec<Workspace>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    /// The window, with the saved workspaces and their runs, and the places
+    /// named on the command line added to them. With none at all, it opens
+    /// on the add-workspace field.
+    pub fn new(
+        state: State,
+        places: Vec<(Target, String)>,
+        daemon: Arc<Daemon>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
         // Follow the system between light and dark.
         cx.observe_window_appearance(window, |this, window, cx| {
             let theme = Theme::for_appearance(window.appearance());
             cx.set_global(theme);
-            let mut hosts: Vec<gpui::Entity<Host>> = Vec::new();
-            for ws in &this.workspaces {
-                if !hosts.iter().any(|h| h == &ws.host) {
-                    hosts.push(ws.host.clone());
-                }
-            }
-            for host in hosts {
+            for host in this.hosts.clone() {
                 host.update(cx, |host, cx| host.set_colors(theme.terminal, cx));
             }
             cx.notify();
         })
         .detach();
-        for ws in &workspaces {
-            cx.observe(&ws.host, |_, _, cx| cx.notify()).detach();
-        }
         // Times like "working · 4m" move on by themselves.
         cx.spawn(async move |this, cx| {
             loop {
@@ -83,17 +106,95 @@ impl Root {
             }
         })
         .detach();
-        let root = Self {
-            workspaces,
+        let mut root = Self {
+            workspaces: Vec::new(),
             active: 0,
             overview: false,
             agent_open: true,
             focus: cx.focus_handle(),
             new_run: None,
             refocus: false,
+            add_workspace: None,
+            hosts: Vec::new(),
+            daemon,
+            recent: state.recent,
         };
-        root.focus_active(window, cx);
+        let colors = Theme::get(cx).terminal;
+        for saved in state.workspaces {
+            let Ok(target) = Target::parse(&saved.target) else {
+                eprintln!("ridge: skipping a saved workspace on {:?}", saved.target);
+                continue;
+            };
+            let host = root.host_for(target, cx);
+            let mut ws = Workspace::new(host, saved.path, cx);
+            for run in saved.runs {
+                ws.open_run(run.id, run.path, colors, cx);
+            }
+            ws.active_run = saved.active_run.min(ws.runs.len().saturating_sub(1));
+            root.workspaces.push(ws);
+        }
+        root.active = state.active.min(root.workspaces.len().saturating_sub(1));
+        for (target, path) in places {
+            let known = root
+                .workspaces
+                .iter()
+                .position(|ws| ws.path == path && ws.host.read(cx).target == target);
+            match known {
+                Some(index) => root.active = index,
+                None => {
+                    let host = root.host_for(target, cx);
+                    let mut ws = Workspace::new(host, path.clone(), cx);
+                    ws.add_run(path, colors, cx);
+                    root.workspaces.push(ws);
+                    root.active = root.workspaces.len() - 1;
+                }
+            }
+        }
+        if root.workspaces.is_empty() {
+            root.open_add_workspace(window, cx);
+        } else {
+            root.focus_active(window, cx);
+        }
+        root.save(cx);
         root
+    }
+
+    /// The host for a target: the one already reached, or a new one.
+    fn host_for(&mut self, target: Target, cx: &mut Context<Self>) -> Entity<Host> {
+        if let Some(host) = self.hosts.iter().find(|h| h.read(cx).target == target) {
+            return host.clone();
+        }
+        let daemon = self.daemon.clone();
+        let host = cx.new(|cx| Host::new(target, daemon, cx));
+        cx.observe(&host, |_, _, cx| cx.notify()).detach();
+        self.hosts.push(host.clone());
+        host
+    }
+
+    /// Writes the workspaces and their runs down, for the next launch.
+    fn save(&self, cx: &App) {
+        let workspaces = self
+            .workspaces
+            .iter()
+            .map(|ws| SavedWorkspace {
+                target: ws.host.read(cx).target.to_string(),
+                path: ws.path.clone(),
+                runs: ws
+                    .runs
+                    .iter()
+                    .map(|run| SavedRun {
+                        id: run.id,
+                        path: run.path.clone(),
+                    })
+                    .collect(),
+                active_run: ws.active_run,
+            })
+            .collect();
+        state::save(&State {
+            workspaces,
+            active: self.active,
+            recent: self.recent.clone(),
+        });
     }
 
     fn workspace(&self) -> Option<&Workspace> {
@@ -106,7 +207,10 @@ impl Root {
             window.focus(&self.focus, cx);
             return;
         };
-        let run = ws.run();
+        let Some(run) = ws.run() else {
+            window.focus(&self.focus, cx);
+            return;
+        };
         let view = match run.active() {
             Some(tab) => &tab.view,
             None => &run.agent.view,
@@ -120,6 +224,7 @@ impl Root {
             if index < ws.runs.len() {
                 ws.active_run = index;
                 self.focus_active(window, cx);
+                self.save(cx);
                 cx.notify();
             }
         }
@@ -134,7 +239,7 @@ impl Root {
     /// Opens a run, from the overview.
     fn open_run(&mut self, ws: usize, run: usize, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(workspace) = self.workspaces.get_mut(ws) {
-            workspace.active_run = run.min(workspace.runs.len() - 1);
+            workspace.active_run = run.min(workspace.runs.len().saturating_sub(1));
             self.select_workspace(ws, window, cx);
         }
     }
@@ -144,6 +249,7 @@ impl Root {
             self.active = index;
             self.overview = false;
             self.focus_active(window, cx);
+            self.save(cx);
             cx.notify();
         }
     }
@@ -174,8 +280,10 @@ impl Root {
     }
 
     fn toggle_agent(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(ws) = self.workspace() else { return };
-        let agent = ws.run().agent.view.read(cx).focus.clone();
+        let Some(run) = self.workspace().and_then(|ws| ws.run()) else {
+            return;
+        };
+        let agent = run.agent.view.read(cx).focus.clone();
         if !self.agent_open {
             self.agent_open = true;
             window.focus(&agent, cx);
@@ -188,8 +296,164 @@ impl Root {
         cx.notify();
     }
 
+    fn open_add_workspace(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.add_workspace = Some(AddWorkspace {
+            text: String::new(),
+            pick: None,
+            error: None,
+            busy: false,
+        });
+        window.focus(&self.focus, cx);
+        cx.notify();
+    }
+
+    fn close_add_workspace(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.add_workspace = None;
+        self.focus_active(window, cx);
+        cx.notify();
+    }
+
+    /// The recent places that match what is typed.
+    fn matching_recent(&self, text: &str) -> Vec<String> {
+        let text = text.to_lowercase();
+        self.recent
+            .iter()
+            .filter(|place| place.to_lowercase().contains(&text))
+            .take(8)
+            .cloned()
+            .collect()
+    }
+
+    /// Looks at the place typed or picked, through its host's `ridged`, and
+    /// adds it: a folder already open is shown instead. Then on to its first
+    /// run.
+    fn submit_add_workspace(&mut self, cx: &mut Context<Self>) {
+        let Some(dialog) = self.add_workspace.as_ref().filter(|d| !d.busy) else {
+            return;
+        };
+        let text = match dialog.pick {
+            Some(i) => self.matching_recent(&dialog.text).get(i).cloned(),
+            None => Some(dialog.text.trim().to_string()),
+        }
+        .unwrap_or_default();
+        let (target, path) = match parse_place(&text) {
+            Ok(place) => place,
+            Err(e) => {
+                self.add_workspace.as_mut().unwrap().error = Some(e);
+                cx.notify();
+                return;
+            }
+        };
+        let dialog = self.add_workspace.as_mut().unwrap();
+        dialog.busy = true;
+        dialog.error = None;
+        let host = self.host_for(target, cx);
+        let this = cx.entity().downgrade();
+        host.clone().update(cx, |h, _| {
+            h.probe(path, move |result, cx| {
+                let _ = this.update(cx, |root, cx| {
+                    root.probed(host, text, result, cx);
+                    cx.notify();
+                });
+            })
+        });
+        cx.notify();
+    }
+
+    fn probed(
+        &mut self,
+        host: Entity<Host>,
+        text: String,
+        result: Result<Place, String>,
+        cx: &mut Context<Self>,
+    ) {
+        let place = match result {
+            Ok(place) => place,
+            Err(e) => {
+                if let Some(dialog) = self.add_workspace.as_mut() {
+                    dialog.busy = false;
+                    dialog.error = Some(e);
+                }
+                return;
+            }
+        };
+        self.recent.retain(|p| p != &text);
+        self.recent.insert(0, text);
+        self.recent.truncate(50);
+        self.add_workspace = None;
+        let known = self
+            .workspaces
+            .iter()
+            .position(|ws| ws.host == host && ws.path == place.path);
+        self.overview = false;
+        match known {
+            Some(index) => {
+                self.active = index;
+                self.refocus = true;
+            }
+            None => {
+                let ws = Workspace::new(host, place.path, cx);
+                self.workspaces.push(ws);
+                self.active = self.workspaces.len() - 1;
+                self.start_new_run(cx);
+            }
+        }
+        self.save(cx);
+    }
+
+    /// Keys while the add-workspace dialog is open: it takes them all.
+    fn add_workspace_key(
+        &mut self,
+        ev: &KeyDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let key = ev.keystroke.key.as_str();
+        let Some(text) = self.add_workspace.as_ref().map(|d| d.text.clone()) else {
+            return;
+        };
+        let count = self.matching_recent(&text).len();
+        let dialog = self.add_workspace.as_mut().unwrap();
+        match key {
+            "escape" => return self.close_add_workspace(window, cx),
+            "enter" => return self.submit_add_workspace(cx),
+            "down" if count > 0 => {
+                dialog.pick = Some(dialog.pick.map_or(0, |i| (i + 1) % count));
+            }
+            "up" if count > 0 => {
+                dialog.pick = Some(dialog.pick.map_or(count - 1, |i| (i + count - 1) % count));
+            }
+            "backspace" => {
+                dialog.text.pop();
+                dialog.pick = None;
+            }
+            _ => {
+                let m = ev.keystroke.modifiers;
+                if let (false, false, Some(typed)) =
+                    (m.control, m.platform, ev.keystroke.key_char.as_deref())
+                {
+                    dialog
+                        .text
+                        .extend(typed.chars().filter(|c| !c.is_control()));
+                    dialog.pick = None;
+                }
+            }
+        }
+        dialog.error = None;
+        cx.notify();
+    }
+
     fn open_new_run(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(ws) = self.workspace().filter(|_| !self.overview) else {
+        if self.overview || self.workspace().is_none() {
+            return;
+        }
+        self.start_new_run(cx);
+        window.focus(&self.focus, cx);
+    }
+
+    /// Opens the new-run dialog on the active workspace.
+    fn start_new_run(&mut self, cx: &mut Context<Self>) {
+        let Some(ws) = self.workspace() else {
             return;
         };
         let (host, path) = (ws.host.clone(), ws.path.clone());
@@ -222,7 +486,6 @@ impl Root {
                 });
             })
         });
-        window.focus(&self.focus, cx);
         cx.notify();
     }
 
@@ -245,6 +508,7 @@ impl Root {
         if !dialog.worktree {
             let path = ws.path.clone();
             ws.add_run(path, colors, cx);
+            self.save(cx);
             self.close_new_run(window, cx);
             return;
         }
@@ -275,6 +539,7 @@ impl Root {
                                 if let Some(ws) = root.workspaces.get_mut(ws_index) {
                                     ws.add_run(folder, colors, cx);
                                 }
+                                root.save(cx);
                                 root.new_run = None;
                                 root.refocus = true;
                             }
@@ -332,8 +597,19 @@ impl Root {
 
     /// The app's keys, before the terminal sees them.
     fn capture_key(&mut self, ev: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if self.add_workspace.is_some() {
+            self.add_workspace_key(ev, window, cx);
+            cx.stop_propagation();
+            return;
+        }
         if self.new_run.is_some() {
             self.dialog_key(ev, window, cx);
+            cx.stop_propagation();
+            return;
+        }
+        let m = ev.keystroke.modifiers;
+        if m.control && m.shift && !m.alt && ev.keystroke.key == "o" {
+            self.open_add_workspace(window, cx);
             cx.stop_propagation();
             return;
         }
@@ -343,7 +619,10 @@ impl Root {
             return;
         }
         let Some(ws) = self.workspace() else { return };
-        let (tabs, current) = (ws.run().tabs.len(), ws.run().active_tab);
+        let (tabs, current) = ws
+            .run()
+            .map(|run| (run.tabs.len(), run.active_tab))
+            .unwrap_or((0, 0));
         match (m.shift, key) {
             (true, "t") => self.new_shell(window, cx),
             (true, "w") if tabs > 0 => self.close_tab(current, window, cx),
@@ -439,7 +718,19 @@ impl Root {
                     .children(badges(t, need, done)),
             );
         }
-        bar
+        bar.child(
+            div()
+                .id("add-workspace")
+                .flex_none()
+                .flex()
+                .items_center()
+                .px(px(14.))
+                .text_color(t.muted)
+                .cursor_pointer()
+                .hover(|s| s.text_color(t.bright).bg(t.hover))
+                .on_click(cx.listener(|this, _, window, cx| this.open_add_workspace(window, cx)))
+                .child("+"),
+        )
     }
 
     /// The run strip: each run's state and branch. Hidden with one run.
@@ -493,8 +784,7 @@ impl Root {
         Some(strip.child(add_run_button(t, "+", cx)))
     }
 
-    fn tab_row(&self, ws: &Workspace, t: &Theme, cx: &mut Context<Self>) -> Div {
-        let run = ws.run();
+    fn tab_row(&self, ws: &Workspace, run: &Run, t: &Theme, cx: &mut Context<Self>) -> Div {
         let mut row = div()
             .h(px(32.))
             .flex_none()
@@ -543,8 +833,14 @@ impl Root {
         })
     }
 
-    fn agent_bar(&self, ws: &Workspace, t: &Theme, cx: &mut Context<Self>) -> AnyElement {
-        let agent = &ws.run().agent;
+    fn agent_bar(
+        &self,
+        ws: &Workspace,
+        run: &Run,
+        t: &Theme,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let agent = &run.agent;
         if !self.agent_open {
             return div()
                 .id("agent-open")
@@ -566,7 +862,7 @@ impl Root {
         }
         let host = ws.host.read(cx);
         let exited = host.session(&agent.session).and_then(|s| s.exited);
-        let (state, since) = ws.run().state(host);
+        let (state, since) = run.state(host);
         let status = match exited {
             Some(code) => format!(
                 "ended{}",
@@ -635,6 +931,7 @@ impl Render for Root {
             .size_full()
             .child(body)
             .children(self.new_run_dialog(&t, cx))
+            .children(self.add_workspace_dialog(&t, cx))
     }
 }
 
@@ -646,9 +943,12 @@ impl Root {
         }
         // The run on screen, in a window in front, has been looked at.
         if !self.overview && window.is_window_active() {
-            if let Some(ws) = self.workspaces.get_mut(self.active) {
-                let active = ws.active_run;
-                ws.runs[active].seen = Some(Instant::now());
+            if let Some(run) = self
+                .workspaces
+                .get_mut(self.active)
+                .and_then(|ws| ws.runs.get_mut(ws.active_run))
+            {
+                run.seen = Some(Instant::now());
             }
         }
         let mut root = div()
@@ -684,7 +984,22 @@ impl Root {
         if let Some(strip) = self.run_strip(ws, &t, cx) {
             root = root.child(strip);
         }
-        let content = match ws.run().active() {
+        let Some(run) = ws.run() else {
+            // Added, with no run started yet.
+            return root.child(
+                div()
+                    .flex_1()
+                    .flex()
+                    .flex_col()
+                    .items_center()
+                    .justify_center()
+                    .gap(px(10.))
+                    .text_color(t.muted)
+                    .child("No runs here yet.")
+                    .child(add_run_button(&t, "Start a run ›", cx)),
+            );
+        };
+        let content = match run.active() {
             Some(tab) => div().size_full().child(tab.view.clone()),
             None => div()
                 .size_full()
@@ -705,10 +1020,10 @@ impl Root {
                         .min_w_0()
                         .flex()
                         .flex_col()
-                        .child(self.tab_row(ws, &t, cx))
+                        .child(self.tab_row(ws, run, &t, cx))
                         .child(div().flex_1().min_h_0().child(content)),
                 )
-                .child(self.agent_bar(ws, &t, cx)),
+                .child(self.agent_bar(ws, run, &t, cx)),
         )
     }
 }
@@ -753,7 +1068,9 @@ impl Root {
                 .rounded(px(6.));
             for &&(state, since, w, r) in &group {
                 let ws = &self.workspaces[w];
-                let branch = ws.branch(cx).unwrap_or_else(|| "checkout".into());
+                let branch = ws
+                    .run_branch(&ws.runs[r], cx)
+                    .unwrap_or_else(|| "checkout".into());
                 let host = ws.host.read(cx).target.short().to_string();
                 list = list.child(
                     div()
@@ -997,6 +1314,131 @@ impl Root {
                             true,
                         )
                         .on_click(cx.listener(|this, _, window, cx| this.start_run(window, cx))),
+                    ),
+            );
+        Some(
+            div()
+                .absolute()
+                .inset_0()
+                .flex()
+                .items_center()
+                .justify_center()
+                .bg(gpui::hsla(0., 0., 0., 0.45))
+                .child(card)
+                .into_any_element(),
+        )
+    }
+}
+
+impl Root {
+    /// The add-workspace dialog: one field, over the places added before.
+    fn add_workspace_dialog(&self, t: &Theme, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let dialog = self.add_workspace.as_ref()?;
+        let recent = self.matching_recent(&dialog.text);
+        let mut list = div().flex().flex_col();
+        for (i, place) in recent.iter().enumerate() {
+            let on = dialog.pick == Some(i);
+            let place = place.clone();
+            list = list.child(
+                div()
+                    .id(SharedString::from(format!("recent-{i}")))
+                    .px(px(10.))
+                    .py(px(5.))
+                    .rounded(px(4.))
+                    .cursor_pointer()
+                    .text_color(if on { t.bright } else { t.text })
+                    .when(on, |d| d.bg(t.hover))
+                    .hover(|s| s.bg(t.hover))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        if let Some(d) = this.add_workspace.as_mut() {
+                            d.pick = Some(i);
+                        }
+                        this.submit_add_workspace(cx);
+                    }))
+                    .child(place),
+            );
+        }
+        let field = div()
+            .flex()
+            .items_center()
+            .h(px(34.))
+            .px(px(10.))
+            .bg(t.bg)
+            .border_1()
+            .border_color(t.accent)
+            .rounded(px(6.))
+            .child(match dialog.text.is_empty() {
+                true => div()
+                    .text_color(t.faint)
+                    .child("~/code/app, devbox:/srv/api, docker:web:/workspace"),
+                false => div().text_color(t.bright).child(dialog.text.clone()),
+            })
+            .child(div().w(px(1.)).h(px(16.)).bg(t.bright));
+        let status = match (&dialog.error, dialog.busy) {
+            (Some(e), _) => Some(
+                div()
+                    .text_color(t.error)
+                    .text_size(px(12.))
+                    .child(e.clone()),
+            ),
+            (None, true) => Some(
+                div()
+                    .text_color(t.muted)
+                    .text_size(px(12.))
+                    .child("Looking…"),
+            ),
+            _ => None,
+        };
+        let card = div()
+            .w(px(560.))
+            .flex()
+            .flex_col()
+            .gap(px(12.))
+            .p(px(18.))
+            .bg(t.raised)
+            .border_1()
+            .border_color(t.border)
+            .rounded(px(10.))
+            .shadow_lg()
+            .child(
+                div()
+                    .text_size(px(15.))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(t.bright)
+                    .child("Add a workspace"),
+            )
+            .child(field)
+            .children(status)
+            .when(!recent.is_empty(), |d| {
+                d.child(
+                    div()
+                        .text_size(px(12.))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(t.muted)
+                        .child("Recent"),
+                )
+                .child(list)
+            })
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(8.))
+                    .child(
+                        div()
+                            .text_color(t.faint)
+                            .text_size(px(12.))
+                            .child("A folder here, host:folder over SSH, or a container"),
+                    )
+                    .child(div().flex_1())
+                    .when(!self.workspaces.is_empty(), |d| {
+                        d.child(button(t, "add-cancel", "Cancel", false).on_click(
+                            cx.listener(|this, _, window, cx| this.close_add_workspace(window, cx)),
+                        ))
+                    })
+                    .child(
+                        button(t, "add", "Add, then start a run ›", true)
+                            .on_click(cx.listener(|this, _, _, cx| this.submit_add_workspace(cx))),
                     ),
             );
         Some(

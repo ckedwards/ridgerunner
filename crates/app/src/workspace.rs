@@ -90,7 +90,8 @@ pub struct Tab {
 }
 
 impl Workspace {
-    pub fn new(host: Entity<Host>, path: String, colors: Colors, cx: &mut App) -> Self {
+    /// A workspace with no runs yet.
+    pub fn new(host: Entity<Host>, path: String, cx: &mut App) -> Self {
         let name = path
             .trim_end_matches('/')
             .rsplit('/')
@@ -99,22 +100,25 @@ impl Workspace {
             .unwrap_or("/")
             .to_string();
         host.update(cx, |host, _| host.watch_branch(path.clone()));
-        let mut workspace = Self {
+        Self {
             name,
             host,
             path,
             runs: Vec::new(),
             active_run: 0,
-        };
-        let path = workspace.path.clone();
-        workspace.add_run(path, colors, cx);
-        workspace
+        }
     }
 
-    /// A run in `path`, the checkout or a worktree, with its agent and one
-    /// shell; it becomes the active run.
+    /// A new run in `path`, the checkout or a worktree; it becomes the
+    /// active run.
     pub fn add_run(&mut self, path: String, colors: Colors, cx: &mut App) {
         let id = self.runs.iter().map(|r| r.id + 1).max().unwrap_or(1);
+        self.open_run(id, path, colors, cx);
+    }
+
+    /// A run with its agent and one shell, under the id that names its
+    /// sessions: a saved run's id attaches to the sessions `ridged` kept.
+    pub fn open_run(&mut self, id: u32, path: String, colors: Colors, cx: &mut App) {
         if path != self.path {
             self.host
                 .update(cx, |host, _| host.watch_branch(path.clone()));
@@ -143,18 +147,21 @@ impl Workspace {
         self.active_run = self.runs.len() - 1;
     }
 
-    pub fn run(&self) -> &Run {
-        &self.runs[self.active_run]
+    pub fn run(&self) -> Option<&Run> {
+        self.runs.get(self.active_run)
     }
 
     pub fn add_shell(&mut self, colors: Colors, cx: &mut App) {
-        let run = &mut self.runs[self.active_run];
-        run.add_shell(&self.host, &self.path, colors, cx);
+        if let Some(run) = self.runs.get_mut(self.active_run) {
+            run.add_shell(&self.host, &self.path, colors, cx);
+        }
     }
 
     /// Closes the run's tab at `index`, ending its shell.
     pub fn close_tab(&mut self, index: usize, cx: &mut App) {
-        let run = &mut self.runs[self.active_run];
+        let Some(run) = self.runs.get_mut(self.active_run) else {
+            return;
+        };
         if index >= run.tabs.len() {
             return;
         }
@@ -177,15 +184,11 @@ impl Workspace {
     }
 
     pub fn select_tab(&mut self, index: usize) {
-        let run = &mut self.runs[self.active_run];
-        if index < run.tabs.len() {
-            run.active_tab = index;
+        if let Some(run) = self.runs.get_mut(self.active_run) {
+            if index < run.tabs.len() {
+                run.active_tab = index;
+            }
         }
-    }
-
-    /// The active run's branch.
-    pub fn branch(&self, cx: &App) -> Option<String> {
-        self.run_branch(self.run(), cx)
     }
 
     pub fn run_branch(&self, run: &Run, cx: &App) -> Option<String> {
