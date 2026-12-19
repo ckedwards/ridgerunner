@@ -323,6 +323,12 @@ One toggle, three comparisons:
 - **Base branch:** detected from the remote's default branch, overridable per repository.
 - **Freshness:** the daemon watches what git doesn't ignore in the worktree, and the git
   directory, and pushes updates.
+- **The tree lives in `ridged`:** it builds the tree and keeps it. The app gets the mode's
+  changed paths, with each folder's count, and a folder's children as it opens. Linux's whole
+  file list is 3.9 MB, too much to send on every refresh; a typical branch's changes are a couple
+  of kilobytes.
+- **One look is three git commands at once:** the mode's `git diff --name-status`, after
+  `git merge-base` in Branch mode; the untracked files; and the tracked files, for the tree.
 
 ## Pull requests
 
@@ -583,6 +589,24 @@ Linux, with rootful Docker and rootless Podman, and the `devcontainer` CLI 0.93.
   and features build; a stopped one back in 0.5 s.
 - **Still open:** pushing from inside a container, through the forwarded SSH agent.
 
+### The sixth spike
+
+The changes view's three modes and the "changed only" filter, on Linux. It is in
+`experiments/changes/`, and its README has the measurements. On 2026-12-18, on Linux, with
+git 2.56.1, in a worktree of a Linux clone of 97,401 files, left as an agent leaves a trail.
+
+- **Large repositories are fine:** a mode's changes and the whole tree in about 80 ms on Linux;
+  a file's diff in about 13 ms, 38 ms for 67,292 lines.
+- **The floor is the untracked files:** listing them walks the worktree, 65 to 75 ms on Linux in
+  every mode. The untracked cache didn't help. Running the three git commands at once rather than
+  in turn took Branch mode from 164 ms to 82.
+- **A far base costs the merge-base:** two years of Linux behind took 1.6 s without a
+  commit-graph and 98 ms with one. A trail's branch is usually near its base: 50 commits back
+  took 55 ms without one.
+- **The window keeps up:** both lists draw only the rows on screen, so 70,399 changed files and
+  a 67,292-line diff scroll like a few.
+- **Still open:** how long to wait after the watcher's events before looking again.
+
 ## Open questions
 
 1. **Ladybird on macOS too, or the system webview there?** Ladybird is the engine on Linux,
@@ -635,6 +659,8 @@ one 908-byte version from January 2021, a library only, with no command and no r
   so a new build starts without the old one's terminals, and the old server keeps running.
 - Whether `ridged` survives the SSH session on a host with logind's `KillUserProcesses=yes`, and
   if not, whether `systemd-run --user` or lingering is the way round it.
+- How long the changes view should wait after the watcher's events before looking again, so it
+  keeps up with an agent writing many files without looking again for each one.
 - Whether the app should keep an SSH ControlMaster of its own. It halved reconnects in the
   spike when only the client end died, but a stale master after a network change hangs new
   connections until its keepalives give up.
@@ -686,6 +712,7 @@ one 908-byte version from January 2021, a library only, with no command and no r
 | 2026-12-18 | A trail's container runs while the trail is open; idle containers are neither paused nor stopped, for now |
 | 2026-12-18 | Containers push through the host's SSH agent, forwarded, by default; sharing the `gh` sign-in is the other option |
 | 2026-12-18 | Sharing Claude Code's sign-in with a container is asked, yes or no, with "remember this decision", and is a setting |
+| 2026-12-18 | `ridged` builds and keeps the changes view's tree; the app gets the changed paths, and a folder's children as it opens |
 
 ## References
 
