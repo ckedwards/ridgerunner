@@ -109,6 +109,8 @@ pub enum SavedTab {
     Shell(u32),
     /// A file, by its path in the run's folder.
     File(String),
+    /// A browser page, by its URL.
+    Page(String),
 }
 
 /// A moment, as seconds since the epoch, to keep in the file.
@@ -135,6 +137,21 @@ pub fn from_epoch(secs: u64) -> std::time::Instant {
 /// macOS, under `~/Library/Application Support/Ridgerunner`.
 fn file() -> Option<PathBuf> {
     Some(dir()?.join("state.json"))
+}
+
+/// Where the browser keeps its profile: cookies and storage, so a sign-in
+/// survives a restart. `$XDG_DATA_HOME/ridgerunner/browser`, or under
+/// `~/.local/share`; on macOS, beside the state.
+pub fn browser_profile() -> Option<PathBuf> {
+    let home = std::env::var_os("HOME").map(PathBuf::from);
+    if cfg!(target_os = "macos") {
+        return Some(dir()?.join("browser"));
+    }
+    let data = std::env::var_os("XDG_DATA_HOME")
+        .map(PathBuf::from)
+        .filter(|p| p.is_absolute())
+        .or_else(|| home.map(|h| h.join(".local/share")))?;
+    Some(data.join("ridgerunner/browser"))
 }
 
 /// Where the app keeps what it keeps.

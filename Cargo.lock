@@ -806,6 +806,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "browser"
+version = "0.0.0"
+dependencies = [
+ "futures",
+ "gpui",
+ "image",
+ "libc",
+]
+
+[[package]]
 name = "bstr"
 version = "1.14.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -6156,6 +6166,7 @@ dependencies = [
 name = "ridgerunner"
 version = "0.0.0"
 dependencies = [
+ "browser",
  "futures",
  "gpui",
  "gpui-kit",

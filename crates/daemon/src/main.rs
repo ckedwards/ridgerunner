@@ -410,10 +410,10 @@ fn handle(
                 let _ = tx.send(Event::DevcontainerUp { path, result });
             });
         }
-        Request::Changes { path, mode } => {
+        Request::Changes { path, mode, base } => {
             let (tx, looks) = (tx.clone(), looks.clone());
             std::thread::spawn(move || {
-                let result = changes::look(&path, mode).map(|(set, look)| {
+                let result = changes::look(&path, mode, base.as_deref()).map(|(set, look)| {
                     looks.lock().unwrap().insert(path.clone(), look);
                     set
                 });
@@ -440,6 +440,13 @@ fn handle(
                     None => Err(format!("{path} hasn't been looked at")),
                 };
                 let _ = tx.send(Event::FileDiff { path, file, result });
+            });
+        }
+        Request::PullRequest { path } => {
+            let tx = tx.clone();
+            std::thread::spawn(move || {
+                let result = pull_request(&path);
+                let _ = tx.send(Event::PullRequest { path, result });
             });
         }
         Request::WriteFile { path, text, base } => {
@@ -686,6 +693,58 @@ fn passwd_shell() -> Option<String> {
                 .into_owned(),
         )
     }
+}
+
+/// The pull request for the branch checked out in `path`, through `gh` in
+/// the login shell, where its sign-in is.
+fn pull_request(path: &str) -> Result<Option<proto::PullRequest>, String> {
+    let fields = "number,title,url,state,isDraft,reviewDecision,statusCheckRollup,baseRefName";
+    let output = in_login_shell(
+        "gh",
+        &["pr".into(), "view".into(), "--json".into(), fields.into()],
+    )
+    .current_dir(path)
+    .output()
+    .map_err(|e| format!("gh: {e}"))?;
+    if !output.status.success() {
+        let error = String::from_utf8_lossy(&output.stderr);
+        if error.contains("no pull requests found") {
+            return Ok(None);
+        }
+        return Err(error.trim().to_string());
+    }
+    parse_pull_request(&String::from_utf8_lossy(&output.stdout)).map(Some)
+}
+
+/// `gh pr view --json`'s answer, with its checks counted: a check run by its
+/// conclusion, or its status while it runs; a commit status by its state.
+fn parse_pull_request(json: &str) -> Result<proto::PullRequest, String> {
+    let v: serde_json::Value = serde_json::from_str(json).map_err(|e| e.to_string())?;
+    let text = |key: &str| v[key].as_str().unwrap_or_default().to_string();
+    let mut checks = (0, 0, 0);
+    for check in v["statusCheckRollup"].as_array().into_iter().flatten() {
+        let word = |key: &str| check[key].as_str().unwrap_or_default();
+        let outcome = match (word("__typename"), word("status"), word("conclusion")) {
+            ("StatusContext", ..) => word("state"),
+            (_, status, _) if status != "COMPLETED" => "PENDING",
+            (_, _, conclusion) => conclusion,
+        };
+        match outcome {
+            "SUCCESS" | "NEUTRAL" | "SKIPPED" => checks.0 += 1,
+            "PENDING" | "EXPECTED" | "QUEUED" | "IN_PROGRESS" | "" => checks.2 += 1,
+            _ => checks.1 += 1,
+        }
+    }
+    Ok(proto::PullRequest {
+        number: v["number"].as_u64().ok_or("no number")?,
+        title: text("title"),
+        url: text("url"),
+        state: text("state"),
+        draft: v["isDraft"].as_bool().unwrap_or(false),
+        review: Some(text("reviewDecision")).filter(|r| !r.is_empty()),
+        checks,
+        base: text("baseRefName"),
+    })
 }
 
 fn list_dir(path: &str) -> Event {
@@ -1378,6 +1437,27 @@ mod tests {
         assert_eq!(tool_state(ask), AgentState::NeedsYou);
         let bash = r#"{"hook_event_name":"PreToolUse","tool_name":"Bash"}"#;
         assert_eq!(tool_state(bash), AgentState::Working);
+    }
+
+    #[test]
+    fn pull_requests_count_their_checks() {
+        let json = r#"{"number":12,"title":"Add it","url":"https://github.com/o/r/pull/12",
+            "state":"OPEN","isDraft":false,"reviewDecision":"APPROVED","baseRefName":"main",
+            "statusCheckRollup":[
+              {"__typename":"CheckRun","status":"COMPLETED","conclusion":"SUCCESS"},
+              {"__typename":"CheckRun","status":"COMPLETED","conclusion":"FAILURE"},
+              {"__typename":"CheckRun","status":"IN_PROGRESS","conclusion":""},
+              {"__typename":"StatusContext","state":"SUCCESS"},
+              {"__typename":"StatusContext","state":"PENDING"}]}"#;
+        let pr = parse_pull_request(json).unwrap();
+        assert_eq!(pr.number, 12);
+        assert_eq!(pr.review.as_deref(), Some("APPROVED"));
+        assert_eq!(pr.checks, (2, 1, 2));
+        assert_eq!(pr.base, "main");
+        let none = r#"{"number":3,"title":"","url":"","state":"OPEN","isDraft":true,
+            "reviewDecision":"","statusCheckRollup":[],"baseRefName":"feat/a"}"#;
+        let pr = parse_pull_request(none).unwrap();
+        assert_eq!((pr.review, pr.checks, pr.draft), (None, (0, 0, 0), true));
     }
 
     #[test]

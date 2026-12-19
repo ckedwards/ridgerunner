@@ -32,6 +32,7 @@ impl Root {
         };
         cx.set_global(theme);
         theme.apply_to_components(Some(window), cx);
+        self.engine.update(cx, |e, _| e.set_dark(theme.dark));
         for host in self.hosts.clone() {
             host.update(cx, |host, cx| host.set_colors(theme.terminal, cx));
         }

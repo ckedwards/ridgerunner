@@ -8,6 +8,10 @@
 //! | Unstaged    | `git diff` (the index)                |
 //! | Uncommitted | `git diff HEAD`                       |
 //! | Branch      | `git diff <merge-base of HEAD, base>` |
+//!
+//! Branch mode's base is the pull request's, when the app knows it, so a
+//! branch in a stack is compared with the one below it; else the remote's
+//! default branch.
 
 use proto::{Change, ChangeSet, Changed, DiffLine, LineKind, Mode, TreeEntry, WriteRefused};
 use std::{
@@ -31,7 +35,7 @@ pub struct Look {
 /// A mode's changes in the checkout or worktree at `path`, and the look kept
 /// for what is asked next. The diff, after the merge-base in Branch mode,
 /// runs alongside the listings of untracked and tracked files.
-pub fn look(path: &str, mode: Mode) -> Result<(ChangeSet, Look)> {
+pub fn look(path: &str, mode: Mode, base: Option<&str>) -> Result<(ChangeSet, Look)> {
     let repo = Repo::new(path);
     let (diffed, untracked, tracked) = std::thread::scope(|scope| {
         let untracked = scope.spawn(|| repo.list(&["--others", "--exclude-standard"]));
@@ -42,7 +46,7 @@ pub fn look(path: &str, mode: Mode) -> Result<(ChangeSet, Look)> {
                 Mode::Uncommitted => (Some("HEAD".to_string()), "HEAD".to_string()),
                 Mode::Branch => {
                     let branch = repo
-                        .base_branch()
+                        .base_branch(base)
                         .ok_or("no base branch: no origin/HEAD, main or master")?;
                     let out = repo.run(&["merge-base", "HEAD", &branch], &[])?;
                     (
@@ -284,9 +288,24 @@ impl Repo {
         Ok(split_z(&self.run(&all, &[])?))
     }
 
-    /// The branch a run is compared with: the remote's default branch, as
-    /// `origin/HEAD` names it, else a local `main` or `master`.
-    fn base_branch(&self) -> Option<String> {
+    /// The branch a run is compared with: `wanted` on the remote, else
+    /// locally, if it is given and exists; else the remote's default branch,
+    /// as `origin/HEAD` names it, else a local `main` or `master`.
+    fn base_branch(&self, wanted: Option<&str>) -> Option<String> {
+        let exists = |name: &str| {
+            self.run(
+                &["rev-parse", "--verify", "-q", &format!("{name}^{{commit}}")],
+                &[],
+            )
+            .is_ok()
+        };
+        if let Some(found) = wanted
+            .into_iter()
+            .flat_map(|b| [format!("origin/{b}"), b.to_string()])
+            .find(|b| exists(b))
+        {
+            return Some(found);
+        }
         if let Ok(out) = self.run(
             &["symbolic-ref", "--short", "refs/remotes/origin/HEAD"],
             &[],
@@ -542,6 +561,51 @@ mod tests {
         assert_eq!((body[1].old, body[1].new), (Some(3), Some(3)));
         assert_eq!((body[2].kind, body[2].old), (LineKind::Removed, Some(4)));
         assert_eq!((body[4].kind, body[4].new), (LineKind::Added, Some(5)));
+    }
+
+    #[test]
+    fn branch_mode_compares_with_the_branch_below() {
+        let dir = std::env::temp_dir().join(format!("ridged-stack-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.to_str().unwrap();
+        let git = |args: &[&str]| {
+            let ok = std::process::Command::new("git")
+                .args(["-c", "user.name=t", "-c", "user.email=t@example.com"])
+                .args(args)
+                .current_dir(&dir)
+                .output()
+                .unwrap()
+                .status
+                .success();
+            assert!(ok, "git {args:?}");
+        };
+        git(&["init", "-q", "-b", "main"]);
+        std::fs::write(dir.join("a"), "a\n").unwrap();
+        git(&["add", "a"]);
+        git(&["commit", "-q", "-m", "a"]);
+        git(&["checkout", "-q", "-b", "below"]);
+        std::fs::write(dir.join("b"), "b\n").unwrap();
+        git(&["add", "b"]);
+        git(&["commit", "-q", "-m", "b"]);
+        git(&["checkout", "-q", "-b", "above"]);
+        std::fs::write(dir.join("c"), "c\n").unwrap();
+        git(&["add", "c"]);
+        git(&["commit", "-q", "-m", "c"]);
+
+        let names = |base| {
+            let (set, _) = look(path, Mode::Branch, base).unwrap();
+            let mut names: Vec<_> = set.files.iter().map(|f| f.path.clone()).collect();
+            names.sort();
+            (set.against, names)
+        };
+        assert_eq!(
+            names(Some("below")),
+            ("below".into(), vec!["c".to_string()])
+        );
+        assert_eq!(names(None), ("main".into(), vec!["b".into(), "c".into()]));
+        assert_eq!(names(Some("gone")).1, vec!["b", "c"]);
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

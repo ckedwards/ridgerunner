@@ -119,6 +119,7 @@ fn answer_key(event: &Event) -> Option<String> {
         Event::FileDiff { path, file, .. } => format!("diff {path}\0{file}"),
         Event::FileRead { path, .. } => format!("read {path}"),
         Event::FileWritten { path, .. } => format!("write {path}"),
+        Event::PullRequest { path, .. } => format!("pr {path}"),
         _ => return None,
     })
 }
@@ -344,15 +345,31 @@ impl Host {
         });
     }
 
+    /// The pull request for the branch checked out at `path`.
+    pub fn pull_request(
+        &mut self,
+        path: String,
+        then: impl FnOnce(Result<Option<proto::PullRequest>, String>, &mut App) + 'static,
+    ) {
+        let key = format!("pr {path}");
+        self.ask(key, Request::PullRequest { path }, move |event, cx| {
+            if let Event::PullRequest { result, .. } = event {
+                then(result, cx)
+            }
+        });
+    }
+
     /// A mode's changes in the folder at `path`.
     pub fn changes(
         &mut self,
         path: String,
         mode: proto::Mode,
+        base: Option<String>,
         then: impl FnOnce(Result<proto::ChangeSet, String>, &mut App) + 'static,
     ) {
         let key = format!("changes {mode:?} {path}");
-        self.ask(key, Request::Changes { path, mode }, move |event, cx| {
+        let request = Request::Changes { path, mode, base };
+        self.ask(key, request, move |event, cx| {
             if let Event::Changes { result, .. } = event {
                 then(result, cx)
             }
@@ -834,7 +851,8 @@ impl Host {
             | Event::Children { .. }
             | Event::FileDiff { .. }
             | Event::FileRead { .. }
-            | Event::FileWritten { .. }) => {
+            | Event::FileWritten { .. }
+            | Event::PullRequest { .. }) => {
                 let key = answer_key(&event).unwrap();
                 if let Some((_, waiting)) = self.asked.remove(&key) {
                     let mut waiting = waiting.into_iter();

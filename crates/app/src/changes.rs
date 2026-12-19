@@ -20,6 +20,8 @@ pub struct ChangesView {
     /// The checkout or worktree, on the host.
     path: String,
     mode: Mode,
+    /// The pull request's base, which Branch mode compares with when known.
+    base: Option<String>,
     changed_only: bool,
     set: Option<Result<ChangeSet, String>>,
     /// With every file shown: each opened folder's entries, by its path.
@@ -70,6 +72,7 @@ impl ChangesView {
             host,
             path,
             mode: Mode::Branch,
+            base: None,
             changed_only: true,
             set: None,
             children: HashMap::new(),
@@ -96,6 +99,16 @@ impl ChangesView {
         }
     }
 
+    /// Sets the branch Branch mode compares with: the pull request's base.
+    pub fn set_base(&mut self, base: Option<String>, cx: &mut Context<Self>) {
+        if self.base != base {
+            self.base = base;
+            if self.mode == Mode::Branch {
+                self.look(cx);
+            }
+        }
+    }
+
     /// Looks at the worktree again in the mode shown.
     pub fn look(&mut self, cx: &mut Context<Self>) {
         if self.looking {
@@ -104,9 +117,9 @@ impl ChangesView {
         }
         self.looking = true;
         let view = cx.entity().downgrade();
-        let mode = self.mode;
+        let (mode, base) = (self.mode, self.base.clone());
         self.host.update(cx, |h, _| {
-            h.changes(self.path.clone(), mode, move |result, cx| {
+            h.changes(self.path.clone(), mode, base, move |result, cx| {
                 let _ = view.update(cx, |v, cx| v.looked(mode, result, cx));
             })
         });

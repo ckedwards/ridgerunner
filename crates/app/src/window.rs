@@ -23,8 +23,9 @@ use crate::{
         container_target,
     },
 };
+use browser::{PageEvent, PageView};
 use gpui::{
-    AnyElement, App, Context, Div, Entity, FocusHandle, FontWeight, Hsla, KeyDownEvent,
+    AnyElement, App, Context, Div, Entity, FocusHandle, Focusable, FontWeight, Hsla, KeyDownEvent,
     MouseButton, SharedString, Stateful, Window, div, prelude::*, px, relative,
 };
 use proto::{AgentState, Container, Place};
@@ -68,6 +69,9 @@ pub struct Root {
     container_defaults: Credentials,
     /// The settings dialog, open, with its picked row.
     settings: Option<usize>,
+    /// The browser's engine, for every page tab; its host starts with the
+    /// first page.
+    pub(crate) engine: Entity<browser::Engine>,
     /// The window is in front, as the system last said.
     in_front: bool,
     /// Something that went wrong out of sight, such as a worktree that
@@ -186,6 +190,11 @@ impl Root {
             scrollback: state.scrollback,
             container_defaults: state.container,
             settings: None,
+            engine: cx.new(|_| {
+                let profile = state::browser_profile()
+                    .unwrap_or_else(|| std::env::temp_dir().join("ridgerunner-browser"));
+                browser::Engine::new(profile)
+            }),
             in_front: window.is_window_active(),
             notice: None,
             listening: std::collections::HashMap::new(),
@@ -196,6 +205,8 @@ impl Root {
         if root.theme_choice != ThemeChoice::System {
             root.apply_theme(window, cx);
         }
+        let dark = Theme::get(cx).dark;
+        root.engine.update(cx, |e, _| e.set_dark(dark));
         let colors = Theme::get(cx).terminal;
         for saved in state.workspaces {
             let Ok(target) = Target::parse(&saved.target) else {
@@ -301,7 +312,7 @@ impl Root {
                 devcontainer: ws.devcontainer,
                 runs: {
                     let mut runs: Vec<SavedRun> = (ws.runs.iter())
-                        .map(|run| run.saved())
+                        .map(|run| run.saved(cx))
                         .chain(ws.pending.iter().map(|p| p.saved.clone()))
                         .collect();
                     runs.sort_by_key(|r| r.id);
@@ -340,8 +351,35 @@ impl Root {
                     .map(move |r| (r.changes.entity_id(), ws.id, r.id, r.changes.clone()))
             })
             .collect();
-        self.listening
-            .retain(|id, _| views.iter().any(|(v, ..)| v == id));
+        let pages: Vec<(gpui::EntityId, u64, u32, Entity<PageView>)> = (self.workspaces.iter())
+            .flat_map(|ws| {
+                ws.runs.iter().flat_map(move |r| {
+                    r.tabs.iter().filter_map(move |t| match t {
+                        Tab::Page { view: Some(v), .. } => {
+                            Some((v.entity_id(), ws.id, r.id, v.clone()))
+                        }
+                        _ => None,
+                    })
+                })
+            })
+            .collect();
+        self.listening.retain(|id, _| {
+            views.iter().any(|(v, ..)| v == id) || pages.iter().any(|(v, ..)| v == id)
+        });
+        for (id, ws, run, page) in pages {
+            if self.listening.contains_key(&id) {
+                continue;
+            }
+            let subscription = cx.subscribe(&page, move |root, _, event: &PageEvent, cx| {
+                match event {
+                    PageEvent::Title => {}
+                    // A link that asks for a new window: another tab in the run.
+                    PageEvent::NewWindow(url) => root.open_page(ws, run, url.clone(), cx),
+                }
+                cx.notify();
+            });
+            self.listening.insert(id, subscription);
+        }
         for (id, ws, run, view) in views {
             if self.listening.contains_key(&id) {
                 continue;
@@ -352,6 +390,68 @@ impl Root {
                 });
             self.listening.insert(id, subscription);
         }
+    }
+
+    /// Shows a page in a run's tab.
+    fn open_page(&mut self, ws: u64, run: u32, url: String, cx: &mut Context<Self>) {
+        let Some(workspace) = self.workspace_by_id(ws) else {
+            return;
+        };
+        let Some(index) = workspace.runs.iter().position(|r| r.id == run) else {
+            return;
+        };
+        workspace.active_run = index;
+        workspace.open_page(url, cx);
+        self.refocus = true;
+        self.save(cx);
+        cx.notify();
+    }
+
+    /// Asks for the shown run's pull request, if it wasn't asked for in the
+    /// last minute.
+    fn refresh_pull_request(&mut self, cx: &mut Context<Self>) {
+        if self.overview {
+            return;
+        }
+        let Some(ws) = self.workspaces.get_mut(self.active) else {
+            return;
+        };
+        let Some(path) = ws.run().map(|r| r.path.clone()) else {
+            return;
+        };
+        let fresh = (ws.pull_requests.get(&path))
+            .is_some_and(|(at, _)| at.elapsed() < Duration::from_secs(60));
+        if fresh {
+            return;
+        }
+        let known = ws.pull_requests.get(&path).and_then(|(_, pr)| pr.clone());
+        ws.pull_requests
+            .insert(path.clone(), (Instant::now(), known));
+        let ws_id = ws.id;
+        let this = cx.entity().downgrade();
+        ws.host.update(cx, |h, _| {
+            h.pull_request(path.clone(), move |result, cx| {
+                let _ = this.update(cx, |root, cx| {
+                    let Some(ws) = root.workspace_by_id(ws_id) else {
+                        return;
+                    };
+                    match result {
+                        Ok(pr) => {
+                            let base = pr
+                                .as_ref()
+                                .filter(|p| p.state == "OPEN")
+                                .map(|p| p.base.clone());
+                            if let Some(run) = ws.runs.iter().find(|r| r.path == path) {
+                                run.changes.update(cx, |c, cx| c.set_base(base, cx));
+                            }
+                            ws.pull_requests.insert(path, (Instant::now(), pr));
+                        }
+                        Err(e) => eprintln!("ridge: {path}: pull request: {e}"),
+                    }
+                    cx.notify();
+                });
+            })
+        });
     }
 
     /// Opens a file of a run in a tab.
@@ -402,7 +502,13 @@ impl Root {
                     view: Some(view), ..
                 }),
             ) => view.read(cx).focus(cx),
-            (false, Some(Tab::File { view: None, .. })) => return,
+            (
+                false,
+                Some(Tab::Page {
+                    view: Some(view), ..
+                }),
+            ) => view.read(cx).focus_handle(cx),
+            (false, Some(Tab::File { view: None, .. } | Tab::Page { view: None, .. })) => return,
             (false, None) => run.agent.view.read(cx).focus.clone(),
         };
         window.focus(&focus, cx);
@@ -1404,6 +1510,7 @@ impl Root {
         let count = run.changes.read(cx).count();
         row = row.child(
             tab_button("tab-changes".into(), t, run.showing_changes)
+                .flex_none()
                 .gap(px(6.))
                 .on_click(cx.listener(|this, _, window, cx| this.select_changes(window, cx)))
                 .child("changes")
@@ -1420,12 +1527,12 @@ impl Root {
                 Tab::Terminal(tab) => (run.place.host.read(cx))
                     .session(&tab.session)
                     .and_then(|s| s.exited),
-                Tab::File { .. } => None,
+                Tab::File { .. } | Tab::Page { .. } => None,
             };
             let title = match exited {
-                Some(_) => format!("{} (ended)", tab.title()),
-                None if ws.tab_dirty(run, tab, cx) => format!("{} •", tab.title()),
-                None => tab.title(),
+                Some(_) => format!("{} (ended)", tab.title(cx)),
+                None if ws.tab_dirty(run, tab, cx) => format!("{} •", tab.title(cx)),
+                None => tab.title(cx),
             };
             row = row.child(
                 tab_button(SharedString::from(format!("tab-{i}")), t, selected)
@@ -1436,12 +1543,17 @@ impl Root {
                         MouseButton::Middle,
                         cx.listener(move |this, _, window, cx| this.close_tab(i, window, cx)),
                     )
-                    .child(title),
+                    // A long title, a page's most of all, shrinks before
+                    // the row's controls do.
+                    .min_w(px(56.))
+                    .max_w(px(220.))
+                    .child(div().min_w_0().truncate().child(title)),
             );
         }
         row.child(
             div()
                 .id("new-shell")
+                .flex_none()
                 .px(px(12.))
                 .flex()
                 .items_center()
@@ -1451,27 +1563,83 @@ impl Root {
                 .on_click(cx.listener(|this, _, window, cx| this.new_shell(window, cx)))
                 .child("+"),
         )
+        .child(div().flex_1())
+        .children(self.pull_request_button(ws, run, t, cx))
         .when(ws.runs.len() < 2, |row| {
             let (ws_id, run_id) = (ws.id, run.id);
-            row.child(div().flex_1())
-                .child(add_run_button(t, "+ run", cx))
-                .child(
-                    div()
-                        .id("close-run")
-                        .flex()
-                        .items_center()
-                        .px(px(10.))
-                        .mr(px(4.))
-                        .text_size(px(12.5))
-                        .text_color(t.muted)
-                        .cursor_pointer()
-                        .hover(|s| s.text_color(t.bright))
-                        .on_click(cx.listener(move |this, _, window, cx| {
-                            this.ask_close(ws_id, Some(run_id), window, cx)
-                        }))
-                        .child("close run"),
-                )
+            row.child(add_run_button(t, "+ run", cx)).child(
+                div()
+                    .id("close-run")
+                    .flex_none()
+                    .flex()
+                    .items_center()
+                    .px(px(10.))
+                    .mr(px(4.))
+                    .text_size(px(12.5))
+                    .text_color(t.muted)
+                    .cursor_pointer()
+                    .hover(|s| s.text_color(t.bright))
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.ask_close(ws_id, Some(run_id), window, cx)
+                    }))
+                    .child("close run"),
+            )
         })
+    }
+
+    /// The run's pull request, with its review and checks: opens it.
+    fn pull_request_button(
+        &self,
+        ws: &Workspace,
+        run: &Run,
+        t: &Theme,
+        cx: &mut Context<Self>,
+    ) -> Option<Stateful<Div>> {
+        let pr = ws.pull_requests.get(&run.path)?.1.clone()?;
+        let (passed, failed, pending) = pr.checks;
+        let state = match (pr.state.as_str(), pr.draft) {
+            ("MERGED", _) => Some(("merged", t.renamed)),
+            ("CLOSED", _) => Some(("closed", t.muted)),
+            (_, true) => Some(("draft", t.muted)),
+            _ => None,
+        };
+        let review = match pr.review.as_deref() {
+            Some("APPROVED") => Some(("approved", t.added)),
+            Some("CHANGES_REQUESTED") => Some(("changes asked", t.deleted)),
+            Some("REVIEW_REQUIRED") => Some(("review needed", t.muted)),
+            _ => None,
+        };
+        let checks = match (failed, pending) {
+            (0, 0) if passed > 0 => Some((format!("✓ {passed}"), t.added)),
+            (0, 0) => None,
+            (0, n) => Some((format!("● {n}"), t.input)),
+            (n, _) => Some((format!("✗ {n}"), t.deleted)),
+        };
+        let (ws_id, run_id, url) = (ws.id, run.id, pr.url.clone());
+        Some(
+            div()
+                .id("pull-request")
+                // In a narrow window its words go before the run's controls.
+                .min_w(px(40.))
+                .overflow_hidden()
+                .flex()
+                .items_center()
+                .gap(px(6.))
+                .px(px(10.))
+                .text_size(px(12.5))
+                .text_color(t.muted)
+                .cursor_pointer()
+                .hover(|s| s.text_color(t.bright))
+                .on_click(
+                    cx.listener(move |this, _, _, cx| {
+                        this.open_page(ws_id, run_id, url.clone(), cx)
+                    }),
+                )
+                .child(div().flex_none().child(format!("#{}", pr.number)))
+                .children(state.map(|(s, c)| div().text_color(c).child(s)))
+                .children(review.map(|(s, c)| div().text_color(c).child(s)))
+                .children(checks.map(|(s, c)| div().text_color(c).child(s))),
+        )
     }
 
     fn agent_bar(
@@ -1589,9 +1757,15 @@ impl Root {
         // The run on screen starts what `ridged` lost, and opens its file.
         if !self.overview {
             if let Some(ws) = self.workspaces.get_mut(self.active) {
-                ws.show_active(window, cx);
+                ws.show_active(&self.engine, window, cx);
             }
         }
+        // Pages not on screen are dropped, and load again when shown.
+        let (active, overview) = (self.active, self.overview);
+        for (i, ws) in self.workspaces.iter_mut().enumerate() {
+            ws.discard_pages(!overview && i == active, cx);
+        }
+        self.refresh_pull_request(cx);
         // The run on screen, in a window in front, has been looked at.
         if !self.overview && window.is_window_active() {
             if let Some(run) = self
@@ -1692,6 +1866,7 @@ impl Root {
             (true, _) => div().size_full().child(run.changes.clone()),
             (false, Some(Tab::Terminal(tab))) => div().size_full().child(tab.view.clone()),
             (false, Some(Tab::File { view, .. })) => div().size_full().children(view.clone()),
+            (false, Some(Tab::Page { view, .. })) => div().size_full().children(view.clone()),
             (false, None) => div()
                 .size_full()
                 .flex()
@@ -2652,7 +2827,7 @@ impl Root {
         let index = self.discard?;
         let tab = self.workspace()?.run()?.tabs.get(index)?;
         let card = dialog_card(t, 460.)
-            .child(dialog_title(t, &format!("Close {}?", tab.title())))
+            .child(dialog_title(t, &format!("Close {}?", tab.title(cx))))
             .child(
                 div()
                     .text_color(t.muted)
@@ -2716,7 +2891,7 @@ impl Root {
             .flat_map(|r| {
                 (r.tabs.iter())
                     .filter(|t| ws.tab_dirty(r, t, cx))
-                    .map(|t| t.title())
+                    .map(|t| t.title(cx))
             })
             .collect();
         let mut card = dialog_card(t, 560.)
@@ -2969,6 +3144,7 @@ fn button(t: &Theme, id: &'static str, label: &'static str, primary: bool) -> St
 fn add_run_button(t: &Theme, label: &'static str, cx: &mut Context<Root>) -> Stateful<Div> {
     div()
         .id("new-run")
+        .flex_none()
         .px(px(8.))
         .flex()
         .items_center()

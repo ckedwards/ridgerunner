@@ -7,8 +7,9 @@ use crate::file::FileView;
 use crate::host::Host;
 use crate::link::{Hop, Target};
 use crate::state::{SavedRun, SavedTab, from_epoch, to_epoch};
+use browser::PageView;
 use gpui::{App, AppContext, Entity};
-use proto::{AgentState, Container};
+use proto::{AgentState, Container, PullRequest};
 use serde::{Deserialize, Serialize};
 use std::time::Instant;
 use term::{Colors, TerminalView};
@@ -84,6 +85,8 @@ pub struct Workspace {
     pub pending: Vec<Pending>,
     /// The run to show once restored, by id.
     pub want_run: Option<u32>,
+    /// Each run's pull request by its folder, and when it was asked for.
+    pub pull_requests: std::collections::HashMap<String, (Instant, Option<PullRequest>)>,
 }
 
 /// A saved run in a container, waiting on it to come up.
@@ -208,6 +211,12 @@ pub enum Tab {
         path: String,
         view: Option<Entity<FileView>>,
     },
+    /// A browser page, with its view while shown: a hidden page is dropped
+    /// and loads again when shown, by the resource rules.
+    Page {
+        url: String,
+        view: Option<Entity<PageView>>,
+    },
 }
 
 impl Tab {
@@ -216,10 +225,19 @@ impl Tab {
         matches!(self, Tab::File { view: Some(v), .. } if v.read(cx).dirty())
     }
 
-    pub fn title(&self) -> String {
+    pub fn title(&self, cx: &App) -> String {
         match self {
             Tab::Terminal(t) => t.title.clone(),
             Tab::File { path, .. } => path.rsplit('/').next().unwrap_or(path).to_string(),
+            Tab::Page { view: Some(v), .. } if !v.read(cx).title().is_empty() => {
+                v.read(cx).title().to_string()
+            }
+            Tab::Page { url, .. } => url
+                .split("://")
+                .nth(1)
+                .unwrap_or(url)
+                .trim_end_matches('/')
+                .to_string(),
         }
     }
 }
@@ -246,6 +264,7 @@ impl Workspace {
             active_run: 0,
             pending: Vec::new(),
             want_run: None,
+            pull_requests: Default::default(),
         }
     }
 
@@ -331,6 +350,7 @@ impl Workspace {
                     match tab {
                         SavedTab::Shell(n) => run.open_shell(&self.path, n, true, colors, cx),
                         SavedTab::File(path) => run.tabs.push(Tab::File { path, view: None }),
+                        SavedTab::Page(url) => run.tabs.push(Tab::Page { url, view: None }),
                     }
                 }
                 run.active_tab = active_tab.min(run.tabs.len().saturating_sub(1));
@@ -398,6 +418,7 @@ impl Workspace {
                     &format!("{}/{path}", run.path),
                 ));
             }
+            Tab::Page { .. } => {}
         }
     }
 
@@ -430,7 +451,12 @@ impl Workspace {
 
     /// The active run is on screen: the sessions `ridged` lost start again,
     /// and the shown file tab gets its view.
-    pub fn show_active(&mut self, window: &mut gpui::Window, cx: &mut App) {
+    pub fn show_active(
+        &mut self,
+        engine: &Entity<browser::Engine>,
+        window: &mut gpui::Window,
+        cx: &mut App,
+    ) {
         let host = self.host.clone();
         let Some(run) = self.runs.get_mut(self.active_run) else {
             return;
@@ -438,7 +464,7 @@ impl Workspace {
         let sessions: Vec<String> = std::iter::once(run.agent.session.clone())
             .chain(run.tabs.iter().filter_map(|t| match t {
                 Tab::Terminal(t) => Some(t.session.clone()),
-                Tab::File { .. } => None,
+                Tab::File { .. } | Tab::Page { .. } => None,
             }))
             .collect();
         let asleep = sessions
@@ -454,14 +480,60 @@ impl Workspace {
         if run.showing_changes {
             return;
         }
-        if let Some(Tab::File {
-            path,
-            view: view @ None,
-        }) = run.tabs.get_mut(run.active_tab)
-        {
-            let (root, full) = (run.path.clone(), format!("{}/{path}", run.path));
-            *view = Some(cx.new(|cx| FileView::new(host, root, full, window, cx)));
+        match run.tabs.get_mut(run.active_tab) {
+            Some(Tab::File {
+                path,
+                view: view @ None,
+            }) => {
+                let (root, full) = (run.path.clone(), format!("{}/{path}", run.path));
+                *view = Some(cx.new(|cx| FileView::new(host, root, full, window, cx)));
+            }
+            Some(Tab::Page {
+                url,
+                view: view @ None,
+            }) => {
+                let url = url.clone();
+                *view = Some(cx.new(|cx| PageView::new(engine, url, window, cx)));
+            }
+            _ => {}
         }
+    }
+
+    /// Drops the views of browser pages not on screen, keeping their URLs;
+    /// `shown` is whether the workspace is.
+    pub fn discard_pages(&mut self, shown: bool, cx: &App) {
+        let active = self.active_run;
+        for (r, run) in self.runs.iter_mut().enumerate() {
+            let on = shown && r == active && !run.showing_changes;
+            for (i, tab) in run.tabs.iter_mut().enumerate() {
+                if let Tab::Page { url, view } = tab {
+                    if view.is_some() && !(on && i == run.active_tab) {
+                        *url = view.take().unwrap().read(cx).url().to_string();
+                    }
+                }
+            }
+        }
+    }
+
+    /// Shows a page in the active run: its tab if one has the URL, else a
+    /// new one at the end.
+    pub fn open_page(&mut self, page: String, cx: &App) {
+        let Some(run) = self.runs.get_mut(self.active_run) else {
+            return;
+        };
+        let open = run.tabs.iter().position(|t| match t {
+            Tab::Page { view: Some(v), .. } => v.read(cx).url() == page,
+            Tab::Page { url, .. } => *url == page,
+            _ => false,
+        });
+        run.active_tab = open.unwrap_or_else(|| {
+            run.tabs.push(Tab::Page {
+                url: page,
+                view: None,
+            });
+            run.tabs.len() - 1
+        });
+        run.showing_changes = false;
     }
 
     /// A tab of `run` with unsaved edits: in its view, or kept from before a
@@ -543,7 +615,7 @@ impl Run {
     }
 
     /// What the state file keeps of it.
-    pub fn saved(&self) -> SavedRun {
+    pub fn saved(&self, cx: &App) -> SavedRun {
         SavedRun {
             id: self.id,
             path: self.path.clone(),
@@ -558,6 +630,8 @@ impl Run {
                                 .unwrap_or(1),
                         ),
                         Tab::File { path, .. } => SavedTab::File(path.clone()),
+                        Tab::Page { view: Some(v), .. } => SavedTab::Page(v.read(cx).url().into()),
+                        Tab::Page { url, .. } => SavedTab::Page(url.clone()),
                     })
                     .collect(),
             ),

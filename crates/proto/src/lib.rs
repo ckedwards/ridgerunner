@@ -85,6 +85,9 @@ pub enum Request {
     Changes {
         path: String,
         mode: Mode,
+        /// The branch Branch mode compares with, when the run's pull request
+        /// names one: in a stack, the branch below.
+        base: Option<String>,
     },
     /// A folder's entries in the tree of the last [`Request::Changes`] for
     /// `path`: `""` is the top.
@@ -98,6 +101,10 @@ pub enum Request {
         file: String,
     },
     /// A file's contents, for viewing.
+    /// The pull request for the branch checked out in `path`, through `gh`.
+    PullRequest {
+        path: String,
+    },
     /// Write a file over the one the app read, unless it changed since: its
     /// bytes must still have digest `base`.
     WriteFile {
@@ -238,6 +245,11 @@ pub enum Event {
     FileRead {
         path: String,
         result: Result<FileText, String>,
+    },
+    /// The branch's pull request; none if it has none.
+    PullRequest {
+        path: String,
+        result: Result<Option<PullRequest>, String>,
     },
     /// A `WriteFile` done, with the file's new digest, or refused.
     FileWritten {
@@ -393,6 +405,24 @@ pub struct Place {
     /// Has a devcontainer: `.devcontainer/devcontainer.json` or
     /// `.devcontainer.json`.
     pub devcontainer: bool,
+}
+
+/// A pull request, as `gh pr view` tells it.
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
+pub struct PullRequest {
+    pub number: u64,
+    pub title: String,
+    pub url: String,
+    /// `OPEN`, `CLOSED` or `MERGED`.
+    pub state: String,
+    pub draft: bool,
+    /// `APPROVED`, `CHANGES_REQUESTED` or `REVIEW_REQUIRED`; none when no
+    /// review is asked for.
+    pub review: Option<String>,
+    /// Its checks: passed, failed, and still running or waiting.
+    pub checks: (u32, u32, u32),
+    /// The branch it merges into: in a stack, the one below.
+    pub base: String,
 }
 
 /// A file's text, as read.

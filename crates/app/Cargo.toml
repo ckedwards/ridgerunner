@@ -12,6 +12,7 @@ path = "src/main.rs"
 [dependencies]
 proto = { path = "../proto" }
 term = { path = "../term" }
+browser = { path = "../browser" }
 gpui = "0.3.0"
 gpui_platform = { version = "0.3.0", features = ["wayland", "x11"] }
 futures = "0.3"
