@@ -18,8 +18,8 @@ use gpui::{
 };
 use gpui_kit::component::highlighter::SyntaxHighlighter;
 use gpui_kit::component::input::{
-    Editor, EditorState, GutterDecoration, GutterDecorationCollection, InputEvent, ReplaceAll,
-    ReplaceNext, Rope, RopeExt, TabSize,
+    Editor, EditorState, GutterColumn, GutterDecoration, GutterDecorationCollection, InputEvent,
+    InputHitArea, ReplaceAll, ReplaceNext, Rope, RopeExt, TabSize,
 };
 use proto::{FileText, WriteRefused};
 
@@ -104,9 +104,9 @@ pub struct FileView {
     sticky_x: f32,
     /// Highlights the pinned lines, made when first needed.
     sticky_highlighter: Option<SyntaxHighlighter>,
-    /// The top of the editor's area, in the window, as last drawn: its text
-    /// starts below it, by the editor's padding.
-    editor_top: std::rc::Rc<std::cell::Cell<Option<gpui::Pixels>>>,
+    /// The top left of the editor's area, in the window, as last drawn: its
+    /// text starts below it, by the editor's padding.
+    editor_at: std::rc::Rc<std::cell::Cell<Option<gpui::Point<gpui::Pixels>>>>,
     _scroll: gpui::Subscription,
 }
 
@@ -203,7 +203,7 @@ impl FileView {
             sticky: Vec::new(),
             sticky_x: 0.,
             sticky_highlighter: None,
-            editor_top: Default::default(),
+            editor_at: Default::default(),
             _scroll: scroll,
         };
         this.restore_unsaved(window, cx);
@@ -336,7 +336,7 @@ impl FileView {
         // Rows scrolled past the top of the editor's area, where the pinned
         // lines are drawn, rather than past the top of its text: a line
         // reaches its place under them when it's drawn there.
-        let padding = text_padding(self.editor_top.get(), e);
+        let padding = text_padding(self.editor_at.get().map(|at| at.y), e);
         let scrolled = ((-e.scroll_y_f64() - padding) / f64::from(f32::from(height))) as f32;
         let map = e.display_map();
         let lines = crate::sticky::lines(
@@ -388,7 +388,7 @@ impl FileView {
         let Some(line) = self.sticky.get(at).map(|p| p.line) else {
             return;
         };
-        let top = self.editor_top.get();
+        let top = self.editor_at.get().map(|at| at.y);
         self.editor.update(cx, |e, cx| {
             let Some(height) = e.line_height() else {
                 return;
@@ -408,7 +408,12 @@ impl FileView {
         let e = self.editor.read(cx);
         let height = e.line_height()?;
         let origin = e.text_origin_offset().unwrap_or(px(0.));
-        let numbers = e.line_number_width().min(origin);
+        // Where the editor's line numbers end, so the pinned ones end there
+        // too, short of the text by the gutter's other columns.
+        let numbers = (self.editor_at.get())
+            .and_then(|at| numbers_end(e, at.x))
+            .unwrap_or(e.line_number_width())
+            .min(origin);
         let bottom = (self.sticky.iter()).fold(0f32, |most, p| most.max(p.at + 1.));
         // Drawn innermost first, so a line pushed away slides under the
         // lines over it.
@@ -455,9 +460,7 @@ impl FileView {
                 .h(height * bottom)
                 .overflow_hidden()
                 .bg(t.bg)
-                .border_b_1()
-                .border_color(t.border)
-                .shadow_sm()
+                .shadow(crate::sticky::shadow(&t))
                 .font_family(crate::theme::mono())
                 .text_size(px(12.))
                 .text_color(t.text)
@@ -850,9 +853,9 @@ impl Render for FileView {
                         .flex_1(),
                 )
                 .child({
-                    let top = self.editor_top.clone();
+                    let at = self.editor_at.clone();
                     gpui::canvas(
-                        move |bounds, _, _| top.set(Some(bounds.origin.y)),
+                        move |bounds, _, _| at.set(Some(bounds.origin)),
                         |_, _, _, _| {},
                     )
                     .absolute()
@@ -874,6 +877,27 @@ impl Render for FileView {
             .children(problem)
             .child(body)
     }
+}
+
+/// Where the line numbers end, from `left`, the left of the editor's area
+/// in the window: found by asking the editor what is under each point
+/// across its gutter, as it lays the gutter's columns out on its own.
+fn numbers_end(e: &EditorState, left: gpui::Pixels) -> Option<gpui::Pixels> {
+    let bounds = e.input_bounds();
+    let y = bounds.origin.y + bounds.size.height / 2.;
+    let width = f32::from(e.line_number_width()) as i32;
+    (0..width).rev().find_map(|x| {
+        let x = bounds.origin.x + px(x as f32 + 0.5);
+        let hit = e.hit_test(gpui::point(x, y))?;
+        matches!(
+            hit.area,
+            InputHitArea::Gutter {
+                column: Some(GutterColumn::LineNumbers),
+                ..
+            }
+        )
+        .then(|| x + px(0.5) - left)
+    })
 }
 
 /// How far below the top of the editor's area, at `top` in the window, its

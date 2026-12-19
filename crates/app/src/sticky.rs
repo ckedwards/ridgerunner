@@ -3,7 +3,8 @@
 //! which function, block or element the lines in view are in. A diff pins
 //! the line of the hunk it's in, which carries git's own context.
 
-use gpui::{App, HighlightStyle, SharedString};
+use crate::theme::Theme;
+use gpui::{App, BoxShadow, HighlightStyle, SharedString, px};
 use gpui_kit::component::highlighter::SyntaxHighlighter;
 use gpui_kit::component::input::{FoldRange, Rope};
 use std::ops::Range;
@@ -64,6 +65,19 @@ pub fn hunk(is_hunk: impl Iterator<Item = bool>, scrolled: f32) -> Option<(usize
     }
     let at = next.map_or(0., |next| (next as f32 - scrolled - 1.).min(0.));
     current.filter(|_| at > -1.).map(|row| (row, at))
+}
+
+/// The shadow under the pinned lines, as VS Code draws it: no rule, only a
+/// soft edge a few pixels deep, so the lines look to float over the text
+/// scrolling under them.
+pub fn shadow(t: &Theme) -> Vec<BoxShadow> {
+    vec![BoxShadow {
+        color: gpui::black().opacity(if t.dark { 0.6 } else { 0.18 }),
+        offset: gpui::point(px(0.), px(3.)),
+        blur_radius: px(3.),
+        spread_radius: px(-2.),
+        inset: false,
+    }]
 }
 
 /// A line, highlighted as the editor would by `highlighter` on its own:

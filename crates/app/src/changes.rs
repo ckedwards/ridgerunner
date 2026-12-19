@@ -1363,9 +1363,7 @@ impl ChangesView {
                             .h(px(LINE * (at + 1.)))
                             .overflow_hidden()
                             .bg(t.bg)
-                            .border_b_1()
-                            .border_color(t.border)
-                            .shadow_sm()
+                            .shadow(crate::sticky::shadow(&t))
                             .cursor_pointer()
                             .hover(|s| s.bg(t.hover))
                             .on_click(cx.listener(move |v, _, _, cx| {
