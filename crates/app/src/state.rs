@@ -108,9 +108,17 @@ pub struct SavedRun {
     pub seen: Option<u64>,
 }
 
+/// A tab after the changes tab, with the name it was given.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct SavedTab {
+    pub tab: SavedKind,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+}
+
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 #[serde(rename_all = "lowercase")]
-pub enum SavedTab {
+pub enum SavedKind {
     /// A shell, by the number that names its session.
     Shell(u32),
     /// A file, by its path in the run's folder.
@@ -306,5 +314,26 @@ mod tests {
             assert_eq!(state.container, Credentials::default());
             assert_eq!(state.close_removes_worktree, None);
         }
+    }
+
+    #[test]
+    fn a_tab_keeps_its_name_and_one_without_writes_none() {
+        let tabs = vec![
+            SavedTab {
+                tab: SavedKind::Shell(2),
+                name: Some("server".into()),
+            },
+            SavedTab {
+                tab: SavedKind::File("src/main.rs".into()),
+                name: None,
+            },
+        ];
+        let json = serde_json::to_string(&tabs).unwrap();
+        assert_eq!(
+            json,
+            r#"[{"tab":{"shell":2},"name":"server"},{"tab":{"file":"src/main.rs"}}]"#
+        );
+        let back: Vec<SavedTab> = serde_json::from_str(&json).unwrap();
+        assert_eq!(back, tabs);
     }
 }

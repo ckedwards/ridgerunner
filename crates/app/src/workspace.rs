@@ -6,7 +6,7 @@ use crate::changes::ChangesView;
 use crate::file::FileView;
 use crate::host::Host;
 use crate::link::{Hop, Target};
-use crate::state::{SavedRun, SavedTab, from_epoch, to_epoch};
+use crate::state::{SavedKind, SavedRun, SavedTab, from_epoch, to_epoch};
 use browser::PageView;
 use gpui::{App, AppContext, Entity};
 use proto::{AgentState, Container, PullRequest};
@@ -207,6 +207,8 @@ pub struct Terminal {
     pub title: String,
     pub session: String,
     pub view: Entity<TerminalView>,
+    /// The name given it, over its title.
+    pub name: Option<String>,
 }
 
 /// One of a run's tabs, after its changes tab.
@@ -218,17 +220,20 @@ pub enum Tab {
     File {
         path: String,
         view: Option<Entity<FileView>>,
+        name: Option<String>,
     },
     /// A browser page, with its view while shown: a hidden page is dropped
     /// and loads again when shown, by the resource rules.
     Page {
         url: String,
         view: Option<Entity<PageView>>,
+        name: Option<String>,
     },
     /// The agent's page, driven by its browser tools through WebDriver: kept
     /// while hidden, as WebDriver needs its window, and not restored.
     Agent {
         view: Entity<PageView>,
+        name: Option<String>,
     },
 }
 
@@ -238,14 +243,39 @@ impl Tab {
         matches!(self, Tab::File { view: Some(v), .. } if v.read(cx).dirty())
     }
 
+    /// The name given it, if any: it shows in place of the title.
+    pub fn name(&self) -> Option<&str> {
+        match self {
+            Tab::Terminal(Terminal { name, .. })
+            | Tab::File { name, .. }
+            | Tab::Page { name, .. }
+            | Tab::Agent { name, .. } => name.as_deref(),
+        }
+    }
+
+    /// Names it; an empty name goes back to the title.
+    pub fn rename(&mut self, new: &str) {
+        let new = new.trim();
+        let new = (!new.is_empty()).then(|| new.to_string());
+        match self {
+            Tab::Terminal(Terminal { name, .. })
+            | Tab::File { name, .. }
+            | Tab::Page { name, .. }
+            | Tab::Agent { name, .. } => *name = new,
+        }
+    }
+
     pub fn title(&self, cx: &App) -> String {
+        if let Some(name) = self.name() {
+            return name.to_string();
+        }
         match self {
             Tab::Terminal(t) => t.title.clone(),
             Tab::File { path, .. } => path.rsplit('/').next().unwrap_or(path).to_string(),
             Tab::Page { view: Some(v), .. } if !v.read(cx).title().is_empty() => {
                 v.read(cx).title().to_string()
             }
-            Tab::Agent { view } => match view.read(cx).title() {
+            Tab::Agent { view, .. } => match view.read(cx).title() {
                 "" => "agent's page".to_string(),
                 title => format!("agent · {title}"),
             },
@@ -363,11 +393,22 @@ impl Workspace {
                 seen,
                 ..
             }) => {
-                for tab in tabs {
+                for SavedTab { tab, name } in tabs {
                     match tab {
-                        SavedTab::Shell(n) => run.open_shell(&self.path, n, true, colors, cx),
-                        SavedTab::File(path) => run.tabs.push(Tab::File { path, view: None }),
-                        SavedTab::Page(url) => run.tabs.push(Tab::Page { url, view: None }),
+                        SavedKind::Shell(n) => run.open_shell(&self.path, n, true, colors, cx),
+                        SavedKind::File(path) => run.tabs.push(Tab::File {
+                            path,
+                            view: None,
+                            name: None,
+                        }),
+                        SavedKind::Page(url) => run.tabs.push(Tab::Page {
+                            url,
+                            view: None,
+                            name: None,
+                        }),
+                    }
+                    if let (Some(name), Some(last)) = (name, run.tabs.last_mut()) {
+                        last.rename(&name);
                     }
                 }
                 run.active_tab = active_tab.min(run.tabs.len().saturating_sub(1));
@@ -428,7 +469,9 @@ impl Workspace {
                 .host
                 .update(cx, |host, _| host.close_session(&tab.session)),
             Tab::File { view: Some(v), .. } => v.update(cx, |v, _| v.forget_unsaved()),
-            Tab::File { path, view: None } => {
+            Tab::File {
+                path, view: None, ..
+            } => {
                 let target = self.host.read(cx).target.to_string();
                 crate::state::forget_unsaved(&crate::state::unsaved_key(
                     &target,
@@ -465,6 +508,7 @@ impl Workspace {
                 run.tabs.push(Tab::File {
                     path: file,
                     view: Some(view),
+                    name: None,
                 });
                 run.tabs.len() - 1
             }
@@ -508,6 +552,7 @@ impl Workspace {
             Some(Tab::File {
                 path,
                 view: view @ None,
+                ..
             }) => {
                 let (root, full) = (run.path.clone(), format!("{}/{path}", run.path));
                 let engine = engine.clone();
@@ -516,6 +561,7 @@ impl Workspace {
             Some(Tab::Page {
                 url,
                 view: view @ None,
+                ..
             }) => {
                 let url = url.clone();
                 *view = Some(cx.new(|cx| PageView::new(engine, url, window, cx)));
@@ -533,7 +579,7 @@ impl Workspace {
             for (i, tab) in run.tabs.iter_mut().enumerate() {
                 let hidden = !(on && i == run.active_tab);
                 match tab {
-                    Tab::Page { url, view } if hidden && view.is_some() => {
+                    Tab::Page { url, view, .. } if hidden && view.is_some() => {
                         *url = view.take().unwrap().read(cx).url().to_string();
                     }
                     // A markdown file's rendered page, likewise.
@@ -561,6 +607,7 @@ impl Workspace {
             run.tabs.push(Tab::Page {
                 url: page,
                 view: None,
+                name: None,
             });
             run.tabs.len() - 1
         });
@@ -571,7 +618,9 @@ impl Workspace {
     /// quit for a file not shown since.
     pub fn tab_dirty(&self, run: &Run, tab: &Tab, cx: &App) -> bool {
         match tab {
-            Tab::File { path, view: None } => {
+            Tab::File {
+                path, view: None, ..
+            } => {
                 let target = self.host.read(cx).target.to_string();
                 let file = format!("{}/{path}", run.path);
                 crate::state::has_unsaved(&crate::state::unsaved_key(&target, &file))
@@ -654,18 +703,22 @@ impl Run {
             conversation: Some(self.conversation.clone()),
             tabs: Some(
                 (self.tabs.iter())
-                    .filter_map(|t| match t {
-                        Tab::Terminal(t) => Some(SavedTab::Shell(
-                            (t.session.rsplit("/shell").next())
-                                .and_then(|n| n.parse().ok())
-                                .unwrap_or(1),
-                        )),
-                        Tab::File { path, .. } => Some(SavedTab::File(path.clone())),
-                        Tab::Page { view: Some(v), .. } => {
-                            Some(SavedTab::Page(v.read(cx).url().into()))
-                        }
-                        Tab::Page { url, .. } => Some(SavedTab::Page(url.clone())),
-                        Tab::Agent { .. } => None,
+                    .filter_map(|t| {
+                        let tab = match t {
+                            Tab::Terminal(t) => SavedKind::Shell(
+                                (t.session.rsplit("/shell").next())
+                                    .and_then(|n| n.parse().ok())
+                                    .unwrap_or(1),
+                            ),
+                            Tab::File { path, .. } => SavedKind::File(path.clone()),
+                            Tab::Page { view: Some(v), .. } => {
+                                SavedKind::Page(v.read(cx).url().into())
+                            }
+                            Tab::Page { url, .. } => SavedKind::Page(url.clone()),
+                            Tab::Agent { .. } => return None,
+                        };
+                        let name = t.name().map(str::to_string);
+                        Some(SavedTab { tab, name })
                     })
                     .collect(),
             ),
@@ -734,6 +787,7 @@ fn open(
         title: what.into(),
         session,
         view,
+        name: None,
     }
 }
 

@@ -174,7 +174,10 @@ impl Root {
         let titles = cx.subscribe(&page, |_, _, _: &PageEvent, cx| cx.notify());
         for ws in &mut self.workspaces {
             for run in ws.runs.iter_mut().filter(|r| r.agent.session == session) {
-                run.tabs.push(Tab::Agent { view: page.clone() });
+                run.tabs.push(Tab::Agent {
+                    view: page.clone(),
+                    name: None,
+                });
             }
         }
         let entry = self.agent_browser.runs.entry(session).or_default();

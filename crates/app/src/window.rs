@@ -8,6 +8,9 @@
 //! and Ctrl+PageDown between workspaces, and Ctrl+Shift+A shows, hides and
 //! focuses the agent. Ctrl+Shift+N starts a new run in the workspace, and
 //! Ctrl+Shift+O adds a workspace. Ctrl+, opens the settings.
+//!
+//! A run's tab closes from its ×, a middle click or its menu, and renames
+//! from a double click or its menu, which a right click opens.
 
 mod agent_browser;
 mod settings;
@@ -28,8 +31,9 @@ use crate::{
 };
 use browser::{PageEvent, PageView};
 use gpui::{
-    AnyElement, App, Context, Div, Entity, FocusHandle, Focusable, FontWeight, Hsla, KeyDownEvent,
-    MouseButton, SharedString, Stateful, Window, div, prelude::*, px, relative,
+    AnyElement, App, ClickEvent, Context, Div, Entity, FocusHandle, Focusable, FontWeight, Hsla,
+    KeyDownEvent, MouseButton, MouseDownEvent, Pixels, Point, SharedString, Stateful, Window,
+    anchored, deferred, div, prelude::*, px, relative,
 };
 use proto::{AgentState, Container, Place};
 use std::{
@@ -91,6 +95,10 @@ pub struct Root {
     discard: Option<usize>,
     /// Each run's changes view, listened to for the files it opens.
     listening: std::collections::HashMap<gpui::EntityId, gpui::Subscription>,
+    /// A tab of the active run being renamed, by index, with the name typed.
+    renaming: Option<(usize, String)>,
+    /// A tab's menu, by index in the active run, where the right click was.
+    tab_menu: Option<(usize, Point<Pixels>)>,
 }
 
 /// The close dialog: for a run, or a workspace and all its runs.
@@ -211,6 +219,8 @@ impl Root {
             notice: None,
             listening: std::collections::HashMap::new(),
             discard: None,
+            renaming: None,
+            tab_menu: None,
         };
         // The settings, before any terminal opens.
         term::set_scrollback_lines(root.scrollback as usize);
@@ -574,7 +584,7 @@ impl Root {
                 }),
             ) => view.read(cx).focus_handle(cx),
             (false, Some(Tab::File { view: None, .. } | Tab::Page { view: None, .. })) => return,
-            (false, Some(Tab::Agent { view })) => view.read(cx).focus_handle(cx),
+            (false, Some(Tab::Agent { view, .. })) => view.read(cx).focus_handle(cx),
             (false, None) => run.agent.view.read(cx).focus.clone(),
         };
         window.focus(&focus, cx);
@@ -750,11 +760,74 @@ impl Root {
             return;
         }
         self.discard = None;
+        // Both name a tab by its place, which closing moves.
+        self.renaming = None;
+        self.tab_menu = None;
         if let Some(ws) = self.workspaces.get_mut(self.active) {
             ws.close_tab(index, cx);
             self.focus_active(window, cx);
             cx.notify();
         }
+    }
+
+    /// Starts renaming the active run's tab at `index`, from its title.
+    fn start_rename(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(title) = (self.workspace().and_then(|ws| ws.run()))
+            .and_then(|run| run.tabs.get(index))
+            .map(|tab| tab.title(cx))
+        else {
+            return;
+        };
+        self.tab_menu = None;
+        self.renaming = Some((index, title));
+        // The keys come here rather than to a terminal.
+        window.focus(&self.focus, cx);
+        cx.notify();
+    }
+
+    /// Ends a rename: keeps the name typed, or drops it. A name left as the
+    /// title isn't given, so a page's title can still change; an empty one
+    /// goes back to the title.
+    fn finish_rename(&mut self, keep: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let Some((index, text)) = self.renaming.take() else {
+            return;
+        };
+        if keep {
+            let tab = (self.workspaces.get_mut(self.active))
+                .and_then(|ws| ws.runs.get_mut(ws.active_run))
+                .and_then(|run| run.tabs.get_mut(index));
+            if let Some(tab) = tab {
+                if tab.name().is_some() || text.trim() != tab.title(cx) {
+                    tab.rename(&text);
+                }
+            }
+            self.save(cx);
+        }
+        self.focus_active(window, cx);
+        cx.notify();
+    }
+
+    /// Keys while a tab is renamed: Enter keeps the name, Esc drops it.
+    fn rename_key(&mut self, ev: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let Some((_, text)) = self.renaming.as_mut() else {
+            return;
+        };
+        match ev.keystroke.key.as_str() {
+            "enter" => return self.finish_rename(true, window, cx),
+            "escape" => return self.finish_rename(false, window, cx),
+            "backspace" => {
+                text.pop();
+            }
+            _ => {
+                let m = ev.keystroke.modifiers;
+                if let (false, false, Some(typed)) =
+                    (m.control, m.platform, ev.keystroke.key_char.as_deref())
+                {
+                    text.extend(typed.chars().filter(|c| !c.is_control()));
+                }
+            }
+        }
+        cx.notify();
     }
 
     fn toggle_agent(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -1293,6 +1366,17 @@ impl Root {
             cx.stop_propagation();
             return;
         }
+        if self.renaming.is_some() {
+            self.rename_key(ev, window, cx);
+            cx.stop_propagation();
+            return;
+        }
+        if self.tab_menu.is_some() && ev.keystroke.key == "escape" {
+            self.tab_menu = None;
+            cx.notify();
+            cx.stop_propagation();
+            return;
+        }
         if let Some(index) = self.discard {
             match ev.keystroke.key.as_str() {
                 "enter" => self.close_tab(index, window, cx),
@@ -1611,20 +1695,67 @@ impl Root {
                 None if ws.tab_dirty(run, tab, cx) => format!("{} •", tab.title(cx)),
                 None => tab.title(cx),
             };
-            row = row.child(
-                tab_button(SharedString::from(format!("tab-{i}")), t, selected)
-                    .on_click(
-                        cx.listener(move |this, _, window, cx| this.select_tab(i, window, cx)),
+            let label = match self.renaming.as_ref().filter(|(r, _)| *r == i) {
+                Some((_, text)) => div()
+                    .flex()
+                    .items_center()
+                    .min_w(px(90.))
+                    .h(px(22.))
+                    .px(px(6.))
+                    .bg(t.bg)
+                    .border_1()
+                    .border_color(t.accent)
+                    .rounded(px(4.))
+                    .text_color(t.bright)
+                    .on_mouse_down_out(
+                        cx.listener(|this, _, window, cx| this.finish_rename(true, window, cx)),
                     )
+                    .child(div().min_w_0().truncate().child(text.clone()))
+                    .child(look::cursor(t)),
+                None => div().min_w_0().truncate().child(title),
+            };
+            let group = SharedString::from(format!("tab-{i}"));
+            row = row.child(
+                tab_button(group.clone(), t, selected)
+                    .group(group.clone())
+                    .gap(px(6.))
+                    .pr(px(6.))
+                    .on_click(cx.listener(move |this, ev: &ClickEvent, window, cx| {
+                        match ev.click_count() {
+                            1 => this.select_tab(i, window, cx),
+                            _ => this.start_rename(i, window, cx),
+                        }
+                    }))
                     .on_mouse_up(
                         MouseButton::Middle,
                         cx.listener(move |this, _, window, cx| this.close_tab(i, window, cx)),
+                    )
+                    .on_mouse_down(
+                        MouseButton::Right,
+                        cx.listener(move |this, ev: &MouseDownEvent, window, cx| {
+                            this.select_tab(i, window, cx);
+                            this.tab_menu = Some((i, ev.position));
+                        }),
                     )
                     // A long title, a page's most of all, shrinks before
                     // the row's controls do.
                     .min_w(px(56.))
                     .max_w(px(220.))
-                    .child(div().min_w_0().truncate().child(title)),
+                    .child(label)
+                    .child(
+                        // Seen on the tab shown, and on the one under the
+                        // mouse.
+                        close_x(t, SharedString::from(format!("tab-close-{i}")))
+                            .when(!selected, |x| {
+                                let faint = t.faint;
+                                x.text_color(gpui::transparent_black())
+                                    .group_hover(group, move |s| s.text_color(faint))
+                            })
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                cx.stop_propagation();
+                                this.close_tab(i, window, cx);
+                            })),
+                    ),
             );
         }
         row.child(
@@ -1822,6 +1953,7 @@ impl Render for Root {
             .children(self.close_dialog(&t, cx))
             .children(self.discard_dialog(&t, cx))
             .children(self.settings_dialog(&t, cx))
+            .children(self.tab_menu(&t, cx))
     }
 }
 
@@ -1945,7 +2077,7 @@ impl Root {
             (false, Some(Tab::Terminal(tab))) => div().size_full().child(tab.view.clone()),
             (false, Some(Tab::File { view, .. })) => div().size_full().children(view.clone()),
             (false, Some(Tab::Page { view, .. })) => div().size_full().children(view.clone()),
-            (false, Some(Tab::Agent { view })) => div().size_full().child(view.clone()),
+            (false, Some(Tab::Agent { view, .. })) => div().size_full().child(view.clone()),
             (false, None) => div()
                 .size_full()
                 .flex()
@@ -2891,6 +3023,54 @@ impl Root {
         cx.notify();
     }
 
+    /// A tab's menu, from a right click on it: rename or close it.
+    fn tab_menu(&self, t: &Theme, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let (index, at) = self.tab_menu?;
+        let item = |id: &'static str, label: &'static str, key: Option<&'static str>| {
+            div()
+                .id(id)
+                .flex()
+                .justify_between()
+                .gap(px(18.))
+                .px(px(10.))
+                .py(px(5.))
+                .rounded(px(5.))
+                .cursor_pointer()
+                .text_color(t.text)
+                .hover(|s| s.bg(t.hover).text_color(t.bright))
+                .child(label)
+                .children(key.map(|k| div().text_size(px(11.)).text_color(t.faint).child(k)))
+        };
+        let menu = div()
+            .min_w(px(170.))
+            .p(px(4.))
+            .flex()
+            .flex_col()
+            .bg(t.raised)
+            .border_1()
+            .border_color(t.border)
+            .rounded(px(8.))
+            .shadow_lg()
+            .text_size(px(12.5))
+            .occlude()
+            .on_mouse_down_out(cx.listener(|this, _, _, cx| {
+                this.tab_menu = None;
+                cx.notify();
+            }))
+            .child(item("tab-menu-rename", "Rename", None).on_click(
+                cx.listener(move |this, _, window, cx| this.start_rename(index, window, cx)),
+            ))
+            .child(
+                item("tab-menu-close", "Close", Some("Ctrl+Shift+W")).on_click(cx.listener(
+                    move |this, _, window, cx| {
+                        this.tab_menu = None;
+                        this.close_tab(index, window, cx);
+                    },
+                )),
+            );
+        Some(deferred(anchored().position(at).child(menu)).into_any_element())
+    }
+
     /// Asks before a file tab's unsaved edits go with it.
     fn discard_dialog(&self, t: &Theme, cx: &mut Context<Self>) -> Option<AnyElement> {
         let index = self.discard?;
@@ -3303,10 +3483,16 @@ fn tab_button(id: SharedString, t: &Theme, selected: bool) -> Stateful<Div> {
         .border_color(t.border)
         .cursor_pointer();
     if selected {
-        d.bg(t.bg)
-            .text_color(t.bright)
-            .border_b_2()
-            .border_color(t.accent)
+        // The accent along the top, as the identity draws it.
+        d.relative().bg(t.bg).text_color(t.bright).child(
+            div()
+                .absolute()
+                .top_0()
+                .left_0()
+                .right_0()
+                .h(px(2.))
+                .bg(t.accent),
+        )
     } else {
         d.text_color(t.muted).hover(|s| s.bg(t.hover))
     }
