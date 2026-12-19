@@ -356,6 +356,8 @@ fn pty_open(
         // The user's login shell, for the environment a login gives.
         let shell = std::env::var("SHELL")
             .ok()
+            .filter(|s| !s.is_empty())
+            .or_else(passwd_shell)
             .filter(|s| Path::new(s).exists())
             .unwrap_or_else(|| "/bin/sh".into());
         let mut command = CommandBuilder::new(shell);
@@ -423,6 +425,23 @@ fn pty_open(
         }
     });
     Ok(())
+}
+
+/// The user's shell from the password database: `docker exec` sets no
+/// `SHELL`.
+fn passwd_shell() -> Option<String> {
+    // SAFETY: getpwuid's result is read before any other call could reuse it.
+    unsafe {
+        let entry = libc::getpwuid(libc::getuid());
+        if entry.is_null() || (*entry).pw_shell.is_null() {
+            return None;
+        }
+        Some(
+            std::ffi::CStr::from_ptr((*entry).pw_shell)
+                .to_string_lossy()
+                .into_owned(),
+        )
+    }
 }
 
 fn list_dir(path: &str) -> Event {

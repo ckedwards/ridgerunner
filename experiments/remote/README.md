@@ -21,7 +21,7 @@ mise exec -- cargo build --release -p app            # the window
 ./target/release/remote-spike <target> <folder on the target> [session]
 ```
 
-- **Targets:** `local`, `ssh:<host>`, `docker:<container>`, `podman:<container>`, chained with
+- **Targets:** `local`, `ssh:<host>`, `docker:[<user>@]<container>`, `podman:[<user>@]<container>`, chained with
   `/`: `ssh:devbox/docker:web` is a container on an SSH host. SSH is the system `ssh`, with
   `~/.ssh/config`; `SPIKE_SSH_CONFIG` points it at another config file instead.
 - **The window:** the folder as a tree, coloured by git status, and a terminal in the user's

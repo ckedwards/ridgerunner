@@ -15,8 +15,13 @@ use std::{
 pub enum Hop {
     /// A host as `ssh` knows it, from `~/.ssh/config` or otherwise.
     Ssh(String),
-    /// A running container, through `docker` or `podman`.
-    Container { engine: String, name: String },
+    /// A running container, through `docker` or `podman`, as a user other
+    /// than the image's if given: a devcontainer's `remoteUser`.
+    Container {
+        engine: String,
+        name: String,
+        user: Option<String>,
+    },
 }
 
 /// Where a trail lives: this machine, or the end of a chain of hops, such as
@@ -38,13 +43,18 @@ impl Target {
             .map(|hop| match hop.split_once(':') {
                 Some(("ssh", host)) if !host.is_empty() => Ok(Hop::Ssh(host.into())),
                 Some((engine @ ("docker" | "podman"), name)) if !name.is_empty() => {
+                    let (user, name) = match name.split_once('@') {
+                        Some((user, name)) => (Some(user.to_string()), name),
+                        None => (None, name),
+                    };
                     Ok(Hop::Container {
                         engine: engine.into(),
                         name: name.into(),
+                        user,
                     })
                 }
                 _ => Err(format!(
-                    "{hop:?} isn't ssh:<host>, docker:<name> or podman:<name>"
+                    "{hop:?} isn't ssh:<host>, docker:[<user>@]<name> or podman:[<user>@]<name>"
                 )),
             })
             .collect::<Result<_, _>>()?;
@@ -56,11 +66,15 @@ impl Target {
         let mut argv: Vec<String> = argv.iter().map(|s| s.to_string()).collect();
         for hop in self.hops.iter().rev() {
             argv = match hop {
-                Hop::Container { engine, name } => [engine.as_str(), "exec", "-i", name]
-                    .into_iter()
-                    .map(String::from)
-                    .chain(argv)
-                    .collect(),
+                Hop::Container { engine, name, user } => {
+                    let mut exec: Vec<String> = vec![engine.clone(), "exec".into(), "-i".into()];
+                    if let Some(user) = user {
+                        exec.extend(["-u".into(), user.clone()]);
+                    }
+                    exec.push(name.clone());
+                    exec.extend(argv);
+                    exec
+                }
                 // ssh hands the remote shell one string, so the command is
                 // quoted for it. Keepalives notice a dead link in ~10 s
                 // rather than at TCP's timeout.
@@ -395,6 +409,10 @@ mod tests {
         assert_eq!(
             argv("docker:web", &["sh", "-c", "echo hi"]),
             ["docker", "exec", "-i", "web", "sh", "-c", "echo hi"]
+        );
+        assert_eq!(
+            argv("docker:vscode@web", &["true"]),
+            ["docker", "exec", "-i", "-u", "vscode", "web", "true"]
         );
         let chained = argv("ssh:box/podman:web", &["sh", "-c", "echo 'hi'"]);
         assert_eq!(chained[0], "ssh");

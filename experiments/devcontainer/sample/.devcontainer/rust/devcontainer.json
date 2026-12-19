@@ -1,0 +1,6 @@
+// The same project on a plain language image, whose git is Debian's.
+{
+  "name": "sample-rust",
+  "image": "rust:1",
+  "postCreateCommand": "date > /tmp/post-create-ran"
+}

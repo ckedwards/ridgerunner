@@ -1,0 +1,11 @@
+// The sample project's devcontainer: a Microsoft base image, whose git is
+// built from source and recent, with Node and Claude Code from features.
+{
+  "name": "sample",
+  "image": "mcr.microsoft.com/devcontainers/base:debian",
+  "features": {
+    "ghcr.io/devcontainers/features/node:1": {},
+    "ghcr.io/anthropics/devcontainer-features/claude-code:1": {}
+  },
+  "postCreateCommand": "date > /tmp/post-create-ran"
+}
