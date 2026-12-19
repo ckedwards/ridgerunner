@@ -131,6 +131,8 @@ fn answer_key(event: &Event) -> Option<String> {
         Event::FileRead { path, .. } => format!("read {path}"),
         Event::FileWritten { path, .. } => format!("write {path}"),
         Event::PullRequest { path, .. } => format!("pr {path}"),
+        Event::DirListing { path, .. } => format!("ls {path}"),
+        Event::Containers { .. } => "containers".into(),
         _ => return None,
     })
 }
@@ -405,6 +407,38 @@ impl Host {
                 then(result, cx)
             }
         });
+    }
+
+    /// The folder at `path`, which may start with `~`, for picking a
+    /// workspace's.
+    pub fn list_dir(
+        &mut self,
+        path: String,
+        then: impl FnOnce(Result<proto::Listing, String>, &mut App) + 'static,
+    ) {
+        let key = format!("ls {path}");
+        self.ask(key, Request::ListDir { path }, move |event, cx| {
+            if let Event::DirListing { result, .. } = event {
+                then(result, cx)
+            }
+        });
+    }
+
+    /// The containers running on this host, for picking one as a
+    /// workspace's.
+    pub fn containers(
+        &mut self,
+        then: impl FnOnce(Result<Vec<proto::RunningContainer>, String>, &mut App) + 'static,
+    ) {
+        self.ask(
+            "containers".into(),
+            Request::Containers,
+            move |event, cx| {
+                if let Event::Containers { result } = event {
+                    then(result, cx)
+                }
+            },
+        );
     }
 
     /// One file's diff, in the mode last looked at.
@@ -874,14 +908,16 @@ impl Host {
                 self.branches.insert(path, branch);
             }
             Event::Error { message } => eprintln!("ridged: {message}"),
-            Event::Hello { .. } | Event::DirListing { .. } | Event::Watching { .. } => {}
+            Event::Hello { .. } | Event::Watching { .. } => {}
             Event::Changed { root, .. } => self.tell_watchers(&root, cx),
             event @ (Event::Changes { .. }
             | Event::Children { .. }
             | Event::FileDiff { .. }
             | Event::FileRead { .. }
             | Event::FileWritten { .. }
-            | Event::PullRequest { .. }) => {
+            | Event::PullRequest { .. }
+            | Event::DirListing { .. }
+            | Event::Containers { .. }) => {
                 let key = answer_key(&event).unwrap();
                 if let Some((_, waiting)) = self.asked.remove(&key) {
                     let mut waiting = waiting.into_iter();

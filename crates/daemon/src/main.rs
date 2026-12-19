@@ -21,7 +21,8 @@ mod mcp;
 
 use portable_pty::{ChildKiller, CommandBuilder, MasterPty, PtySize, native_pty_system};
 use proto::{
-    AgentState, Container, Entry, Event, GitEntry, Kind, Place, Request, read_frame, write_frame,
+    AgentState, Container, Entry, Event, GitEntry, Kind, Listing, Place, Request, RunningContainer,
+    read_frame, write_frame,
 };
 use std::{
     collections::{HashMap, VecDeque},
@@ -340,7 +341,17 @@ fn handle(
             server_pid: std::process::id(),
         }),
         Request::Ping { sent } => send(Event::Pong { sent }),
-        Request::ListDir { path } => send(list_dir(&path)),
+        Request::ListDir { path } => send(Event::DirListing {
+            result: list_dir(&path),
+            path,
+        }),
+        Request::Containers => {
+            let tx = tx.clone();
+            std::thread::spawn(move || {
+                let result = running_containers();
+                let _ = tx.send(Event::Containers { result });
+            });
+        }
         Request::GitStatus { path } => {
             // git can take a while: pings and terminal input go on meanwhile.
             let tx = tx.clone();
@@ -792,22 +803,16 @@ fn parse_pull_request(json: &str) -> Result<proto::PullRequest, String> {
     })
 }
 
-fn list_dir(path: &str) -> Event {
-    let read = match std::fs::read_dir(path) {
-        Ok(read) => read,
-        Err(e) => {
-            return Event::DirListing {
-                path: path.into(),
-                entries: Vec::new(),
-                error: Some(e.to_string()),
-            };
-        }
-    };
+/// The folder at `path`, for picking a workspace's: a symlink to a folder
+/// counts as one, so it can be opened.
+fn list_dir(path: &str) -> Result<Listing, String> {
+    let resolved = std::fs::canonicalize(full_path(path)?).map_err(|e| format!("{path}: {e}"))?;
+    let read = std::fs::read_dir(&resolved).map_err(|e| format!("{path}: {e}"))?;
     let mut entries: Vec<Entry> = read
         .flatten()
         .map(|entry| {
-            let file_type = entry.file_type().ok();
-            let kind = match file_type {
+            let kind = match entry.file_type().ok() {
+                Some(t) if t.is_symlink() && entry.path().is_dir() => Kind::Dir,
                 Some(t) if t.is_symlink() => Kind::Symlink,
                 Some(t) if t.is_dir() => Kind::Dir,
                 Some(t) if t.is_file() => Kind::File,
@@ -821,15 +826,49 @@ fn list_dir(path: &str) -> Event {
         })
         .collect();
     entries.sort_by(|a, b| (a.kind != Kind::Dir, &a.name).cmp(&(b.kind != Kind::Dir, &b.name)));
-    Event::DirListing {
-        path: path.into(),
+    Ok(Listing {
+        path: resolved.to_string_lossy().into_owned(),
         entries,
-        error: None,
-    }
+    })
 }
 
-/// What is at a path that may become a workspace.
-fn probe(path: &str) -> Result<Place, String> {
+/// The containers running here, in each of docker and podman that is
+/// installed.
+fn running_containers() -> Result<Vec<RunningContainer>, String> {
+    let mut found = Vec::new();
+    let mut installed = false;
+    for engine in ["docker", "podman"] {
+        let args = ["ps", "--format", "{{.Names}}\t{{.Image}}"].map(String::from);
+        let Ok(output) = in_login_shell(engine, &args).output() else {
+            continue;
+        };
+        // The login shell's exec fails with 127 when the engine isn't there.
+        if output.status.code() == Some(127) {
+            continue;
+        }
+        installed = true;
+        if !output.status.success() {
+            let error = String::from_utf8_lossy(&output.stderr).trim().to_string();
+            return Err(format!("{engine} ps: {error}"));
+        }
+        for line in String::from_utf8_lossy(&output.stdout).lines() {
+            let (name, image) = line.split_once('\t').unwrap_or((line, ""));
+            found.push(RunningContainer {
+                engine: engine.into(),
+                name: name.into(),
+                image: image.into(),
+            });
+        }
+    }
+    if !installed {
+        return Err("Neither docker nor podman is installed here.".into());
+    }
+    found.sort_by(|a, b| a.name.cmp(&b.name));
+    Ok(found)
+}
+
+/// `path` with a `~` at its start made the user's home; it must be absolute.
+fn full_path(path: &str) -> Result<String, String> {
     let expanded = match path.strip_prefix('~') {
         Some(rest) if rest.is_empty() || rest.starts_with('/') => {
             let home = std::env::var("HOME").map_err(|_| "no home folder here".to_string())?;
@@ -840,6 +879,12 @@ fn probe(path: &str) -> Result<Place, String> {
     if !expanded.starts_with('/') {
         return Err(format!("{path} isn't a full path"));
     }
+    Ok(expanded)
+}
+
+/// What is at a path that may become a workspace.
+fn probe(path: &str) -> Result<Place, String> {
+    let expanded = full_path(path)?;
     let resolved = std::fs::canonicalize(&expanded).map_err(|e| format!("{path}: {e}"))?;
     if !resolved.is_dir() {
         return Err(format!("{path} isn't a folder"));

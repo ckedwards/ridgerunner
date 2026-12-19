@@ -18,9 +18,14 @@ pub enum Request {
     Ping {
         sent: u64,
     },
+    /// The folder at `path`, for picking a workspace's: `~` at its start is
+    /// the user's home there.
     ListDir {
         path: String,
     },
+    /// The containers running here, in docker and podman, for picking one
+    /// as a workspace's host.
+    Containers,
     GitStatus {
         path: String,
     },
@@ -176,10 +181,13 @@ pub enum Event {
     Pong {
         sent: u64,
     },
+    /// What `Request::ListDir` found, by the path asked for.
     DirListing {
         path: String,
-        entries: Vec<Entry>,
-        error: Option<String>,
+        result: Result<Listing, String>,
+    },
+    Containers {
+        result: Result<Vec<RunningContainer>, String>,
     },
     GitStatus {
         path: String,
@@ -510,6 +518,23 @@ impl AgentState {
     }
 }
 
+/// A folder's entries, folders first, each sorted by name.
+#[derive(Serialize, Deserialize, Debug, Clone)]
+pub struct Listing {
+    /// Absolute, with symlinks resolved.
+    pub path: String,
+    pub entries: Vec<Entry>,
+}
+
+/// A running container, as `ps` lists it.
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
+pub struct RunningContainer {
+    /// `docker` or `podman`.
+    pub engine: String,
+    pub name: String,
+    pub image: String,
+}
+
 #[derive(Serialize, Deserialize, Debug, Clone)]
 pub struct Entry {
     pub name: String,
@@ -519,6 +544,7 @@ pub struct Entry {
 
 #[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Kind {
+    /// A folder, or a symlink to one.
     Dir,
     File,
     Symlink,
