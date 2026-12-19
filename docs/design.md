@@ -457,11 +457,12 @@ checks and, for a stack, its place in the stack.
 
 ## Editing
 
-Editing is required for 1.0. The viewer comes first and editing is layered on it.
+Editing is required for 1.0. The viewer came first and editing is layered on it.
 
-- **The viewer, now:** a file opens in a tab of its run, from the changes view, read-only, with
-  highlighting and line numbers and no wrapping. It follows the file: a change on disk is
-  applied as a line diff, as the second spike found, so the colors and the view stay.
+- **A file opens in a tab of its run,** from the changes view, with highlighting and line
+  numbers and no wrapping. A tab with unsaved edits has a dot after its name. Ctrl+S saves
+  (Cmd+S on macOS); Ctrl+Shift+Enter and Ctrl+Alt+Enter are the find bar's replace and
+  replace all. A file that isn't UTF-8 opens to view only, as saving it would change its bytes.
 - **Markdown, for now:** a `.md` file opens rendered, by gpui-component, with "Source" to see
   its text; tables, task lists and code blocks, but no mermaid. It gives way to the Ladybird
   view when the browser host comes into the app.
@@ -472,13 +473,21 @@ Editing is required for 1.0. The viewer comes first and editing is layered on it
 - **Agents edit the same files:** this is the case that makes editing here different from a
   normal editor. A clean buffer reloads silently when the file changes on disk. A buffer with
   unsaved edits never gets overwritten; the app shows that the file changed underneath and
-  offers a diff against the new contents.
+  offers a diff against the new contents. The bar says "Changed on disk while you were
+  editing", with "Show diff" (yours against the disk's), "Reload", which takes the disk's
+  version as edits an undo reverses, and "Keep mine", which saves over it. Ctrl+S is refused
+  until one is picked.
+- **Closing loses nothing unasked:** closing a file tab with unsaved edits asks first, and the
+  dialog for closing a run or a workspace names the files whose edits would be lost.
 - **A reload applies only what changed:** the app diffs the buffer against the file by lines and
   applies each changed run as an edit, rather than replacing the whole buffer. The syntax tree
   is updated rather than rebuilt, so the colours stay, and the view and cursor stay on the same
   text when lines are added above them.
 - **Saves are checked:** the daemon refuses a save if the file changed since it was read, so an
-  agent's work is never silently lost.
+  agent's work is never silently lost. A save names the digest of the bytes it is based on;
+  `ridged` writes beside the file and renames over it, keeping its permissions, and through a
+  link writes the file linked to. A save that finds its own text already there, as one sent
+  again after a reconnect, counts as saved.
 - **Language servers get harder:** with editing, hover and jump-to-definition need the buffer
   kept in sync with the server. That stays after 1.0.
 
@@ -735,6 +744,9 @@ git 2.56.1, in a worktree of a Linux clone of 97,401 files, left as an agent lea
    spike decides: Ladybird on both if its macOS path works, the system webview on macOS if not.
    The spike skipped macOS, to be tried later on a Mac.
 
+2. **Unsaved edits across a quit or a restart:** today they are lost when the app quits, with
+   no warning. Keeping them, as VS Code does, or asking before quitting, is to be decided.
+
 GitHub sign-in, once an open question here, works in the embedded view, with an authenticator
 code or a passkey: see [the third spike](#the-third-spike).
 
@@ -853,6 +865,7 @@ one 908-byte version from January 2021, a library only, with no command and no r
 | 2026-12-19 | Checkout runs in a devcontainer workspace share the checkout's container, with the default answers |
 | 2026-12-19 | Closing a run asks whether to keep or remove its worktree, with its uncommitted changes shown and a box to remember the answer; a remembered removal still asks for a worktree with changes |
 | 2026-12-19 | The changes view is the run's first tab, its tree beside the diff, as in the mockups; git for it runs on the workspace's host |
+| 2026-12-19 | Editing: a buffer with edits shows a file changed on disk in a bar, with its diff, Reload and Keep mine; `ridged` checks each save against the digest it is based on |
 | 2026-12-19 | A launch only attaches to the sessions `ridged` kept; a run's lost sessions start when it is first shown, its agent resuming the conversation its hooks last reported |
 | 2026-12-19 | Markdown renders natively, in gpui-component, until the browser host is in the app; then Ladybird, as decided |
 | 2026-12-19 | Files open read-only in a tab of their run, in gpui-component's editor, until editing comes with the eighth step |

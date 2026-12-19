@@ -28,6 +28,18 @@ was wrong, if anything.
 - [ ] **The agent starts under fish**, if fish is the login shell on some host. Untested: fish
       isn't installed here.
 
+## Editing
+
+Tested with a hack that typed and saved for the test, so the keys themselves are untried.
+
+- [ ] **Typing, undo and redo, selection with the mouse,** and input methods if you use any.
+- [ ] **Ctrl+S** saves, and the tab's dot goes.
+- [ ] **Find and replace:** Ctrl+F, then Ctrl+Shift+Enter replaces the next match and
+      Ctrl+Alt+Enter replaces all.
+- [ ] **An agent edits a file you're editing:** the bar shows; "Show diff", "Reload" (then an
+      undo brings your edits back) and "Keep mine" each do what they say.
+- [ ] **Closing a tab with unsaved edits** asks; closing its run names the file.
+
 ## Files and markdown
 
 - [ ] **A double click** on a file in the changes view opens it in a tab; a click on a deleted
