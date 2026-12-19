@@ -172,7 +172,9 @@ Closing the app loses nothing, because the daemon keeps terminals and agents run
 machine or the daemon restarts, the app reopens everything as it was:
 
 - **Layout:** the workspaces, their runs and tabs, the sidebar's state, and each browser tab's
-  page.
+  page. They are kept in a state file (`$XDG_STATE_HOME/ridgerunner/state.json`, or under
+  `~/Library/Application Support/Ridgerunner` on macOS), with the places added before. A run
+  keeps the id that names its sessions, so a launch attaches to the sessions `ridged` kept.
 - **Agent conversations:** the app starts Claude Code with a session ID of its own choosing
   (`--session-id <uuid>`) and keeps it, and a restore runs `claude --resume <uuid>`. Both flags
   are in Claude Code 2.1.337.
@@ -798,6 +800,7 @@ one 908-byte version from January 2021, a library only, with no command and no r
 | 2026-12-19 | A terminal session runs its command through the user's login shell, for the PATH and environment a login gives |
 | 2026-12-19 | Run states come from Claude Code's hooks, passed with `--settings` and reported through `ridged hook`; `ridged` keeps them |
 | 2026-12-19 | A new run starts from the strip's "+", or "+ run" beside the run's tabs when there is no strip, or Ctrl+Shift+N |
+| 2026-12-19 | Workspaces, runs and recent places live in a state file; a run's id names its sessions, so a launch reattaches |
 
 ## References
 
