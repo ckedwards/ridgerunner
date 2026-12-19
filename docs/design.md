@@ -207,8 +207,19 @@ browser pages. A small project has one run; a main project has several.
 
 ### Adding a workspace
 
-One field, for a path, `host:path` on an SSH host, or a container's name, over a list of the
-recent places on every machine and the running containers. The app looks at what is there:
+A dialog in steps, which ends in a Create button:
+
+1. **Where:** Local, Remote or Container, over the recent places on every machine, to add
+   again in one go.
+2. **Which host or container:** for Remote, an SSH host, typed or picked from those of the
+   recent places and `~/.ssh/config`; for Container, one of those running on this machine, in
+   docker or podman. Local has no such step.
+3. **The folder:** typed, or found with Browse. Locally, Browse is the system's folder
+   picker; an SSH host or a container, which it can't see, gets a small browser of the app's
+   own over the dialog, listing folders through the host's `ridged`, from the folder typed or
+   else the home folder or a container's root. Create adds the folder.
+
+The app looks at what is there:
 
 - **A folder with a devcontainer** asks whether to open in its devcontainer or as a plain
   folder.
@@ -249,7 +260,7 @@ A run closes from the "×" on its place in the run strip, or, with one run and s
 - **Remember this decision:** a box in the same dialog, so later closes don't ask. A remembered
   removal still asks when a worktree has uncommitted changes. Settings show the answer as
   "Closing a run's worktree: Ask, Keep or Remove", and can change it.
-- **Closing the last workspace** opens the add-workspace field, as at a first launch.
+- **Closing the last workspace** opens the add-workspace dialog, as at a first launch.
 
 ### The agent
 
@@ -1041,6 +1052,8 @@ one 908-byte version from January 2021, a library only, with no command and no r
 | 2026-12-19 | Files open inside the files tab, in a list under its tree; a file gets a tab of its own only when asked, from its right-click menu. Rejected: a tab for each file opened, and a second row of tabs for open files |
 | 2026-12-19 | The three modes are under the files tab's tree header, beside Changes and All files, as they decide what's badged in both. In place of a bar over the whole tab. Rejected: showing them in Changes only |
 | 2026-12-19 | The agent sidebar, the files tab's tree and its list of open files are resized by dragging their edges |
+| 2026-12-19 | Adding a workspace is a dialog in steps: Local, Remote or Container, then the SSH host or running container, then its folder, typed or browsed for, and a Create button. In place of one field for a typed place |
+| 2026-12-19 | Browsing for a local folder uses the system's folder picker; only an SSH host's or a container's folders, which it can't see, are browsed in the app, in a popup over the dialog. Rejected: the app's own browser for every kind |
 
 ## References
 
