@@ -122,7 +122,7 @@ refuse, or warn, and point at Podman or a non-root `remoteUser`.
 Inside the container, everything through `ridged` was under a few milliseconds: round trips
 0.1 ms, git status 2 ms.
 
-### An idle container is paused, not stopped
+### Idle containers: pausing saves almost nothing
 
 Stopping a container takes `ridged` and every terminal with it; starting it again doesn't run the
 post-create command again, but the terminals are gone. Pausing it (`docker pause`) freezes every
@@ -131,6 +131,11 @@ was, and `ridged` was the same process after. Pausing took 31 ms and resuming 17
 used while paused but the memory still held. The remote window's link went quiet, failed to
 reconnect while the container was paused ("unpause the container before exec"), and attached to
 the same server once it was resumed. Rootless Podman pauses the same way.
+
+But an idle trail's container hardly costs CPU to begin with: with `ridged`, a login shell and
+Claude Code at its prompt, 0.25% of a core and 80 MB. So pausing saves next to nothing, and
+stopping, which would free the memory, ends the terminals. The design keeps containers running
+while their trail is open.
 
 ### The agent
 
