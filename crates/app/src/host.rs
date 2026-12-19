@@ -61,6 +61,15 @@ pub struct Session {
     pub agent: Option<(AgentState, Instant)>,
 }
 
+/// An agent's state changed while the app was attached: to `state`, in the
+/// session named.
+pub struct AgentChanged {
+    pub session: String,
+    pub state: AgentState,
+}
+
+impl gpui::EventEmitter<AgentChanged> for Host {}
+
 pub struct Host {
     pub target: Target,
     daemon: Arc<Daemon>,
@@ -672,8 +681,12 @@ impl Host {
                 }
             }
             Event::AgentState { session, state } => {
-                if let Some(session) = self.sessions.get_mut(&session) {
-                    session.agent = Some((state, Instant::now()));
+                if let Some(s) = self.sessions.get_mut(&session) {
+                    let before = s.agent.map(|(state, _)| state);
+                    s.agent = Some((state, Instant::now()));
+                    if before != Some(state) {
+                        cx.emit(AgentChanged { session, state });
+                    }
                 }
             }
             Event::Branches {

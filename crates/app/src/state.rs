@@ -17,6 +17,14 @@ pub struct State {
     /// (true) or keep it.
     #[serde(default)]
     pub close_removes_worktree: Option<bool>,
+    /// Sounds for runs that need you or finish; on unless turned off here,
+    /// until settings can.
+    #[serde(default = "on")]
+    pub sounds: bool,
+}
+
+fn on() -> bool {
+    true
 }
 
 #[derive(Serialize, Deserialize)]

@@ -22,3 +22,6 @@ libc = "0.2"
 gpui-kit = { version = "1.0.0", features = ["tree-sitter-languages"] }
 # Line diffs, for applying only what changed when a file reloads.
 similar = "2.7"
+# The app's sounds, made in code and played through the system's audio.
+rodio = { version = "0.23.0", default-features = false, features = ["playback"] }
+notify-rust = "4.19.0"

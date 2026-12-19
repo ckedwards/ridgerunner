@@ -10,8 +10,9 @@
 //! Ctrl+Shift+O adds a workspace.
 
 use crate::{
+    attention::{self, Sound},
     changes::{ChangesView, OpenFile},
-    host::{Branches, Host},
+    host::{AgentChanged, Branches, Host},
     link::{Daemon, Target, parse_place},
     state::{self, SavedRun, SavedWorkspace, State},
     theme::Theme,
@@ -23,7 +24,7 @@ use gpui::{
     AnyElement, App, Context, Div, Entity, FocusHandle, FontWeight, Hsla, KeyDownEvent,
     MouseButton, SharedString, Stateful, Window, div, prelude::*, px, relative,
 };
-use proto::{Container, Place};
+use proto::{AgentState, Container, Place};
 use std::{
     sync::Arc,
     time::{Duration, Instant},
@@ -54,6 +55,10 @@ pub struct Root {
     closing: Option<Closing>,
     /// What closing a run does with its worktree, when remembered.
     close_removes_worktree: Option<bool>,
+    /// Sounds for runs off screen that need you or finish.
+    sounds: bool,
+    /// The window is in front, as the system last said.
+    in_front: bool,
     /// Something that went wrong out of sight, such as a worktree that
     /// couldn't be removed, until dismissed.
     notice: Option<String>,
@@ -120,6 +125,11 @@ impl Root {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
+        cx.observe_window_activation(window, |this, window, cx| {
+            this.in_front = window.is_window_active();
+            cx.notify();
+        })
+        .detach();
         // Follow the system between light and dark.
         cx.observe_window_appearance(window, |this, window, cx| {
             let theme = Theme::for_appearance(window.appearance());
@@ -157,6 +167,8 @@ impl Root {
             recent: state.recent,
             closing: None,
             close_removes_worktree: state.close_removes_worktree,
+            sounds: state.sounds,
+            in_front: window.is_window_active(),
             notice: None,
             listening: std::collections::HashMap::new(),
         };
@@ -241,6 +253,10 @@ impl Root {
         let daemon = self.daemon.clone();
         let host = cx.new(|cx| Host::new(target, daemon, cx));
         cx.observe(&host, |_, _, cx| cx.notify()).detach();
+        cx.subscribe(&host, |this, host, ev: &AgentChanged, cx| {
+            this.agent_changed(host, ev, cx)
+        })
+        .detach();
         self.hosts.push(host.clone());
         host
     }
@@ -286,6 +302,7 @@ impl Root {
             active: self.active,
             recent: self.recent.clone(),
             close_removes_worktree: self.close_removes_worktree,
+            sounds: self.sounds,
         });
     }
 
@@ -369,6 +386,78 @@ impl Root {
                 self.save(cx);
                 cx.notify();
             }
+        }
+    }
+
+    /// Sounds, and a notification when the window is behind, for a run that
+    /// isn't on screen.
+    fn agent_changed(&mut self, host: Entity<Host>, ev: &AgentChanged, cx: &mut Context<Self>) {
+        let found = self.workspaces.iter().enumerate().find_map(|(w, ws)| {
+            (ws.runs.iter())
+                .position(|r| r.agent.session == ev.session && r.place.host == host)
+                .map(|r| (w, r))
+        });
+        let Some((w, r)) = found else { return };
+        if self.in_front && self.on_screen(w, r) {
+            return;
+        }
+        match ev.state {
+            AgentState::NeedsYou => {
+                if self.sounds {
+                    attention::play(Sound::NeedsYou);
+                }
+                if !self.in_front {
+                    let ws = &self.workspaces[w];
+                    let run = &ws.runs[r];
+                    let branch = (ws.host.read(cx).branch(&run.path))
+                        .map(str::to_string)
+                        .unwrap_or_else(|| format!("run {}", run.id));
+                    attention::notify(format!("{} needs you", ws.name), branch);
+                }
+            }
+            AgentState::Done if self.sounds => attention::play(Sound::Done),
+            _ => {}
+        }
+    }
+
+    /// The run is the one shown, though the window may be behind.
+    fn on_screen(&self, w: usize, r: usize) -> bool {
+        !self.overview && w == self.active && self.workspaces[w].active_run == r
+    }
+
+    /// The runs that need you, oldest first, by workspace and run index.
+    fn queue(&self, cx: &App) -> Vec<(usize, usize)> {
+        let mut queue: Vec<(Instant, usize, usize)> = (self.workspaces.iter().enumerate())
+            .flat_map(|(w, ws)| {
+                ws.runs
+                    .iter()
+                    .enumerate()
+                    .filter_map(move |(r, run)| match run.state(cx) {
+                        (RunState::NeedsYou, at) => Some((at.unwrap_or_else(Instant::now), w, r)),
+                        _ => None,
+                    })
+            })
+            .collect();
+        queue.sort_by_key(|(at, ..)| *at);
+        queue.into_iter().map(|(_, w, r)| (w, r)).collect()
+    }
+
+    /// Goes to the oldest run that needs you, after the one on screen, with
+    /// its agent in view.
+    fn next_needing(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let queue = self.queue(cx);
+        let Some(&(w, r)) = (queue.iter())
+            .find(|(w, r)| !self.on_screen(*w, *r))
+            .or(queue.first())
+        else {
+            return;
+        };
+        self.workspaces[w].active_run = r;
+        self.agent_open = true;
+        self.select_workspace(w, window, cx);
+        if let Some(run) = self.workspace().and_then(|ws| ws.run()) {
+            let agent = run.agent.view.read(cx).focus.clone();
+            window.focus(&agent, cx);
         }
     }
 
@@ -981,6 +1070,11 @@ impl Root {
             cx.stop_propagation();
             return;
         }
+        if m.control && m.shift && !m.alt && ev.keystroke.key == "j" {
+            self.next_needing(window, cx);
+            cx.stop_propagation();
+            return;
+        }
         let m = ev.keystroke.modifiers;
         let key = ev.keystroke.key.as_str();
         if !m.control || m.alt || m.platform {
@@ -1099,6 +1193,28 @@ impl Root {
                             }),
                         ),
                     ),
+            );
+        }
+        let need = self.queue(cx).len();
+        if need > 0 {
+            bar = bar.child(
+                div()
+                    .id("need-you")
+                    .flex_none()
+                    .flex()
+                    .items_center()
+                    .px(px(14.))
+                    .text_size(px(13.))
+                    .text_color(t.input)
+                    .border_r_1()
+                    .border_color(t.border)
+                    .cursor_pointer()
+                    .hover(|s| s.bg(t.hover))
+                    .on_click(cx.listener(|this, _, window, cx| this.next_needing(window, cx)))
+                    .child(format!(
+                        "{need} need{} you ›",
+                        if need == 1 { "s" } else { "" }
+                    )),
             );
         }
         bar.child(

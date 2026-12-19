@@ -7,6 +7,7 @@
 //! add-workspace field would: a folder here, `host:folder` over SSH, or a
 //! target and its folder, such as `ssh:devbox/docker:web:/workspace`.
 
+mod attention;
 mod changes;
 mod file;
 mod host;
