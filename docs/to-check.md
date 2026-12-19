@@ -105,6 +105,20 @@ machine, with a test trigger in place of closing the tab.
 - [ ] **Closing the agent's tab** (middle click) ends its session; the agent's next call opens
       a new tab.
 
+## A run's tabs
+
+Built and type-checked, with a test for the state file; the clicks and keys are untried, and
+the tabs weren't seen.
+
+- [ ] **The ×** shows on the selected tab and the one under the mouse, and closes it; a file
+      with unsaved edits still asks first.
+- [ ] **A double click** on a tab opens its name for editing, with the blaze cursor: Enter keeps
+      it, Esc drops it, an emptied name goes back to the title, and a click elsewhere keeps it.
+- [ ] **A right click** opens the menu by the mouse, with Rename and Close; Esc or a click
+      elsewhere shuts it.
+- [ ] **Names come back** after quitting and starting the app again.
+- [ ] **The selected tab's accent** runs along its top, as in the identity's window.
+
 ## The identity in the window
 
 Seen in the house, warm, green, bloom, wool and high-contrast themes from state files and a

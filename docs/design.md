@@ -80,7 +80,11 @@ checkpoints, and notes.
   done, working and idle.
 - **The run strip** under the workspace tabs: each run's state and branch. A workspace with one
   run has no strip.
-- **The run's tabs:** terminals, files, the changes view and browser pages.
+- **The run's tabs:** terminals, files, the changes view and browser pages. Each but the
+  changes tab closes from its ×, shown on the selected tab and the one under the mouse, from a
+  middle click, or from its menu, which a right click opens. Any of them renames from a double
+  click or its menu; Enter keeps the name, Esc drops it, and an empty name goes back to the
+  tab's own title.
 - **The agent sidebar** on the right of every tab, collapsible. The agent is not a tab.
 - **Run states are small, still dots,** as in Herdr: needs you, the only one that stands out;
   working; done, until you look; and idle. No spinner, and no failed state: an agent stops or
@@ -160,7 +164,8 @@ on one page (`identity/index.html`), with the files.
   the overview's groups. Markdown is the user's own writing, so its headings are in Atkinson.
 - **In the window:** the title bar starts with the two R's; run states stay small still dots;
   the cursor in the app's own prompts is blaze orange, and a terminal's is the theme's; an empty
-  view shows layered ridges; a theme has one accent, for where you are and what you'd press.
+  view shows layered ridges; a theme has one accent, for where you are and what you'd press,
+  such as the line along the top of the selected tab.
 
 ### Settings
 
@@ -243,8 +248,8 @@ A run closes from the "×" on its place in the run strip, or, with one run and s
 Closing the app loses nothing, because the daemon keeps terminals and agents running. After the
 machine or the daemon restarts, the app reopens everything as it was:
 
-- **Layout:** the workspaces, their runs and tabs (shells, and files by their path), which tab
-  is shown, when each run was last looked at, the sidebar's state, and each browser tab's
+- **Layout:** the workspaces, their runs and tabs (shells, and files by their path, with the
+  names given them), which tab is shown, when each run was last looked at, the sidebar's state, and each browser tab's
   page. They are kept in a state file (`$XDG_STATE_HOME/ridgerunner/state.json`, or under
   `~/Library/Application Support/Ridgerunner` on macOS), with the places added before. A run
   keeps the id that names its sessions, so a launch attaches to the sessions `ridged` kept.
@@ -993,6 +998,7 @@ one 908-byte version from January 2021, a library only, with no command and no r
 | 2026-12-19 | The settings offer the themes as a pair, beside System, Light or Dark. Rejected: one list of the twelve, which would end following the system |
 | 2026-12-19 | The fonts are bundled with the app, so it looks the same with nothing installed. Rejected: using them only where they are installed |
 | 2026-12-19 | Terminals fall back to a bundled Symbols Nerd Font Mono for icons, so a prompt's icons show with nothing installed and with any `RIDGE_FONT`. Rejected: bundling JetBrains Mono's Nerd Font build, three times the size, in place of the identity's JetBrains Mono |
+| 2026-12-19 | A run's tabs close from a × on each, and rename from a double click; a right click opens a menu with both. A name given is kept with the layout |
 
 ## References
 
