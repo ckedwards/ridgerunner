@@ -228,12 +228,14 @@ impl Host {
         path: String,
         ssh_agent: bool,
         gh: bool,
+        claude: bool,
         then: impl FnOnce(Result<Container, String>, &mut App) + 'static,
     ) {
         let request = Request::DevcontainerUp {
             path: path.clone(),
             ssh_agent,
             gh,
+            claude,
         };
         if !self.wanted_containers.contains_key(&path) {
             self.send(request.clone());

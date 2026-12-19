@@ -72,6 +72,9 @@ pub enum Request {
         /// Share this host's `gh` sign-in with it, for `gh` and for git over
         /// HTTPS to GitHub.
         gh: bool,
+        /// Give it the Claude Code sign-in shared by the containers on this
+        /// host, in a volume of their own.
+        claude: bool,
     },
     /// The local branches of the repository holding `path`, most recently
     /// committed first, and the one checked out there.

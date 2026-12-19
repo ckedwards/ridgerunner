@@ -367,10 +367,11 @@ fn handle(
             path,
             ssh_agent,
             gh,
+            claude,
         } => {
             let tx = tx.clone();
             std::thread::spawn(move || {
-                let result = devcontainer_up(&path, ssh_agent, gh);
+                let result = devcontainer_up(&path, ssh_agent, gh, claude);
                 let _ = tx.send(Event::DevcontainerUp { path, result });
             });
         }
@@ -627,13 +628,22 @@ fn probe(path: &str) -> Result<Place, String> {
 
 /// Where a forwarded SSH agent's socket appears inside a container.
 const AGENT_SOCKET: &str = "/tmp/ridgerunner-ssh-agent.sock";
+/// The volume holding the Claude Code config the containers share, and where
+/// it is mounted in each.
+const CLAUDE_VOLUME: &str = "ridgerunner-claude";
+const CLAUDE_CONFIG: &str = "/var/lib/ridgerunner/claude";
 
 /// Builds and starts the devcontainer of a checkout or worktree, or finds the
 /// one running, as the devcontainer spike settled: the CLI with no lockfile,
 /// so it writes nothing into the folder; the main repository's git directory
 /// mounted at its own path, so the worktree's `.git` file resolves; and no
 /// root user under rootful Docker, which would break the shared `.git`.
-fn devcontainer_up(path: &str, ssh_agent: bool, gh: bool) -> Result<Container, String> {
+fn devcontainer_up(
+    path: &str,
+    ssh_agent: bool,
+    gh: bool,
+    claude: bool,
+) -> Result<Container, String> {
     let engine = ["docker", "podman"]
         .into_iter()
         .find(|engine| {
@@ -704,6 +714,16 @@ fn devcontainer_up(path: &str, ssh_agent: bool, gh: bool) -> Result<Container, S
             _ => notes.push("gh isn't signed in here, so there's no sign-in to share.".into()),
         }
     }
+    // Claude Code's config, sign-in among it, in one volume every run's
+    // container mounts, as Anthropic's reference devcontainer keeps it: one
+    // sign-in for them all, and the app never handles it.
+    if claude {
+        args.extend([
+            "--mount".into(),
+            format!("type=volume,source={CLAUDE_VOLUME},target={CLAUDE_CONFIG}"),
+        ]);
+        env.push(("CLAUDE_CONFIG_DIR".into(), CLAUDE_CONFIG.into()));
+    }
     let output = in_login_shell("devcontainer", &args)
         .output()
         .map_err(|e| format!("can't run the devcontainer CLI: {e}"))?;
@@ -745,6 +765,23 @@ fn devcontainer_up(path: &str, ssh_agent: bool, gh: bool) -> Result<Container, S
                     worktree. Give it a non-root remoteUser, or use rootless Podman."
                 .into(),
         );
+    }
+    if claude {
+        // A new volume is root's: give it to the user, once. Containers whose
+        // user has another uid would take it in turn.
+        let script = format!(
+            "[ \"$(stat -c %u {CLAUDE_CONFIG})\" = \"$(id -u {user})\" ] || chown -R {user}: {CLAUDE_CONFIG}"
+        );
+        let chown = Command::new(engine)
+            .args(["exec", "-u", "root", &id, "sh", "-c", &script])
+            .output()
+            .map_err(|e| format!("can't run {engine}: {e}"))?;
+        if !chown.status.success() {
+            notes.push(format!(
+                "Claude Code's shared config isn't {user}'s: {}",
+                String::from_utf8_lossy(&chown.stderr).trim()
+            ));
+        }
     }
     Ok(Container {
         engine: engine.into(),

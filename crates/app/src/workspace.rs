@@ -86,14 +86,20 @@ pub struct Credentials {
     pub ssh_agent: bool,
     /// The host's `gh` sign-in, for `gh` and git over HTTPS.
     pub gh: bool,
+    /// The Claude Code sign-in shared by the host's containers, rather than
+    /// one of its own.
+    #[serde(default)]
+    pub claude: bool,
 }
 
 impl Default for Credentials {
-    /// As the design's settings start: the SSH agent on, `gh` off.
+    /// As the design's settings start: the sign-in shared, the SSH agent on,
+    /// `gh` off.
     fn default() -> Self {
         Self {
             ssh_agent: true,
             gh: false,
+            claude: true,
         }
     }
 }

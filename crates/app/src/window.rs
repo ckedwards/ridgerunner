@@ -381,6 +381,7 @@ impl Root {
                 path.clone(),
                 credentials.ssh_agent,
                 credentials.gh,
+                credentials.claude,
                 move |result, cx| {
                     let _ = this.update(cx, |root, cx| {
                         let result = result.map(|container| {
@@ -822,9 +823,11 @@ impl Root {
             match key {
                 "escape" => dialog.credentials = None,
                 "enter" => return self.start_run(window, cx),
-                "up" | "down" | "tab" => dialog.pick = 1 - dialog.pick.min(1),
+                "up" => dialog.pick = (dialog.pick + 2) % 3,
+                "down" | "tab" => dialog.pick = (dialog.pick + 1) % 3,
                 "space" => match dialog.pick {
-                    0 => credentials.ssh_agent = !credentials.ssh_agent,
+                    0 => credentials.claude = !credentials.claude,
+                    1 => credentials.ssh_agent = !credentials.ssh_agent,
                     _ => credentials.gh = !credentials.gh,
                 },
                 _ => {}
@@ -1847,7 +1850,8 @@ impl Root {
                     d.pick = which;
                     if let Some(c) = d.credentials.as_mut() {
                         match which {
-                            0 => c.ssh_agent = !c.ssh_agent,
+                            0 => c.claude = !c.claude,
+                            1 => c.ssh_agent = !c.ssh_agent,
                             _ => c.gh = !c.gh,
                         }
                     }
@@ -1874,14 +1878,26 @@ impl Root {
             .child(focused(
                 option_card(
                     t,
+                    "claude",
+                    credentials.claude,
+                    true,
+                    "Use the shared Claude Code sign-in",
+                    "One sign-in for every run's container on this machine. Off: it signs in itself.",
+                )
+                .on_click(toggle(0)),
+                0,
+            ))
+            .child(focused(
+                option_card(
+                    t,
                     "ssh-agent",
                     credentials.ssh_agent,
                     true,
                     "Forward the SSH agent",
                     "Git there pushes with your keys, which stay on this machine.",
                 )
-                .on_click(toggle(0)),
-                0,
+                .on_click(toggle(1)),
+                1,
             ))
             .child(focused(
                 option_card(
@@ -1892,15 +1908,9 @@ impl Root {
                     "Share the gh sign-in",
                     "For gh, and git over HTTPS to GitHub. The token is in the container's terminals.",
                 )
-                .on_click(toggle(1)),
-                1,
-            ))
-            .child(
-                div()
-                    .text_color(t.faint)
-                    .text_size(px(12.))
-                    .child("Claude Code signs in inside the container."),
-            );
+                .on_click(toggle(2)),
+                2,
+            ));
         if dialog.busy {
             card = card.child(div().text_color(t.muted).text_size(px(12.)).child(
                 "Starting the container: the first one for a project can take a few minutes.",
