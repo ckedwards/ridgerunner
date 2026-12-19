@@ -6,7 +6,7 @@
 use crate::host::Host;
 use crate::theme::Theme;
 use gpui::{
-    App, Context, Entity, FocusHandle, FontWeight, KeyDownEvent, ScrollStrategy, SharedString,
+    Context, Entity, FocusHandle, FontWeight, KeyDownEvent, ScrollStrategy, SharedString,
     UniformListScrollHandle, Window, div, prelude::*, px, uniform_list,
 };
 use proto::{Change, ChangeSet, DiffLine, LineKind, Mode, TreeEntry};
@@ -38,9 +38,13 @@ pub struct ChangesView {
     /// worktree changed meanwhile.
     looking: bool,
     again: bool,
-    /// Opens a file of the run in a tab: given its path in the worktree.
-    on_open: Option<Box<dyn Fn(String, &mut Window, &mut App)>>,
 }
+
+/// Asks for a file of the run to be opened in a tab, by its path in the
+/// worktree.
+pub struct OpenFile(pub String);
+
+impl gpui::EventEmitter<OpenFile> for ChangesView {}
 
 #[derive(Clone)]
 struct Row {
@@ -79,14 +83,9 @@ impl ChangesView {
             diff_scroll: UniformListScrollHandle::new(),
             looking: false,
             again: false,
-            on_open: None,
         };
         this.look(cx);
         this
-    }
-
-    pub fn on_open(&mut self, f: impl Fn(String, &mut Window, &mut App) + 'static) {
-        self.on_open = Some(Box::new(f));
     }
 
     /// How many files changed in the mode shown, once known: for the tab.
@@ -418,13 +417,11 @@ impl ChangesView {
                             .text_color(if row.dir { t.faint } else { color })
                             .child(right),
                     )
-                    .on_click(cx.listener(move |v, ev: &gpui::ClickEvent, window, cx| {
+                    .on_click(cx.listener(move |v, ev: &gpui::ClickEvent, _, cx| {
                         if dir {
                             v.toggle_folder(path.clone(), cx);
-                        } else if ev.click_count() > 1 {
-                            if let Some(open) = &v.on_open {
-                                open(path.clone(), window, cx);
-                            }
+                        } else if ev.click_count() > 1 && !ghost {
+                            cx.emit(OpenFile(path.clone()));
                         } else {
                             v.select(path.clone(), cx);
                         }
@@ -585,6 +582,9 @@ impl ChangesView {
             _ => None,
         };
         let open = file.clone();
+        let deleted = changed
+            .as_ref()
+            .is_some_and(|c| c.change == Change::Deleted);
         div()
             .h(px(32.))
             .flex_none()
@@ -610,7 +610,7 @@ impl ChangesView {
                     .child(div().text_color(t.added).child(format!("+{a}")))
                     .child(div().text_color(t.deleted).child(format!("−{d}")))
             }))
-            .when(self.selected.is_some() && self.on_open.is_some(), |d| {
+            .when(!deleted, |d| {
                 d.child(
                     div()
                         .id("open-file")
@@ -619,11 +619,7 @@ impl ChangesView {
                         .text_color(t.muted)
                         .cursor_pointer()
                         .hover(|s| s.text_color(t.bright))
-                        .on_click(cx.listener(move |v, _, window, cx| {
-                            if let Some(f) = &v.on_open {
-                                f(open.clone(), window, cx);
-                            }
-                        }))
+                        .on_click(cx.listener(move |_, _, _, cx| cx.emit(OpenFile(open.clone()))))
                         .child("Open ›"),
                 )
             })

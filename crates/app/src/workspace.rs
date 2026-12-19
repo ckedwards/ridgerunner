@@ -3,6 +3,7 @@
 //! in a worktree of its own.
 
 use crate::changes::ChangesView;
+use crate::file::FileView;
 use crate::host::Host;
 use crate::link::{Hop, Target};
 use gpui::{App, AppContext, Entity};
@@ -127,7 +128,7 @@ pub struct Run {
     /// its worktree.
     pub path: String,
     pub place: Place,
-    pub agent: Tab,
+    pub agent: Terminal,
     /// The changes tab, first among the run's tabs.
     pub changes: Entity<ChangesView>,
     /// The changes tab is shown, rather than the active one of `tabs`.
@@ -162,10 +163,30 @@ impl RunState {
 
 /// A terminal: a session in `ridged` and its view.
 #[derive(Clone)]
-pub struct Tab {
+pub struct Terminal {
     pub title: String,
     pub session: String,
     pub view: Entity<TerminalView>,
+}
+
+/// One of a run's tabs, after its changes tab.
+#[derive(Clone)]
+pub enum Tab {
+    Terminal(Terminal),
+    /// A file of the run's worktree, by its path in it.
+    File {
+        path: String,
+        view: Entity<FileView>,
+    },
+}
+
+impl Tab {
+    pub fn title(&self) -> String {
+        match self {
+            Tab::Terminal(t) => t.title.clone(),
+            Tab::File { path, .. } => path.rsplit('/').next().unwrap_or(path).to_string(),
+        }
+    }
 }
 
 impl Workspace {
@@ -291,9 +312,35 @@ impl Workspace {
         if run.active_tab >= run.tabs.len() && run.active_tab > 0 {
             run.active_tab -= 1;
         }
-        run.place
-            .host
-            .update(cx, |host, _| host.close_session(&tab.session));
+        if let Tab::Terminal(tab) = tab {
+            run.place
+                .host
+                .update(cx, |host, _| host.close_session(&tab.session));
+        }
+    }
+
+    /// Shows a file of the active run in a tab: the one open, or a new one
+    /// at the end.
+    pub fn open_file(&mut self, file: String, window: &mut gpui::Window, cx: &mut App) {
+        let host = self.host.clone();
+        let Some(run) = self.runs.get_mut(self.active_run) else {
+            return;
+        };
+        let open = run
+            .tabs
+            .iter()
+            .position(|t| matches!(t, Tab::File { path, .. } if *path == file));
+        let index = match open {
+            Some(index) => index,
+            None => {
+                let (root, full) = (run.path.clone(), format!("{}/{file}", run.path));
+                let view = cx.new(|cx| FileView::new(host, root, full, window, cx));
+                run.tabs.push(Tab::File { path: file, view });
+                run.tabs.len() - 1
+            }
+        };
+        run.active_tab = index;
+        run.showing_changes = false;
     }
 
     /// How many runs need you, and whether one finished unseen.
@@ -336,7 +383,7 @@ impl Run {
         } else {
             format!("shell {n}")
         };
-        self.tabs.push(tab);
+        self.tabs.push(Tab::Terminal(tab));
         self.active_tab = self.tabs.len() - 1;
         self.showing_changes = false;
     }
@@ -376,7 +423,7 @@ fn open(
     command: Option<String>,
     colors: Colors,
     cx: &mut App,
-) -> Tab {
+) -> Terminal {
     let session = format!("{workspace}#{run}/{what}");
     let view = place.host.update(cx, |host, cx| {
         host.open_session(
@@ -388,7 +435,7 @@ fn open(
             cx,
         )
     });
-    Tab {
+    Terminal {
         title: what.into(),
         session,
         view,

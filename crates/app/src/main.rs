@@ -8,6 +8,7 @@
 //! target and its folder, such as `ssh:devbox/docker:web:/workspace`.
 
 mod changes;
+mod file;
 mod host;
 mod link;
 mod state;
@@ -65,14 +66,19 @@ fn main() {
     let state = state::load();
 
     application().run(move |cx: &mut App| {
-        cx.set_global(Theme::for_appearance(cx.window_appearance()));
+        gpui_kit::init(cx);
+        let theme = Theme::for_appearance(cx.window_appearance());
+        cx.set_global(theme);
+        theme.apply_to_components(None, cx);
         let bounds = Bounds::centered(None, size(px(1440.), px(900.)), cx);
-        cx.open_window(
+        // Through gpui-kit, whose root view the editor's inputs need.
+        gpui_kit::open_window(
             WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(bounds)),
                 app_id: Some("ridgerunner".into()),
                 ..Default::default()
             },
+            cx,
             move |window, cx| cx.new(|cx| Root::new(state, places, daemon, window, cx)),
         )
         .detach_and_log_err(cx);

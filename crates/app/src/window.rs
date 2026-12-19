@@ -10,12 +10,13 @@
 //! Ctrl+Shift+O adds a workspace.
 
 use crate::{
+    changes::{ChangesView, OpenFile},
     host::{Branches, Host},
     link::{Daemon, Target, parse_place},
     state::{self, SavedRun, SavedWorkspace, State},
     theme::Theme,
     workspace::{
-        Credentials, Pending, Place as RunPlace, Run, RunState, Workspace, container_target,
+        Credentials, Pending, Place as RunPlace, Run, RunState, Tab, Workspace, container_target,
     },
 };
 use gpui::{
@@ -56,6 +57,8 @@ pub struct Root {
     /// Something that went wrong out of sight, such as a worktree that
     /// couldn't be removed, until dismissed.
     notice: Option<String>,
+    /// Each run's changes view, listened to for the files it opens.
+    listening: std::collections::HashMap<gpui::EntityId, gpui::Subscription>,
 }
 
 /// The close dialog: for a run, or a workspace and all its runs.
@@ -121,6 +124,7 @@ impl Root {
         cx.observe_window_appearance(window, |this, window, cx| {
             let theme = Theme::for_appearance(window.appearance());
             cx.set_global(theme);
+            theme.apply_to_components(Some(window), cx);
             for host in this.hosts.clone() {
                 host.update(cx, |host, cx| host.set_colors(theme.terminal, cx));
             }
@@ -154,6 +158,7 @@ impl Root {
             closing: None,
             close_removes_worktree: state.close_removes_worktree,
             notice: None,
+            listening: std::collections::HashMap::new(),
         };
         let colors = Theme::get(cx).terminal;
         for saved in state.workspaces {
@@ -284,6 +289,51 @@ impl Root {
         });
     }
 
+    /// Listens to the changes view of each run not yet listened to, for the
+    /// files it opens, and forgets those of runs gone.
+    fn listen(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let views: Vec<(gpui::EntityId, u64, u32, Entity<ChangesView>)> = (self.workspaces.iter())
+            .flat_map(|ws| {
+                ws.runs
+                    .iter()
+                    .map(move |r| (r.changes.entity_id(), ws.id, r.id, r.changes.clone()))
+            })
+            .collect();
+        self.listening
+            .retain(|id, _| views.iter().any(|(v, ..)| v == id));
+        for (id, ws, run, view) in views {
+            if self.listening.contains_key(&id) {
+                continue;
+            }
+            let subscription =
+                cx.subscribe_in(&view, window, move |root, _, OpenFile(file), window, cx| {
+                    root.open_file(ws, run, file.clone(), window, cx)
+                });
+            self.listening.insert(id, subscription);
+        }
+    }
+
+    /// Opens a file of a run in a tab.
+    fn open_file(
+        &mut self,
+        ws: u64,
+        run: u32,
+        file: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(workspace) = self.workspace_by_id(ws) else {
+            return;
+        };
+        let Some(index) = workspace.runs.iter().position(|r| r.id == run) else {
+            return;
+        };
+        workspace.active_run = index;
+        workspace.open_file(file, window, cx);
+        self.focus_active(window, cx);
+        cx.notify();
+    }
+
     fn workspace_by_id(&mut self, id: u64) -> Option<&mut Workspace> {
         self.workspaces.iter_mut().find(|ws| ws.id == id)
     }
@@ -304,7 +354,8 @@ impl Root {
         };
         let focus = match (run.showing_changes, run.active()) {
             (true, _) => run.changes.read(cx).focus.clone(),
-            (false, Some(tab)) => tab.view.read(cx).focus.clone(),
+            (false, Some(Tab::Terminal(tab))) => tab.view.read(cx).focus.clone(),
+            (false, Some(Tab::File { view, .. })) => view.read(cx).focus(cx),
             (false, None) => run.agent.view.read(cx).focus.clone(),
         };
         window.focus(&focus, cx);
@@ -1148,12 +1199,15 @@ impl Root {
         );
         for (i, tab) in run.tabs.iter().enumerate() {
             let selected = i == run.active_tab && !run.showing_changes;
-            let exited = (run.place.host.read(cx))
-                .session(&tab.session)
-                .and_then(|s| s.exited);
+            let exited = match tab {
+                Tab::Terminal(tab) => (run.place.host.read(cx))
+                    .session(&tab.session)
+                    .and_then(|s| s.exited),
+                Tab::File { .. } => None,
+            };
             let title = match exited {
-                Some(_) => format!("{} (ended)", tab.title),
-                None => tab.title.clone(),
+                Some(_) => format!("{} (ended)", tab.title()),
+                None => tab.title(),
             };
             row = row.child(
                 tab_button(SharedString::from(format!("tab-{i}")), t, selected)
@@ -1308,6 +1362,7 @@ impl Render for Root {
 impl Root {
     fn body(&mut self, t: &Theme, window: &mut Window, cx: &mut Context<Self>) -> Div {
         let t = *t;
+        self.listen(window, cx);
         if std::mem::take(&mut self.refocus) {
             self.focus_active(window, cx);
         }
@@ -1409,7 +1464,8 @@ impl Root {
         };
         let content = match (run.showing_changes, run.active()) {
             (true, _) => div().size_full().child(run.changes.clone()),
-            (false, Some(tab)) => div().size_full().child(tab.view.clone()),
+            (false, Some(Tab::Terminal(tab))) => div().size_full().child(tab.view.clone()),
+            (false, Some(Tab::File { view, .. })) => div().size_full().child(view.clone()),
             (false, None) => div()
                 .size_full()
                 .flex()
@@ -2260,7 +2316,9 @@ impl Root {
         run.place.host.update(cx, |h, _| {
             h.close_session(&run.agent.session);
             for tab in &run.tabs {
-                h.close_session(&tab.session);
+                if let Tab::Terminal(tab) = tab {
+                    h.close_session(&tab.session);
+                }
             }
         });
         let worktree = (remove_worktree && run.path != checkout).then(|| run.path.clone());

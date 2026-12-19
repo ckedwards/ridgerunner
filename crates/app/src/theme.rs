@@ -148,6 +148,23 @@ impl Theme {
         }
     }
 
+    /// gpui-component's theme, for the editor, to match: light or dark,
+    /// and the terminal's font.
+    pub fn apply_to_components(&self, window: Option<&mut gpui::Window>, cx: &mut App) {
+        use gpui_kit::component::{Theme as Components, ThemeMode};
+        let mode = if self.dark {
+            ThemeMode::Dark
+        } else {
+            ThemeMode::Light
+        };
+        Components::change(mode, window, cx);
+        let theme = Components::global_mut(cx);
+        theme.mono_font_family = crate::changes::mono();
+        // 9pt, as the terminal draws.
+        theme.mono_font_size = gpui::px(12.);
+        theme.background = self.bg;
+    }
+
     pub fn get(cx: &App) -> Self {
         *cx.global::<Self>()
     }
