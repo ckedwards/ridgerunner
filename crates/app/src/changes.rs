@@ -1345,20 +1345,22 @@ impl ChangesView {
                     // The hunk the top is in, its line pinned over it, with
                     // git's context: the function or heading it's in.
                     let offset = self.diff_scroll.0.borrow().base_handle.offset();
-                    let top = (f32::from(-offset.y) / LINE).max(0.) as usize;
+                    let scrolled = (f32::from(-offset.y) / LINE).max(0.);
                     let hunk = crate::sticky::hunk(
                         (lines.iter())
                             .filter(|l| l.kind != LineKind::Header)
                             .map(|l| l.kind == LineKind::Hunk),
-                        top,
+                        scrolled,
                     );
-                    let pinned = hunk.map(|row| {
+                    // The next hunk's line pushes it up and away.
+                    let pinned = hunk.map(|(row, at)| {
                         div()
                             .id("diff-pinned")
                             .absolute()
                             .top_0()
                             .left_0()
                             .right_0()
+                            .h(px(LINE * (at + 1.)))
                             .overflow_hidden()
                             .bg(t.bg)
                             .border_b_1()
@@ -1372,7 +1374,9 @@ impl ChangesView {
                             }))
                             .child(
                                 div()
-                                    .ml(offset.x)
+                                    .absolute()
+                                    .top(px(LINE * at))
+                                    .left(offset.x)
                                     .children(self.diff_rows(row..row + 1, cx)),
                             )
                     });

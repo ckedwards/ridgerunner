@@ -98,8 +98,8 @@ pub struct FileView {
     marks: Option<GutterDecorationCollection>,
     /// The file's language, as the editor highlights it.
     language: &'static str,
-    /// The lines pinned over the editor as it scrolls, by their index, with
-    /// their text as highlighted; and how far it's scrolled sideways.
+    /// The lines pinned over the editor as it scrolls, with their text as
+    /// highlighted; and how far it's scrolled sideways.
     sticky: Vec<Pinned>,
     sticky_x: f32,
     /// Highlights the pinned lines, made when first needed.
@@ -110,6 +110,9 @@ pub struct FileView {
 /// A line pinned over the editor.
 struct Pinned {
     line: usize,
+    /// Where it's drawn, in lines from the top: less than its place while
+    /// its scope's end pushes it away.
+    at: f32,
     /// As in the buffer, to tell when it's edited.
     source: String,
     text: gpui::SharedString,
@@ -314,8 +317,8 @@ impl FileView {
     }
 
     /// Pins the first lines of the scopes the top of the editor is in, as
-    /// it scrolls: redrawn only when they change, or it scrolls sideways
-    /// under them.
+    /// it scrolls: redrawn only when they change or move, or it scrolls
+    /// sideways under them.
     fn follow_scroll(&mut self, cx: &mut Context<Self>) {
         let e = self.editor.read(cx);
         let shown = self.diff.is_none() && self.rendered != Some(true);
@@ -326,35 +329,40 @@ impl FileView {
             }
             return;
         };
-        let rows = e.display_map().display_row_count();
-        let top = match rows {
-            0 => 0,
-            _ => {
-                let row = (-e.scroll_y_f64() / f64::from(f32::from(height))).max(0.) as usize;
-                e.display_map()
-                    .display_row_to_buffer_line(row.min(rows - 1))
-            }
-        };
-        let lines = crate::sticky::lines(e.fold_candidates(), top, crate::sticky::MOST);
-        let sources: Vec<(usize, String)> = (lines.iter())
-            .map(|&line| (line, e.text().slice_line(line).to_string()))
+        let scrolled = (-e.scroll_y_f64() / f64::from(f32::from(height))).max(0.) as f32;
+        let map = e.display_map();
+        let lines = crate::sticky::lines(
+            e.fold_candidates(),
+            scrolled,
+            |line| map.buffer_line_to_display_row(line),
+            crate::sticky::MOST,
+        );
+        let sources: Vec<(usize, f32, String)> = (lines.into_iter())
+            .map(|(line, at)| (line, at, e.text().slice_line(line).to_string()))
             .collect();
         let x = f32::from(e.scroll_offset().x);
         let same = sources.len() == self.sticky.len()
-            && (sources.iter().zip(&self.sticky)).all(|((l, s), p)| *l == p.line && *s == p.source);
-        if same && x == self.sticky_x {
+            && (sources.iter().zip(&self.sticky))
+                .all(|((l, _, s), p)| *l == p.line && *s == p.source);
+        let moved = !(sources.iter().zip(&self.sticky)).all(|((_, at, _), p)| *at == p.at);
+        if same && !moved && x == self.sticky_x {
             return;
         }
-        if !same {
+        if same {
+            for (pinned, (_, at, _)) in self.sticky.iter_mut().zip(&sources) {
+                pinned.at = *at;
+            }
+        } else {
             let language = self.language;
             let highlighter = self
                 .sticky_highlighter
                 .get_or_insert_with(|| SyntaxHighlighter::new(language));
             self.sticky = (sources.into_iter())
-                .map(|(line, source)| {
+                .map(|(line, at, source)| {
                     let (text, styles) = crate::sticky::highlight(highlighter, &source, cx);
                     Pinned {
                         line,
+                        at,
                         source,
                         text,
                         styles,
@@ -394,10 +402,18 @@ impl FileView {
         let height = e.line_height()?;
         let origin = e.text_origin_offset().unwrap_or(px(0.));
         let numbers = e.line_number_width().min(origin);
-        let rows = self.sticky.iter().enumerate().map(|(at, pinned)| {
+        let bottom = (self.sticky.iter()).fold(0f32, |most, p| most.max(p.at + 1.));
+        // Drawn innermost first, so a line pushed away slides under the
+        // lines over it.
+        let rows = self.sticky.iter().enumerate().rev().map(|(at, pinned)| {
             div()
                 .id(("sticky", at))
+                .absolute()
+                .top(height * pinned.at)
+                .left_0()
+                .right_0()
                 .h(height)
+                .bg(t.bg)
                 .flex()
                 .items_center()
                 .whitespace_nowrap()
@@ -429,6 +445,8 @@ impl FileView {
                 .top_0()
                 .left_0()
                 .right_0()
+                .h(height * bottom)
+                .overflow_hidden()
                 .bg(t.bg)
                 .border_b_1()
                 .border_color(t.border)

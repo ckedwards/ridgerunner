@@ -190,6 +190,9 @@ Built and type-checked, with tests for which lines are pinned; none was seen.
 
 - [ ] **Scrolling a long file** (Rust, a big HTML page) pins its enclosing lines at the top, as
       VS Code does, highlighted like the editor, with their numbers lined up with its gutter.
+- [ ] **A scope's end coming up** pushes its pinned line up smoothly, sliding under the line
+      over it, rather than it vanishing a line at a time; in a diff, the next `@@` line pushes
+      the pinned one out the same way.
 - [ ] **Scrolling sideways** moves the pinned lines' text with the editor's.
 - [ ] **A click on a pinned line** scrolls to it, just under the lines pinned over it.
 - [ ] **A diff scrolled into a hunk** pins that hunk's `@@` line, with the function git names;

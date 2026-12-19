@@ -586,8 +586,10 @@ One toggle, three comparisons:
   deleted one always its diff.
 - **Sticky lines,** as in VS Code: as a file scrolls, the first line of each scope the top is
   inside (a function, a block, an element) stays pinned over it, up to five, outermost first,
-  from the editor's own fold ranges. A click on one scrolls to it. A diff pins the line of the
-  hunk the top is in, which carries git's context: the function or heading it's in.
+  from the editor's own fold ranges. When a scope's last line comes up, its pinned line rides
+  up ahead of it and slides away under the one over it, smoothly, as VS Code's do. A click on
+  one scrolls to it. A diff pins the line of the hunk the top is in, which carries git's
+  context: the function or heading it's in; the next hunk's line pushes it out.
 - **The open files:** one click shows a file and puts it in the list in italics, until the next
   click replaces it; a double click, or an edit, keeps it, and a double click puts the cursor in
   it. A file closes from its × or a middle click. A right click on a file offers to keep it, to

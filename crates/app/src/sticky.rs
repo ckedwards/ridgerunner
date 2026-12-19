@@ -11,41 +11,59 @@ use std::ops::Range;
 /// The most lines pinned at once.
 pub const MOST: usize = 5;
 
-/// The lines to pin over a view whose top line is `top`: the first line of
-/// each scope still open below the pinned lines, outermost first, at most
-/// `most`. `scopes` are the editor's fold ranges.
-pub fn lines(scopes: &[FoldRange], top: usize, most: usize) -> Vec<usize> {
+/// The lines to pin over a view scrolled `scrolled` rows down, each with
+/// where it's drawn, in rows from the top: the first line of each scope
+/// still open below the lines pinned over it, outermost first, at most
+/// `most`. A pinned line sits in its slot until its scope's last line comes
+/// up under it, then rides up ahead of that line and slides away under the
+/// line above, as VS Code's do. `scopes` are the editor's fold ranges;
+/// `row_of` gives a line's row, past folds.
+pub fn lines(
+    scopes: &[FoldRange],
+    scrolled: f32,
+    row_of: impl Fn(usize) -> usize,
+    most: usize,
+) -> Vec<(usize, f32)> {
     let mut scopes: Vec<&FoldRange> = scopes.iter().collect();
     // Outer before inner where two start on one line.
     scopes.sort_by_key(|s| (s.start_line, std::cmp::Reverse(s.end_line)));
-    let mut pinned: Vec<usize> = Vec::new();
+    let y = |line: usize| row_of(line) as f32 - scrolled;
+    let mut pinned: Vec<(usize, f32)> = Vec::new();
     for scope in scopes {
         if pinned.len() == most {
             break;
         }
-        // The line just under those pinned so far, which they cover.
-        let under = top + pinned.len();
-        if scope.start_line >= under {
+        // Where the next pinned line goes, under those pinned so far.
+        let slot = pinned.len() as f32;
+        if y(scope.start_line) >= slot {
             break;
         }
-        if scope.end_line > under && pinned.last() != Some(&scope.start_line) {
-            pinned.push(scope.start_line);
+        if pinned.last().map(|p| p.0) == Some(scope.start_line) {
+            continue;
+        }
+        let at = slot.min(y(scope.end_line) - 1.);
+        if at > slot - 1. {
+            pinned.push((scope.start_line, at));
         }
     }
     pinned
 }
 
-/// In a diff's rows, the hunk line to pin over a view whose top row is
-/// `top`: the last hunk started above it, while that hunk's own line is out
-/// of sight.
-pub fn hunk(is_hunk: impl Iterator<Item = bool>, top: usize) -> Option<usize> {
-    let mut last = None;
-    for (row, hunk) in is_hunk.enumerate().take(top + 1) {
-        if hunk {
-            last = Some(row);
+/// In a diff's rows, scrolled `scrolled` rows down, the hunk line to pin
+/// and where it's drawn: the last hunk whose line has gone up out of
+/// sight, pushed up and away by the next hunk's line as it comes.
+pub fn hunk(is_hunk: impl Iterator<Item = bool>, scrolled: f32) -> Option<(usize, f32)> {
+    let (mut current, mut next) = (None, None);
+    for row in (is_hunk.enumerate()).filter_map(|(row, hunk)| hunk.then_some(row)) {
+        if (row as f32) < scrolled {
+            current = Some(row);
+        } else {
+            next = Some(row);
+            break;
         }
     }
-    last.filter(|&row| row < top)
+    let at = next.map_or(0., |next| (next as f32 - scrolled - 1.).min(0.));
+    current.filter(|_| at > -1.).map(|row| (row, at))
 }
 
 /// A line, highlighted as the editor would by `highlighter` on its own:
@@ -75,35 +93,63 @@ mod tests {
         FoldRange::new(start, end)
     }
 
+    fn pinned(scopes: &[FoldRange], scrolled: f32, most: usize) -> Vec<(usize, f32)> {
+        lines(scopes, scrolled, |line| line, most)
+    }
+
     #[test]
     fn the_scopes_open_at_the_top_are_pinned_outermost_first() {
         // impl 0..40 { fn 10..20 { if 12..15 } fn 22..38 }
         let scopes = [scope(0, 40), scope(10, 20), scope(12, 15), scope(22, 38)];
-        assert_eq!(lines(&scopes, 0, MOST), Vec::<usize>::new());
-        assert_eq!(lines(&scopes, 5, MOST), vec![0]);
+        let at = |scrolled| -> Vec<usize> {
+            pinned(&scopes, scrolled, MOST)
+                .into_iter()
+                .map(|p| p.0)
+                .collect()
+        };
+        assert_eq!(at(0.), Vec::<usize>::new());
+        assert_eq!(at(5.), vec![0]);
         // At 11 the impl's line covers 11 and the fn's covers 12, so the
         // line under them is 13, inside the if.
-        assert_eq!(lines(&scopes, 11, MOST), vec![0, 10, 12]);
-        assert_eq!(lines(&scopes, 12, MOST), vec![0, 10, 12]);
-        // The if's closing line under the pinned lines: it's let go.
-        assert_eq!(lines(&scopes, 13, MOST), vec![0, 10]);
-        assert_eq!(lines(&scopes, 25, MOST), vec![0, 22]);
-        assert_eq!(lines(&scopes, 12, 2), vec![0, 10]);
+        assert_eq!(at(11.), vec![0, 10, 12]);
+        assert_eq!(at(12.), vec![0, 10, 12]);
+        // The if's last line has reached its slot: it's gone.
+        assert_eq!(at(13.), vec![0, 10]);
+        assert_eq!(at(25.), vec![0, 22]);
+        assert_eq!(pinned(&scopes, 12., 2), vec![(0, 0.), (10, 1.)]);
+    }
+
+    #[test]
+    fn a_pinned_line_rides_up_ahead_of_its_scopes_last_line() {
+        let scopes = [scope(0, 40), scope(10, 20)];
+        // The fn's last line, 20, is two rows under its slot, then one and
+        // a half, then at the slot below it.
+        assert_eq!(pinned(&scopes, 17., MOST), vec![(0, 0.), (10, 1.)]);
+        assert_eq!(pinned(&scopes, 18.5, MOST), vec![(0, 0.), (10, 0.5)]);
+        assert_eq!(pinned(&scopes, 19., MOST), vec![(0, 0.)]);
+    }
+
+    #[test]
+    fn folded_lines_count_as_the_rows_they_take() {
+        // Lines 3..9 folded into line 3's row.
+        let row_of = |line: usize| if line > 9 { line - 6 } else { line.min(3) };
+        assert_eq!(lines(&[scope(2, 30)], 4., row_of, MOST), vec![(2, 0.)]);
     }
 
     #[test]
     fn scopes_on_one_line_pin_it_once() {
         let scopes = [scope(3, 30), scope(3, 20)];
-        assert_eq!(lines(&scopes, 8, MOST), vec![3]);
+        assert_eq!(pinned(&scopes, 8., MOST), vec![(3, 0.)]);
     }
 
     #[test]
-    fn a_diff_pins_the_hunk_it_is_in_once_its_line_is_gone() {
+    fn a_diff_pins_the_hunk_it_is_in_until_the_next_pushes_it_out() {
         let rows = [true, false, false, true, false, false];
-        let hunk_at = |top| hunk(rows.iter().copied(), top);
-        assert_eq!(hunk_at(0), None);
-        assert_eq!(hunk_at(2), Some(0));
-        assert_eq!(hunk_at(3), None);
-        assert_eq!(hunk_at(5), Some(3));
+        let hunk_at = |scrolled| hunk(rows.iter().copied(), scrolled);
+        assert_eq!(hunk_at(0.), None);
+        assert_eq!(hunk_at(1.), Some((0, 0.)));
+        assert_eq!(hunk_at(2.5), Some((0, -0.5)));
+        assert_eq!(hunk_at(3.), None);
+        assert_eq!(hunk_at(5.), Some((3, 0.)));
     }
 }
