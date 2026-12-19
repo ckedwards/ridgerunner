@@ -460,12 +460,15 @@ impl PageView {
 
     fn render_prompt(&self, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
         let prompt = self.prompt.as_ref()?;
+        let p = Palette::get(cx);
         let button = |label: &'static str| {
             div()
                 .px_3()
                 .py_1()
                 .rounded_md()
-                .bg(rgb(0x3a3d41))
+                .border_1()
+                .border_color(p.border)
+                .hover(|s| s.bg(p.hover))
                 .cursor_pointer()
                 .child(label)
         };
@@ -476,14 +479,11 @@ impl PageView {
             .flex_col()
             .gap_3()
             .rounded_lg()
-            .bg(rgb(0x252526))
+            .bg(p.raised)
+            .text_color(p.text)
             .border_1()
-            .border_color(rgb(0x454545))
-            .child(
-                div()
-                    .text_color(rgb(0xeeeeee))
-                    .child(prompt.title().to_string()),
-            );
+            .border_color(p.border)
+            .child(div().text_color(p.bright).child(prompt.title().to_string()));
         match prompt {
             passkey::Prompt::Choice {
                 options, selected, ..
@@ -495,7 +495,7 @@ impl PageView {
                             .py_1()
                             .rounded_md()
                             .cursor_pointer()
-                            .when(index == *selected, |d| d.bg(rgb(0x094771)))
+                            .when(index == *selected, |d| d.bg(p.select))
                             .child(option.clone())
                             .on_mouse_down(
                                 MouseButton::Left,
@@ -512,13 +512,16 @@ impl PageView {
             passkey::Prompt::Pin { pin, .. } => {
                 card = card.child(
                     div()
+                        .flex()
+                        .items_center()
                         .px_2()
                         .py_1()
                         .rounded_md()
-                        .bg(rgb(0x1e1e1e))
+                        .bg(p.bg)
                         .border_1()
-                        .border_color(rgb(0x007acc))
-                        .child(format!("{}▏", "•".repeat(pin.chars().count()))),
+                        .border_color(p.accent)
+                        .child("•".repeat(pin.chars().count()))
+                        .child(div().w(px(7.)).h(px(16.)).ml(px(1.)).bg(p.cursor)),
                 );
             }
             _ => {}
@@ -659,13 +662,49 @@ fn bgra_image(store: &host::Mapping) -> RenderImage {
     RenderImage::new(vec![image::Frame::new(buffer)])
 }
 
+/// The colors of what the view draws itself, its passkey prompt and its
+/// errors: the app's theme, which the app sets.
+#[derive(Clone, Copy)]
+pub struct Palette {
+    pub bg: gpui::Hsla,
+    pub raised: gpui::Hsla,
+    pub hover: gpui::Hsla,
+    pub border: gpui::Hsla,
+    pub text: gpui::Hsla,
+    pub bright: gpui::Hsla,
+    pub accent: gpui::Hsla,
+    pub select: gpui::Hsla,
+    pub error: gpui::Hsla,
+    /// A prompt's cursor.
+    pub cursor: gpui::Hsla,
+}
+
+impl gpui::Global for Palette {}
+
+impl Palette {
+    fn get(cx: &App) -> Self {
+        cx.try_global::<Self>().copied().unwrap_or(Self {
+            bg: rgb(0x1e1e1e).into(),
+            raised: rgb(0x252526).into(),
+            hover: rgb(0x3a3d41).into(),
+            border: rgb(0x454545).into(),
+            text: rgb(0xcccccc).into(),
+            bright: rgb(0xeeeeee).into(),
+            accent: rgb(0x007acc).into(),
+            select: rgb(0x094771).into(),
+            error: rgb(0xcc6666).into(),
+            cursor: rgb(0xeeeeee).into(),
+        })
+    }
+}
+
 impl Render for PageView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         if let Some(error) = &self.error {
             return div()
                 .size_full()
                 .p(px(24.))
-                .text_color(rgb(0xcc6666))
+                .text_color(Palette::get(cx).error)
                 .child(error.clone())
                 .into_any_element();
         }

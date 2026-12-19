@@ -15,7 +15,7 @@ pub mod webdriver;
 
 use std::path::PathBuf;
 
-pub use view::{Engine, PageEvent, PageView};
+pub use view::{Engine, PageEvent, PageView, Palette};
 
 /// The Ladybird install: `LADYBIRD_DIR`, else the newest complete one in the
 /// build script's cache.
