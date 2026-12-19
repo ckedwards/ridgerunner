@@ -1,7 +1,7 @@
 # Ridgerunner: initial design
 
-Status: first three spikes done (`experiments/terminal/`, `experiments/editor/`,
-`experiments/browser/`, the last on Linux only), nothing else built yet · Started 2026-12-18
+Status: spikes 1 to 6 done (in `experiments/`, the browser on Linux only), the window mocked
+up (on the `test/mockups` branch), the app not built yet · Started 2026-12-18
 
 A ridgerunner walks a stretch of the Appalachian Trail, keeps watch over it, and helps hikers along.
 This app does the same for coding agents working in their own worktrees.
@@ -9,7 +9,7 @@ This app does the same for coding agents working in their own worktrees.
 ## What it is
 
 A lightweight desktop app for running and supervising coding agents across many workspaces,
-which it calls trails.
+each with one or more runs: an agent in its own checkout or worktree.
 It is inspired by Herdr, but shaped around one person's workflow: terminals for agents, a fast
 read-first code and diff viewer, good markdown rendering, and a browser for pull requests, all in
 one window.
@@ -21,13 +21,13 @@ one window.
 - **Code viewer and editor:** folder explorer, syntax highlighting, a clear view of what
   changed, and modest editing by 1.0.
 - **Markdown that looks right:** GitHub-flavoured markdown, tables, task lists, mermaid, live reload.
-- **The pull request in the app:** each trail's pushed code, reviewed on GitHub's own page
+- **The pull request in the app:** each run's pushed code, reviewed on GitHub's own page
   in a browser tab.
-- **Trails as the unit of work:** a new trail opens a folder or a container as it is, or a new
-  worktree from it.
-- **Picks up where it left off:** a restart reopens the trails, their tabs and the agents'
+- **Workspaces and runs:** a workspace opens a folder, on this machine or an SSH host, a
+  devcontainer or a container; a run is an agent in it, in its checkout or a new worktree.
+- **Picks up where it left off:** a restart reopens the workspaces, their runs and tabs and the agents'
   conversations as they were.
-- **Light on resources:** an idle app with ten trails should cost close to nothing.
+- **Light on resources:** an idle app with ten runs should cost close to nothing.
 
 ## Principles
 
@@ -58,51 +58,78 @@ checkpoints, and notes.
 ## Layout
 
 ```
-┌──────────┬─────────────────────────────────────────────────────────┐
-│ Trails   │ [ agent ] [ shell ] [ changes ] [ PR #42 ] [ + ]        │
-│          ├──────────────┬─────────────────────────┬────────────────┤
-│ ▸ api    │ Files        │                         │ agent        ◂ │
-│ ▾ web    │ ▾ src        │  active tab content:    │                │
-│   feat/x●│   M app.rs   │  terminal · file ·      │ the same agent │
-│   fix/y  │   A new.rs   │  diff · markdown ·      │ terminal as    │
-│ ▸ infra  │   D old.rs   │  browser                │ the first tab, │
-│          │              │                         │ collapsible    │
-│ [+ trail]│[changed only]│                         │                │
-└──────────┴──────────────┴─────────────────────────┴────────────────┘
+┌────────────────────────────────────────────────────────────────────────┐
+│ Overview ② │ ridgerunner ① │   api ①   │    web    │ dotfiles │   +    │
+├────────────────────────────────────────────────────────────────────────┤
+│ ● feat/changes-tree   ● fix/term-resize   ● docs/mockups   ○ master  + │
+├──────────────────────────────────────────────────────┬─────────────────┤
+│ [ changes ] [ shell ] [ README.md ] [ PR #42 ] [ + ] │ agent         ⇥ │
+├──────────────┬───────────────────────────────────────┤                 │
+│ ▾ src        │                                       │ the run's agent │
+│   M app.rs   │  active tab: changes · terminal ·     │ terminal,       │
+│   A new.rs   │  file · markdown · browser            │ collapsible     │
+│   D old.rs   │                                       │                 │
+└──────────────┴───────────────────────────────────────┴─────────────────┘
 ```
 
-- **Vertical tabs** on the left: one per trail, grouped by repository.
-- **Horizontal tabs** inside a trail: the agent first, then terminals, files, the changes view
-  and browser pages.
-- **Agent sidebar** on the right of every tab but the agent's own, collapsible.
+- **Workspace tabs** in the title bar, one per workspace, as macOS draws a window's native
+  tabs. A number counts the runs that need you; a green dot means one finished since you last
+  looked. Nothing else, to keep it quiet.
+- **The overview** is the first tab: every run in every workspace, sorted into needs you,
+  done, working and idle.
+- **The run strip** under the workspace tabs: each run's state and branch. A workspace with one
+  run has no strip.
+- **The run's tabs:** terminals, files, the changes view and browser pages.
+- **The agent sidebar** on the right of every tab, collapsible. The agent is not a tab.
+- **Run states are small, still dots,** as in Herdr: needs you, the only one that stands out;
+  working; done, until you look; and idle. No spinner, and no failed state: an agent stops or
+  waits, and failing tests show on the pull request's checks.
 
-## Trails
+The mockups these came from, with the variants not chosen, are on the `test/mockups` branch.
 
-A trail is a workspace: a host plus a path, usually one git worktree, with its agent, terminals,
-files and browser pages. The host is local, an SSH target, or a container.
+## Workspaces and runs
 
-### Opening a trail
+A workspace is a host and a path: a folder on this machine or an SSH host, opened plain or in
+its devcontainer, or a running container. A run is an agent working in it, in the workspace's
+checkout as it is or in a new worktree on a branch of its own, with its terminals, files and
+browser pages. A small project has one run; a main project has several.
 
-A new trail asks two things:
+### Adding a workspace
 
-1. **Where:** a folder, on this machine or an SSH host; a devcontainer; or a plain running
-   container.
-2. **How:** open it as it is, or create a new worktree from its current commit, on a new branch.
+One field, for a path, `host:path` on an SSH host, or a container's name, over a list of the
+recent places on every machine and the running containers. The app looks at what is there:
 
-- **A new worktree from a devcontainer** gets a container of its own, as in
+- **A folder with a devcontainer** asks whether to open in its devcontainer or as a plain
+  folder.
+- **A git repository without one** opens as a plain folder. A folder that isn't a repository
+  opens as it is, with no worktrees.
+- **A running container** opens as it is.
+
+Adding a workspace goes on to starting its first run, as a workspace without one is empty.
+
+### Starting a run
+
+A run starts in the workspace whose tab is open, from a dialog of two pages:
+
+1. **Setup:** a new worktree from a branch, and the new branch's name; or the checkout as it is.
+2. **Credentials,** only when the run gets a new container, that is a new worktree in a
+   devcontainer workspace: whether Claude Code there uses the host's sign-in or signs in
+   itself, and whether to forward the host's SSH agent and share its `gh` sign-in. The answers
+   start from the defaults in settings: sign-in shared, the SSH agent on, `gh` off.
+
+- **A new worktree in a devcontainer workspace** gets a container of its own, as in
   [Containers](#containers).
-- **A plain container only opens as it is.** A worktree made inside it would share the container
-  with the trail it came from, and the design keeps one container per worktree.
+- **A plain container's workspace has one run,** as it is. A worktree made inside it would
+  share the container with the run it came from, and the design keeps one container per
+  worktree.
 
 ### The agent
 
-- **One agent per trail,** for now, to keep the scope small. More agents means more trails, each
-  in its own worktree.
-- **The first tab is the agent.** Every other tab shows it as a collapsible sidebar: the same
-  terminal, moved, not a second one.
+- **One agent per run.** More agents means more runs, each in its own worktree.
+- **A sidebar, not a tab:** the agent's terminal is on the right of every tab, and collapses.
 - **The app starts the agent** itself, rather than it being typed into a shell, so it knows how
   to resume it. Claude Code comes first; each other agent needs its own way to resume.
-- **The agent can drive the trail's browser tabs,** as in
+- **The agent can drive the run's browser tabs,** as in
   [The agent and the browser](#the-agent-and-the-browser).
 
 ### Restoring after a restart
@@ -110,7 +137,8 @@ A new trail asks two things:
 Closing the app loses nothing, because the daemon keeps terminals and agents running. After the
 machine or the daemon restarts, the app reopens everything as it was:
 
-- **Layout:** the trails, their tabs, the sidebar's state, and each browser tab's page.
+- **Layout:** the workspaces, their runs and tabs, the sidebar's state, and each browser tab's
+  page.
 - **Agent conversations:** the app starts Claude Code with a session ID of its own choosing
   (`--session-id <uuid>`) and keeps it, and a restore runs `claude --resume <uuid>`. Both flags
   are in Claude Code 2.1.337.
@@ -118,7 +146,7 @@ machine or the daemon restarts, the app reopens everything as it was:
   libghostty's snapshots can save and restore it.
 - **Commands that were running,** such as a dev server or a test run, can't be resumed: they show
   as ended, with a way to run them again.
-- **When:** a trail resumes when it is first shown, by the first of the
+- **When:** a run resumes when it is first shown, by the first of the
   [resource rules](#resource-rules).
 
 ## Stack
@@ -176,7 +204,7 @@ flowchart LR
 
 ### The daemon (`ridged`)
 
-One small static binary runs wherever a trail lives. The app never touches a trail directly, so local and remote share a single code path.
+One small static binary runs wherever a workspace lives. The app never touches a workspace directly, so local and remote share a single code path.
 
 - **Owns:** file reads, writes and listings, file watching, git queries, PTYs, and later
   language servers.
@@ -218,7 +246,7 @@ Devcontainers are the main case; plain docker and podman containers are also sup
 - **Remote hosts:** the same steps run over `ssh` on the machine that owns the container.
 - **Cost of this approach:** the `devcontainer` CLI needs Node on whichever machine runs it.
 - **SSH is the fallback:** anything the container integration does not handle can still be
-  reached as an SSH trail.
+  reached as an SSH workspace.
 
 Worktrees and containers: **one container per worktree.**
 
@@ -226,25 +254,25 @@ Worktrees and containers: **one container per worktree.**
   as its workspace folder. Coder's Mux and the devcontainer-wt project work the same way.
 - **Why:** isolating each agent is the point of worktrees, and a devcontainer is built around
   one checkout. A shared container would mean shared ports, processes and dependencies.
-- **Keeping it light:** a container runs while its trail is open, and build caches are shared
+- **Keeping it light:** a container runs while its workspace is open, and build caches are shared
   through volumes. Idle containers are neither paused nor stopped: an idle one used about 0.25%
   of a core and 80 MB with `ridged`, a shell and Claude Code in it, so pausing would save almost
   nothing, as a paused container keeps its memory; and stopping one, the only way to free that
   memory, ends its terminals. Revisited if daily use shows memory piling up.
-- **Claude Code's sign-in:** a new container has none. When the app makes one, it asks whether
-  to share the host's sign-in with it, yes or no, with "remember this decision" to apply the
-  answer to every container from then on. A setting changes the remembered answer.
-- **Pushing:** a new container has no credentials for the repository's remote. By default the
-  app forwards the host's SSH agent into it, so git there pushes with the user's keys, which
-  stay on the host. Sharing the host's `gh` sign-in is the other option, a setting, for `gh`
-  itself and HTTPS remotes.
+- **Claude Code's sign-in:** a new container has none. The second page of
+  [starting a run](#starting-a-run) asks whether to share the host's sign-in with it, starting
+  from a setting.
+- **Pushing:** a new container has no credentials for the repository's remote. The same page
+  asks whether to forward the host's SSH agent into it, so git there pushes with the user's
+  keys, which stay on the host: on by default. Sharing the host's `gh` sign-in, for `gh` itself
+  and HTTPS remotes, is the other option, off by default.
 - **Git inside the container:** a worktree's `.git` file points at the main repository by
   absolute path. The main repository's git directory, found with
   `git rev-parse --git-common-dir`, is mounted at that same path so git resolves it. Not the
   CLI's `--mount-git-worktree-common-dir`: it needs worktrees with relative paths, which set a
   repository-wide extension that git before 2.48 refuses, for every worktree. The official
   language images have git 2.47.
-- **Worktrees are locked:** in a container, other trails' worktrees aren't mounted and look
+- **Worktrees are locked:** in a container, other runs' worktrees aren't mounted and look
   missing to git, so a `git worktree prune` there would delete their metadata. The app makes
   each worktree with `git worktree add --lock`.
 - **No root writes to the shared repository:** under rootful Docker, a container running as root
@@ -275,10 +303,10 @@ my normal browser") can stand in on any platform where Ladybird is not ready.
 
 ### The agent and the browser
 
-The agent can use its trail's browser tabs, as agents in VS Code can use its integrated browser:
+The agent can use its run's browser tabs, as agents in VS Code can use its integrated browser:
 to check a page it is building, or read one it needs.
 
-- **Through tools the app provides:** the app runs an MCP server for each trail, and starts the
+- **Through tools the app provides:** the app runs an MCP server for each run, and starts the
   agent connected to it. Its tools open a page, read it, take a screenshot, click and type, and
   read the console.
 - **Driving the engine:** through Ladybird's own WebDriver, unmodified, as
@@ -289,7 +317,7 @@ to check a page it is building, or read one it needs.
 - **A separate profile:** tabs the agent drives have no GitHub sign-in, so it cannot approve,
   comment or merge as the user. Pull request tabs keep the user's session. A separate host is
   needed anyway: every view in a host becomes a WebDriver window.
-- **Remote trails:** a page served inside one is out of the browser's reach until port
+- **Remote workspaces:** a page served inside one is out of the browser's reach until port
   forwarding, which comes after 1.0.
 
 ## Terminals
@@ -332,16 +360,16 @@ One toggle, three comparisons:
 
 ## Pull requests
 
-The aim is to review a trail's pushed code as GitHub shows it: the diff, review comments,
+The aim is to review a run's pushed code as GitHub shows it: the diff, review comments,
 checks and, for a stack, its place in the stack.
 
 - **GitHub's page, not a copy of it:** the pull request opens in a browser tab. Review threads,
   suggestions and stack controls are GitHub's, so they stay current without work here.
-- **One page per tab:** a browser tab is one of the trail's tabs, beside its terminals and files.
+- **One page per tab:** a browser tab is one of the run's tabs, beside its terminals and files.
   Following a link stays in that tab; a link that asks for a new window opens another tab in the
-  trail.
-- **What the app adds:** it finds the pull request for the trail's branch, shows its review
-  and check state in the sidebar, and opens it with one action.
+  run.
+- **What the app adds:** it finds the pull request for the run's branch, shows its review
+  and check state on the run, and opens it with one action.
 - **Right base for local changes:** the changes view's Branch mode compares against the pull
   request's base, which in a stack is the branch below, not the trunk.
 - **Hands off the branches:** the app never rebases, restacks or merges. That stays with
@@ -390,7 +418,7 @@ rope data structure.
 The shell itself will be cheap. The real costs are browser pages, language servers and the
 agents, so the rules target those:
 
-1. Nothing loads for a trail that is not on screen.
+1. Nothing loads for a run that is not on screen.
 2. Hidden browser tabs are discarded and reloaded on return.
 3. Language servers are opt-in and shut down when idle.
 4. File trees and diffs are fetched lazily and virtualised.
@@ -405,11 +433,11 @@ known-quantity work.
 |---|---|---|---|
 | 1 | GPUI window with a libghostty-vt terminal running a coding agent | The terminal is good enough to live in | Our renderer: font shaping, wide characters, emoji, input methods, images |
 | 2 | Open, highlight and edit a large file in a candidate editor component | We can reuse an editor under a permissive licence | Nothing fits, and we write our own |
-| 3 | A trail's pull request, signed in, as a Ladybird tab, Linux then macOS; the agent driving a tab | The browser is viable on both platforms, and the agent can use it | Alpha engine, no stable embedding API, roughly an hour to build, macOS path untested by zgx; WebDriver with our embedding |
-| 4 | `ridged` over SSH and container stdio: file tree, git status, one PTY | Remote trails feel local | Latency and reconnect behaviour |
+| 3 | A run's pull request, signed in, as a Ladybird tab, Linux then macOS; the agent driving a tab | The browser is viable on both platforms, and the agent can use it | Alpha engine, no stable embedding API, roughly an hour to build, macOS path untested by zgx; WebDriver with our embedding |
+| 4 | `ridged` over SSH and container stdio: file tree, git status, one PTY | Remote workspaces feel local | Latency and reconnect behaviour |
 | 5 | Open a devcontainer project in a new worktree and run an agent inside it | The main container case works end to end | Git resolving the worktree inside the container |
 | 6 | Changes view with the three modes and the "changed only" filter | The core review loop | Large repositories |
-| 7 | Markdown view, trail and tab layout with the agent sidebar, the new-trail flow, restoring after a restart | The app is usable day to day | — |
+| 7 | Markdown view; workspace tabs, the run strip and the agent sidebar; adding workspaces and starting runs; restoring after a restart | The app is usable day to day | — |
 | 8 | Full editing, with reload and conflict handling | 1.0 | Agents changing files mid-edit |
 
 After 1.0:
@@ -518,7 +546,7 @@ What it learned about using the editor:
 
 ### The third spike
 
-A trail's pull request, signed in, as a Ladybird page in a GPUI window, and the agent driving a
+A run's pull request, signed in, as a Ladybird page in a GPUI window, and the agent driving a
 page. It is in `experiments/browser/`, and its README has the measurements. On 2026-12-18, on
 Linux only; macOS is skipped, to be tried later on a Mac.
 
@@ -576,8 +604,8 @@ A devcontainer project in a new worktree, with a container of its own, and Claud
 It is in `experiments/devcontainer/`, and its README has the measurements. On 2026-12-18, on
 Linux, with rootful Docker and rootless Podman, and the `devcontainer` CLI 0.93.0.
 
-- **It works end to end:** Claude Code, in the trail's terminal inside the container, changed a
-  file and committed. On the host the commit was on the trail's branch, and the repository was
+- **It works end to end:** Claude Code, in the run's terminal inside the container, changed a
+  file and committed. On the host the commit was on the run's branch, and the repository was
   intact and still the user's.
 - **Git resolves the worktree** with the main repository's git directory mounted at its host
   path, on images with old git and new. The CLI's own option breaks the repository for git
@@ -593,7 +621,7 @@ Linux, with rootful Docker and rootless Podman, and the `devcontainer` CLI 0.93.
 
 The changes view's three modes and the "changed only" filter, on Linux. It is in
 `experiments/changes/`, and its README has the measurements. On 2026-12-18, on Linux, with
-git 2.56.1, in a worktree of a Linux clone of 97,401 files, left as an agent leaves a trail.
+git 2.56.1, in a worktree of a Linux clone of 97,401 files, left as an agent leaves a run.
 
 - **Large repositories are fine:** a mode's changes and the whole tree in about 80 ms on Linux;
   a file's diff in about 13 ms, 38 ms for 67,292 lines.
@@ -601,7 +629,7 @@ git 2.56.1, in a worktree of a Linux clone of 97,401 files, left as an agent lea
   every mode. The untracked cache didn't help. Running the three git commands at once rather than
   in turn took Branch mode from 164 ms to 82.
 - **A far base costs the merge-base:** two years of Linux behind took 1.6 s without a
-  commit-graph and 98 ms with one. A trail's branch is usually near its base: 50 commits back
+  commit-graph and 98 ms with one. A run's branch is usually near its base: 50 commits back
   took 55 ms without one.
 - **The window keeps up:** both lists draw only the rows on screen, so 70,399 changed files and
   a 67,292-line diff scroll like a few.
@@ -614,6 +642,10 @@ git 2.56.1, in a worktree of a Linux clone of 97,401 files, left as an agent lea
    system webview can also be a tab, with less risk but a second engine to support. The browser
    spike decides: Ladybird on both if its macOS path works, the system webview on macOS if not.
    The spike skipped macOS, to be tried later on a Mac.
+
+2. **How the app gets your attention** when a run that isn't on screen needs you. The tab's
+   count and the overview show it once you look; a notification, a sound, or a badge on the
+   app's icon is still to decide.
 
 GitHub sign-in, once an open question here, works in the embedded view, with an authenticator
 code or a passkey: see [the third spike](#the-third-spike).
@@ -713,6 +745,14 @@ one 908-byte version from January 2021, a library only, with no command and no r
 | 2026-12-18 | Containers push through the host's SSH agent, forwarded, by default; sharing the `gh` sign-in is the other option |
 | 2026-12-18 | Sharing Claude Code's sign-in with a container is asked, yes or no, with "remember this decision", and is a setting |
 | 2026-12-18 | `ridged` builds and keeps the changes view's tree; the app gets the changed paths, and a folder's children as it opens |
+| 2026-12-19 | Trails are replaced by workspaces and runs: a workspace is a host and a path, a run an agent in its checkout or a new worktree |
+| 2026-12-19 | Workspaces are tabs in the title bar, each with a count of runs that need you; an overview of every run is the first tab |
+| 2026-12-19 | A workspace's runs are a strip under its tab, hidden when it has one run |
+| 2026-12-19 | The agent is a collapsible sidebar on every tab, not a tab of its own |
+| 2026-12-19 | Run states are still dots: needs you, working, done until looked at, and idle; no spinner, no failed state |
+| 2026-12-19 | A run starts from a dialog in its workspace: setup, then credentials when it gets a new container |
+| 2026-12-19 | A new container's credentials are asked on the new run's second page, from defaults in settings, with no "remember this decision" |
+| 2026-12-19 | Adding a workspace is one field for the place; the app finds a devcontainer or a container from what is there |
 
 ## References
 
