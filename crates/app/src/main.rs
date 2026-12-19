@@ -73,7 +73,7 @@ fn main() {
         .with_assets(look::Assets)
         .run(move |cx: &mut App| {
             gpui_kit::init(cx);
-            file::bind_keys(cx);
+            bind_keys(cx);
             theme::load_fonts(cx);
             // The window applies the setting; this is for until it opens.
             let theme = Theme::for_appearance(state.theme, cx.window_appearance());
@@ -94,4 +94,62 @@ fn main() {
             cx.on_window_closed(|cx, _| cx.quit()).detach();
             cx.activate(true);
         });
+}
+
+/// The app's key bindings, after the editor crate's, which they override.
+fn bind_keys(cx: &mut App) {
+    file::bind_keys(cx);
+    term::bind_keys(cx);
+    browser::bind_keys(cx);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gpui::TestAppContext;
+    use std::sync::Mutex;
+    use term::{Colors, Pty, Rgb, TerminalView};
+
+    #[derive(Default)]
+    struct Typed(Mutex<Vec<u8>>);
+
+    impl Pty for Typed {
+        fn input(&self, bytes: &[u8]) {
+            self.0.lock().unwrap().extend_from_slice(bytes);
+        }
+        fn resize(&self, _: u16, _: u16) {}
+        fn size(&self) -> (u16, u16) {
+            (80, 24)
+        }
+    }
+
+    /// Tab and Shift+Tab reach the program, for completion, rather than the
+    /// editor's root moving the focus with them.
+    #[gpui::test]
+    fn tab_reaches_the_terminal(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            bind_keys(cx);
+        });
+        let typed = Arc::new(Typed::default());
+        let pty = typed.clone();
+        let black = Rgb { r: 0, g: 0, b: 0 };
+        let colors = Colors {
+            foreground: black,
+            background: black,
+            cursor: black,
+            ansi: [black; 16],
+            dark: true,
+        };
+        let terminal = std::cell::RefCell::new(None);
+        let (_, cx) = cx.add_window_view(|window, cx| {
+            let view = cx.new(|cx| TerminalView::new(pty, colors, cx).unwrap());
+            *terminal.borrow_mut() = Some(view.clone());
+            gpui_kit::base::Root::new(view, window, cx)
+        });
+        let terminal = terminal.into_inner().unwrap();
+        cx.update(|window, cx| window.focus(&terminal.read(cx).focus.clone(), cx));
+        cx.simulate_keystrokes("tab shift-tab");
+        assert_eq!(&*typed.0.lock().unwrap(), b"\t\x1b[Z");
+    }
 }

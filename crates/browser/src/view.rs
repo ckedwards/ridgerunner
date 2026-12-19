@@ -721,6 +721,7 @@ impl Render for PageView {
             .id("page")
             .relative()
             .size_full()
+            .key_context(crate::KEY_CONTEXT)
             .track_focus(&self.focus)
             .on_any_mouse_down(cx.listener(Self::mouse_down))
             .on_mouse_up(MouseButton::Left, cx.listener(Self::mouse_up))

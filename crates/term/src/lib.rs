@@ -7,10 +7,24 @@
 mod keys;
 mod view;
 
+use gpui::{App, KeyBinding, NoAction};
 use libghostty_vt::{Terminal, color::Palette};
 
 pub use libghostty_vt::color::Rgb;
 pub use view::{SYMBOLS_FONT, TERM, TerminalView, font_family, set_scrollback_lines};
+
+/// The key context a terminal's keys are bound in.
+pub const KEY_CONTEXT: &str = "Terminal";
+
+/// Keeps Tab and Shift+Tab for the program in the terminal, for completion
+/// among others: the editor's root binds them to move the focus, and a
+/// binding runs before the terminal's key handler.
+pub fn bind_keys(cx: &mut App) {
+    cx.bind_keys([
+        KeyBinding::new("tab", NoAction, Some(KEY_CONTEXT)),
+        KeyBinding::new("shift-tab", NoAction, Some(KEY_CONTEXT)),
+    ]);
+}
 
 /// Where a terminal's input goes, and the size it was last given.
 pub trait Pty: Send + Sync + 'static {

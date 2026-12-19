@@ -1162,6 +1162,7 @@ impl Render for TerminalView {
         let focus = self.focus.clone();
         div()
             .size_full()
+            .key_context(crate::KEY_CONTEXT)
             .track_focus(&self.focus)
             .cursor(CursorStyle::IBeam)
             .on_key_down(cx.listener(Self::key_down))

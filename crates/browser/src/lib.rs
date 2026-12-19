@@ -15,7 +15,22 @@ pub mod webdriver;
 
 use std::path::PathBuf;
 
+use gpui::{App, KeyBinding, NoAction};
+
 pub use view::{Engine, PageEvent, PageView, Palette};
+
+/// The key context a page's keys are bound in.
+pub const KEY_CONTEXT: &str = "Page";
+
+/// Keeps Tab and Shift+Tab for the page, to move between its fields: the
+/// editor's root binds them to move the focus, and a binding runs before the
+/// page's key handler.
+pub fn bind_keys(cx: &mut App) {
+    cx.bind_keys([
+        KeyBinding::new("tab", NoAction, Some(KEY_CONTEXT)),
+        KeyBinding::new("shift-tab", NoAction, Some(KEY_CONTEXT)),
+    ]);
+}
 
 /// The Ladybird install: `LADYBIRD_DIR`, else the newest complete one in the
 /// build script's cache.
