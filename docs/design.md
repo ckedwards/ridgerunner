@@ -422,6 +422,13 @@ One toggle, three comparisons:
   of kilobytes.
 - **One look is three git commands at once:** the mode's `git diff --name-status`, after
   `git merge-base` in Branch mode; the untracked files; and the tracked files, for the tree.
+  `git diff --numstat` runs beside the first, for the lines added and removed.
+- **A tab of the run's, first among them:** the mode bar on top, then the tree beside the
+  selected file's diff, as in the mockups. Up and Down go through the changed files; 1, 2 and 3
+  switch modes; C switches "changed only". A double click, or "Open ›" over a diff, opens the
+  file in a tab.
+- **On the workspace's host,** even for a run in a container: the worktree is the same folder,
+  and git on the host reaches it as quickly.
 
 ## Pull requests
 
@@ -832,6 +839,7 @@ one 908-byte version from January 2021, a library only, with no command and no r
 | 2026-12-19 | A container run's container is brought up again at each launch; only the second page's answers are saved |
 | 2026-12-19 | Checkout runs in a devcontainer workspace share the checkout's container, with the default answers |
 | 2026-12-19 | Closing a run asks whether to keep or remove its worktree, with its uncommitted changes shown and a box to remember the answer; a remembered removal still asks for a worktree with changes |
+| 2026-12-19 | The changes view is the run's first tab, its tree beside the diff, as in the mockups; git for it runs on the workspace's host |
 | 2026-12-19 | Containers share one Claude Code sign-in, in a volume, not the host's: copying its credentials is discouraged, and macOS keeps them in the Keychain. Rejected: a `setup-token` token kept by the app |
 
 ## References
