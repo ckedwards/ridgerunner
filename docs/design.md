@@ -227,8 +227,12 @@ Worktrees and containers: **one container per worktree.**
 - **Why:** isolating each agent is the point of worktrees, and a devcontainer is built around
   one checkout. A shared container would mean shared ports, processes and dependencies.
 - **Keeping it light:** a container stops when its trail is idle, and build caches are
-  shared through volumes. Stopping a container ends its terminals, so what idle means is still
-  open: see [To verify](#to-verify).
+  shared through volumes. Idle means no agent running in the container and the trail not
+  selected for a while: how long is a setting, in minutes or hours. Stopping a container ends
+  its terminals too, so anything else running in one, such as a dev server, stops with it.
+- **Claude Code's sign-in:** a new container has none. When the app makes one, it asks whether
+  to share the host's sign-in with it, yes or no, with "remember this decision" to apply the
+  answer to every container from then on. A setting changes the remembered answer.
 - **Git inside the container:** a worktree's `.git` file points at the main repository by
   absolute path. The main repository's git directory, found with
   `git rev-parse --git-common-dir`, is mounted at that same path so git resolves it. Not the
@@ -572,8 +576,7 @@ Linux, with rootful Docker and rootless Podman, and the `devcontainer` CLI 0.93.
   CLI's relative worktrees.
 - **Fast once built:** a new worktree's container in 3 s, 48 s the first time while the image
   and features build; a stopped one back in 0.5 s.
-- **Still open:** what idle means when stopping a container ends its terminals, sharing Claude
-  Code's sign-in with containers, and pushing from inside one.
+- **Still open:** pushing from inside a container.
 
 ## Open questions
 
@@ -582,11 +585,6 @@ Linux, with rootful Docker and rootless Podman, and the `devcontainer` CLI 0.93.
    system webview can also be a tab, with less risk but a second engine to support. The browser
    spike decides: Ladybird on both if its macOS path works, the system webview on macOS if not.
    The spike skipped macOS, to be tried later on a Mac.
-
-2. **Does Claude Code's sign-in reach a trail's container?** Each container starts without one,
-   so with one container per worktree, every new trail asks again. The app could share the
-   host's sign-in with each container, which puts the credentials inside every container an
-   agent runs in.
 
 GitHub sign-in, once an open question here, works in the embedded view, with an authenticator
 code or a passkey: see [the third spike](#the-third-spike).
@@ -611,9 +609,9 @@ one 908-byte version from January 2021, a library only, with no command and no r
 - The name is free on GitHub. On crates.io, `ridgerunner` is free; only `ridge` and `ridge-core`
   exist (checked 2026-12-18). A web search found no dev tool called Ridgerunner. RidgeRun is an
   unrelated embedded-Linux company.
-- When a trail's container counts as idle, as stopping it ends its terminals and agent: when
-  nothing runs in any of them, or always, with the agent resumed after.
 - How an agent in a container pushes: it has none of the host's credentials for a remote.
+- How the host's Claude Code sign-in is shared with a container, and what that exposes there.
+- The default for how long a trail stays unselected before its container stops.
 - Who draws the JetBrains terminal. Their post announcing the move to Ghostty could not be
   fetched, so the claim that they render it themselves is inferred from the library having no renderer.
 - What a full scrollback costs in memory per terminal, to set its default. Not yet measured.
@@ -679,6 +677,8 @@ one 908-byte version from January 2021, a library only, with no command and no r
 | 2026-12-18 | The app makes worktrees locked, so git in another trail's container never prunes them |
 | 2026-12-18 | The app runs `ridged` in a devcontainer as its `remoteUser`, through `docker exec -u` |
 | 2026-12-18 | Under rootful Docker, the app refuses a devcontainer that would write the shared repository as root |
+| 2026-12-18 | A trail's container stops after no agent has run in it and it hasn't been selected for a set time, a setting |
+| 2026-12-18 | Sharing Claude Code's sign-in with a container is asked, yes or no, with "remember this decision", and is a setting |
 
 ## References
 
