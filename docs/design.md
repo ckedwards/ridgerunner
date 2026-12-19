@@ -28,7 +28,7 @@ one window.
 - **Picks up where it left off:** a restart reopens the workspaces, their runs and tabs and the agents'
   conversations as they were.
 - **Light on resources:** an idle app with ten runs should cost close to nothing.
-- **Light and dark:** a light and a dark theme, following the system's setting.
+- **Light and dark:** themes in pairs, a dark one and a light one, following the system's setting.
 
 ## Principles
 
@@ -107,8 +107,23 @@ When a run that isn't on screen needs you, or finishes:
 
 ### Themes
 
-A light theme and a dark one. The app follows the system's setting, and switches when it
-changes; a setting picks light or dark instead.
+Twelve themes, in six pairs of a dark one and a light one. The app follows the system's setting
+within its pair, and switches when it changes; a setting picks light or dark instead.
+
+| Dark | Light |
+|---|---|
+| Dark | Light |
+| Brown Mountain | Sourwood |
+| Black Balsam | Dogwood |
+| Roan | Laurel |
+| Camp Blanket | Gray Wool |
+| High Contrast | High Contrast Light |
+
+- **Where they come from:** the mountains of North Carolina: places, plants and a wool camp
+  blanket. The last pair is high contrast: black and white, with text at 21:1 and lines that
+  can be seen where the others have fills.
+- **Their colors:** in `identity/assets/themes.js`, under the names `Theme` has in the app, and
+  checked for contrast by `identity/scripts/contrast.cjs`.
 
 - **How the app knows:** GPUI reports the window's appearance and its changes: from macOS
   itself, and on Linux from the XDG desktop portal's color scheme. A desktop that states no
@@ -116,9 +131,28 @@ changes; a setting picks light or dark instead.
 - **What a theme covers:** the window, the terminals' palette, code and diff highlighting, and
   markdown. Browser pages are told which one is in use (`prefers-color-scheme`), and a page that
   supports it follows.
-- **Two, not a theme system:** no theme files or editor for them.
+- **Not built yet:** the app has one light theme and one dark one, from before these. Which
+  pair is a setting too, and how the dialog offers it isn't designed.
 
-The mockups these came from, with the variants not chosen, are on the `test/mockups` branch.
+The mockups the first light and dark themes came from, with the variants not chosen, are on the
+`test/mockups` branch.
+
+### The look
+
+The app's look comes from its North Carolina Appalachian roots, and is meant to be
+semi-professional without being corporate: a tool for developers, by one. It is in `identity/`,
+on one page (`identity/index.html`), with the files.
+
+- **Icon:** two R's back to back, one forward and one backward, in white on the morning ridges
+  of the Blue Ridge, in a rounded square.
+- **Badge:** the same letters and ridges in a trail shield, with the name over the top.
+- **Wordmark:** `ridgerunner` in lower case, ending in a blaze-orange cursor.
+- **Type:** National Park for headings, Atkinson Hyperlegible Next for the interface, JetBrains
+  Mono for terminals and code. All are under the SIL Open Font License 1.1, which allows
+  bundling them with the app. The app doesn't bundle them yet.
+- **In the window:** run states stay small still dots; the cursor in the app's own prompts is
+  blaze orange, and a terminal's is the theme's; an empty view shows layered ridges; a theme
+  has one accent, for where you are and what you'd press.
 
 ### Settings
 
@@ -944,6 +978,9 @@ one 908-byte version from January 2021, a library only, with no command and no r
 | 2026-12-19 | WebDriver and its shim are built into the Ladybird install with the host; the shim is a small C++ program, not the spike's Python |
 | 2026-12-19 | The agent's page is a tab of its run, kept while hidden and not restored; closing it ends its WebDriver session |
 | 2026-12-19 | Containers share one Claude Code sign-in, in a volume, not the host's: copying its credentials is discouraged, and macOS keeps them in the Keychain. Rejected: a `setup-token` token kept by the app |
+| 2026-12-19 | Themes come in pairs of a dark and a light one, named for the mountains of North Carolina, with a high-contrast pair: twelve in all, in place of one light and one dark |
+| 2026-12-19 | The app's look is in `identity/`: two R's back to back on the Blue Ridge's morning ridges for the icon, the same in a trail shield for the badge, a wordmark ending in a blaze-orange cursor |
+| 2026-12-19 | National Park for headings, Atkinson Hyperlegible Next for the interface, JetBrains Mono for terminals and code |
 
 ## References
 

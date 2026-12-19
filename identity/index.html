@@ -1,0 +1,154 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Ridgerunner: the identity</title>
+<link rel="stylesheet" href="assets/page.css">
+</head>
+<body class="themed identity">
+
+<header class="bar">
+  <a class="bar-brand" href="#top" aria-label="Ridgerunner"><span id="bar-mark"></span><span id="bar-word"></span></a>
+  <nav class="bar-nav">
+    <a href="#icon">Icon</a>
+    <a href="#shield">Shield</a>
+    <a href="#mono">One color</a>
+    <a href="#wordmark">Wordmark</a>
+    <a href="#colors">Colors</a>
+    <a href="#themes">Themes</a>
+    <a href="#type">Type</a>
+    <a href="#parts">Parts</a>
+    <a href="#files">Files</a>
+  </nav>
+  <div class="bar-themes" id="chips" role="group" aria-label="Theme for this page"></div>
+</header>
+
+<section class="hero" id="top">
+  <div class="hero-scene" id="hero-scene" aria-hidden="true"></div>
+  <div class="wrap hero-text">
+    <p class="eyebrow">The identity · 19 December 2026</p>
+    <h1>Ridgerunner</h1>
+    <p class="lede">What was chosen, on one page: the icon, the shield, the one-color marks, the wordmark, twelve themes, the type and the small parts. Nothing here is in the app yet.</p>
+  </div>
+</section>
+
+<main class="wrap">
+
+<section id="icon">
+  <h2>The icon</h2>
+  <p class="intro">Two R's back to back, one forward and one backward, in white on the morning ridges of the Blue Ridge. The letters are narrow at the top and broad at the foot, with their legs kicked wide and their feet on one line. There is no sun.</p>
+  <div class="id-icon">
+    <figure class="id-big" id="icon-big"></figure>
+    <div class="id-side">
+      <div class="id-sizes" id="icon-sizes"></div>
+      <div class="id-grounds" id="icon-grounds"></div>
+    </div>
+  </div>
+  <ul class="id-rules">
+    <li>Use it whole, on its rounded square, wherever an app's icon goes.</li>
+    <li>It reads as RR down to 32 pixels and is still a clear shape at 16. Below that, or in one color, use the letters alone.</li>
+    <li>Don't put the sun back, recolor the ridges, or set the letters in ink: the feet are lost in the darkest ridge.</li>
+  </ul>
+</section>
+
+<section id="shield">
+  <h2>The shield</h2>
+  <p class="intro">The same letters and ridges in a trail marker: a triangle with bowed sides, with the name centered over the top. The band along the bottom is empty until the app has a second line worth lettering there. It is the badge, for the README and anything printed; the square icon stays the app's icon.</p>
+  <div class="id-icon">
+    <figure class="id-big" id="shield-big"></figure>
+    <div class="id-side">
+      <div class="id-sizes" id="shield-sizes"></div>
+      <div class="id-grounds" id="shield-grounds"></div>
+    </div>
+  </div>
+  <ul class="id-rules">
+    <li>With the name, at 128 pixels and up. Under that, the plain shield: no band, a heavier edge.</li>
+    <li>The lettering is Zilla Slab 700, outlined, so the files need no font.</li>
+    <li>On a dark ground the ink edge disappears and the cream band is the outline. That is fine.</li>
+  </ul>
+</section>
+
+<section id="mono">
+  <h2>In one color</h2>
+  <p class="intro">Three marks for where there is one color to work with: a title bar, a tray, a favicon, a stamp. Each takes the color of the text around it.</p>
+  <div class="id-monos" id="monos"></div>
+  <div class="one id-titlebar" id="mono-bar"></div>
+</section>
+
+<section id="wordmark">
+  <h2>The wordmark</h2>
+  <p class="intro">The name as you type it: lower case, in JetBrains Mono 700, ending in a cursor.</p>
+  <div class="id-lockups" id="lockups"></div>
+  <div class="id-cursor" id="cursor-spec"></div>
+  <ul class="id-rules">
+    <li>The cursor is blaze orange, <code>#e8743b</code>, in every theme and on every ground.</li>
+    <li>It is half a letter's cell wide, a little clear of the last r, and as tall as the line: from the top of the d to the bottom of the g.</li>
+    <li>The letters take the color of the text around them. <code>ridgerunner</code> and <code>ridged</code> are never capitalized.</li>
+  </ul>
+</section>
+
+<section id="colors">
+  <h2>The identity's colors</h2>
+  <p class="intro">These belong to the icon, the shield and the wordmark, and are the same whatever theme the app is in. The ridges run from the far one to the near one.</p>
+  <div class="swatches" id="id-swatches"></div>
+</section>
+
+<section id="themes">
+  <h2>Themes</h2>
+  <p class="intro">Twelve, in six pairs, a dark one beside its light one, so the app can go on following the system's light and dark setting whichever pair it is in. The last pair is high contrast: black and white, with lines you can see where the others have fills. Every color has the name it has in <code>crates/app/src/theme.rs</code>. Click one to put the page in it.</p>
+  <div class="theme-grid" id="theme-grid"></div>
+
+  <h3 class="sub"><span id="current-name"></span> <small id="current-from"></small></h3>
+  <div class="mock-frame" id="big-mock"></div>
+
+  <div class="tokens-head">
+    <h3 class="sub">Its colors</h3>
+    <button class="btn" id="copy-rust" type="button">Copy as Rust</button>
+  </div>
+  <div class="tokens" id="tokens"></div>
+  <div class="ansi" id="ansi"></div>
+  <h3 class="sub">In the changes view <small>These follow the terminal's colors, by the rule in <code>assets/themes.js</code>; nobody picked them one by one.</small></h3>
+  <div class="tokens changes" id="change-tokens"></div>
+  <p class="fine">Contrast is checked by <code>scripts/contrast.cjs</code>. Text on the background is at least 11:1 in every theme, and muted text, the accent and every terminal color that text is written in are at least 4.5:1. In the high-contrast pair text is 21:1, those others are at least 7:1, and every line is at least 3:1.</p>
+</section>
+
+<section id="type">
+  <h2>Type</h2>
+  <p class="intro">Three families, each with one job. All are under the SIL Open Font License, which allows bundling them with the app.</p>
+  <div class="id-type" id="id-type"></div>
+</section>
+
+<section id="parts">
+  <h2>Small parts</h2>
+  <p class="intro">How the look shows up in the window, in the current theme. These follow the layout in <code>docs/design.md</code>; nothing here adds to it.</p>
+  <div class="parts" id="parts-list"></div>
+</section>
+
+<section id="files">
+  <h2>The files</h2>
+  <p class="intro">Everything above is exported to <code>logos/</code> by <code>node scripts/export.cjs</code>. The SVGs are outlines and need no font.</p>
+  <table class="id-files" id="id-files"></table>
+</section>
+
+<section id="open">
+  <h2>Not decided</h2>
+  <ol class="adopt">
+    <li><b>A second line for the app.</b> There isn't one yet, so the shield's bottom band is empty. When there is, that is where it goes.</li>
+    <li><b>How the app offers the themes.</b> Its setting today is System, Light or Dark. With pairs it needs a way to choose the pair too, and that hasn't been designed.</li>
+    <li><b>The fonts in the app.</b> The app draws its interface in the system's font today. Bundling these three is still to do, and to decide.</li>
+  </ol>
+</section>
+
+</main>
+
+<footer class="wrap foot">
+  <p>Open <code>index.html</code> from the folder. <code>README.md</code> says what each file is and how to rebuild the logos.</p>
+</footer>
+
+<script src="assets/themes.js"></script>
+<script src="assets/wordmarks.js"></script>
+<script src="assets/marks.js"></script>
+<script src="assets/page.js"></script>
+</body>
+</html>
