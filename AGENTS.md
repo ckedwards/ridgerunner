@@ -55,3 +55,4 @@ Actions used in `.github/workflows/` are pinned in `.github/workflows/actions.lo
 - Spikes: each is a project of its own in `experiments/<name>/`, committed as `test:` with no scope.
 - The app: Rust and Zig are pinned (`rust-toolchain.toml`, `mise.toml`; Zig builds libghostty). Build `ridged` with `cargo build --release -p daemon --target x86_64-unknown-linux-musl`, then run `mise exec -- cargo run --release -p ridgerunner -- [place…]`: a place is a folder, or `<target>:<folder>` such as `ssh:devbox:/srv/api`.
 - Tests: `cargo test --workspace`.
+- Everyday use: `scripts/install.sh` installs the checkout's build in `~/.local`, with its own `ridged` and Ladybird, so building the repository doesn't change it; run it again to update.
