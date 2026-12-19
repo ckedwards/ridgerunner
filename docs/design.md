@@ -102,7 +102,9 @@ When a run that isn't on screen needs you, or finishes:
   front, the count is enough. A run that finishes never sends one: it waits on its workspace's
   tab and in the overview.
 - **Sounds, as in Herdr:** one for a run that needs you, a softer one for a run that finishes,
-  none for the run on screen. A setting turns them off. The sounds are the app's own.
+  none for the run on screen. A setting turns them off. The sounds are the app's own, plucked
+  notes made in code rather than shipped as files; the setting is kept in the state file
+  (`"sounds": false`) until settings can change it.
 
 ### Themes
 
