@@ -1882,10 +1882,11 @@ impl Root {
                 ws.show_active(&self.engine, window, cx);
             }
         }
-        // Pages not on screen are dropped, and load again when shown.
+        // Pages not on screen stay loaded, told they're hidden; rendered
+        // markdown not on screen is dropped.
         let (active, overview) = (self.active, self.overview);
         for (i, ws) in self.workspaces.iter_mut().enumerate() {
-            ws.discard_pages(!overview && i == active, cx);
+            ws.hide_pages(!overview && i == active, cx);
         }
         self.refresh_pull_request(cx);
         // The run on screen, in a window in front, has been looked at.

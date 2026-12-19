@@ -199,6 +199,8 @@ pub struct PageView {
     buttons: u8,
     /// A passkey prompt Ladybird asked the app to show.
     prompt: Option<passkey::Prompt>,
+    /// Whether the page was last told it's on screen.
+    visible: bool,
 }
 
 impl EventEmitter<PageEvent> for PageView {}
@@ -263,6 +265,17 @@ impl PageView {
             focus,
             buttons: 0,
             prompt: None,
+            visible: true,
+        }
+    }
+
+    /// Tells the page whether it's on screen. A hidden page stays loaded, and
+    /// Ladybird treats it as a hidden document: `visibilityState` says so,
+    /// and its timers and drawing slow.
+    pub fn set_visible(&mut self, visible: bool) {
+        if self.visible != visible {
+            self.visible = visible;
+            self.send(Message::new(ToHost::Visible, self.id).u8(visible as u8));
         }
     }
 

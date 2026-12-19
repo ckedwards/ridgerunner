@@ -89,7 +89,10 @@ place of the click on the pull request.
 - [ ] **Clicking, scrolling, typing and copying and pasting** in a page.
 - [ ] **A link that opens a new window** (`target="_blank"`) opens another tab in the run.
       Untested: Ladybird blocks a scripted click as a pop-up, which is right.
-- [ ] **Switching away from a page tab and back** reloads it: the hidden page is dropped.
+- [ ] **Switching away from a page tab and back** keeps it as it was: same scroll, anything
+      typed in a form, no reload. Likewise after switching to another run or workspace and back.
+- [ ] **A hidden page is told so:** a video or animation in a page tab pauses or slows while
+      another tab is shown, and the app's CPU drops back once it is.
 - [ ] **The light theme:** a page that follows `prefers-color-scheme` turns light when the
       app does. Dark was checked.
 - [ ] **A stacked branch:** with its pull request open against the branch below, the changes

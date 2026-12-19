@@ -478,8 +478,10 @@ the client:
 - **The color scheme:** pages are told light or dark through Ladybird's own appearance
   setting, which applies to every view and each page it goes on to load. The host has a
   message for it, added here.
-- **Hidden pages are dropped:** a page tab that isn't on screen keeps only its URL, and loads
-  again when shown, as the resource rules ask.
+- **Hidden pages stay loaded:** a page tab that isn't on screen keeps its page, and Ladybird is
+  told it's hidden, so its `visibilityState` says so and its timers and drawing slow. A page
+  restored with a workspace loads when first shown. Rendered markdown not on screen is still
+  dropped, and made again from the file.
 
 ### The agent and the browser
 
@@ -673,7 +675,7 @@ The shell itself will be cheap. The real costs are browser pages, language serve
 agents, so the rules target those:
 
 1. Nothing loads for a run that is not on screen.
-2. Hidden browser tabs are discarded and reloaded on return.
+2. Hidden browser tabs stay loaded but are told they're hidden; they load only once shown.
 3. Language servers are opt-in and shut down when idle.
 4. File trees and diffs are fetched lazily and virtualized.
 5. We measure idle memory and CPU from the first spike onward, and treat regressions as bugs.
@@ -1058,6 +1060,7 @@ one 908-byte version from January 2021, a library only, with no command and no r
 | 2026-12-19 | Adding a workspace is a dialog in steps: Local, Remote or Container, then the SSH host or running container, then its folder, typed or browsed for, and a Create button. In place of one field for a typed place |
 | 2026-12-19 | Browsing for a local folder uses the system's folder picker; only an SSH host's or a container's folders, which it can't see, are browsed in the app, in a popup over the dialog. Rejected: the app's own browser for every kind |
 | 2026-12-19 | A new run opens on its files tab with no shell, in place of a first shell shown |
+| 2026-12-19 | A hidden page tab stays loaded, told it's hidden, in place of being dropped and reloaded on return, which lost its scroll, form input and script state each time |
 
 ## References
 

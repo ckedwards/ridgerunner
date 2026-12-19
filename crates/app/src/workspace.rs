@@ -222,8 +222,8 @@ pub enum Tab {
         view: Option<Entity<FileView>>,
         name: Option<String>,
     },
-    /// A browser page, with its view while shown: a hidden page is dropped
-    /// and loads again when shown, by the resource rules.
+    /// A browser page, with its view once shown: a restored page loads when
+    /// first shown, and stays loaded, told it's hidden, while another tab is.
     Page {
         url: String,
         view: Option<Entity<PageView>>,
@@ -570,9 +570,9 @@ impl Workspace {
         }
     }
 
-    /// Drops the views of browser pages not on screen, keeping their URLs;
-    /// `shown` is whether the workspace is.
-    pub fn discard_pages(&mut self, shown: bool, cx: &mut App) {
+    /// Tells browser pages whether they're on screen, and drops rendered
+    /// markdown that isn't; `shown` is whether the workspace is.
+    pub fn hide_pages(&mut self, shown: bool, cx: &mut App) {
         let active = self.active_run;
         for (r, run) in self.runs.iter_mut().enumerate() {
             let files_on = shown && r == active && run.showing_changes;
@@ -582,10 +582,12 @@ impl Workspace {
             for (i, tab) in run.tabs.iter_mut().enumerate() {
                 let hidden = !(on && i == run.active_tab);
                 match tab {
-                    Tab::Page { url, view, .. } if hidden && view.is_some() => {
-                        *url = view.take().unwrap().read(cx).url().to_string();
+                    // A page stays loaded, told whether it's on screen.
+                    Tab::Page { view: Some(v), .. } => {
+                        v.update(cx, |v, _| v.set_visible(!hidden));
                     }
-                    // A markdown file's rendered page, likewise.
+                    // A markdown file's rendered page is dropped, and made
+                    // again from the file when shown.
                     Tab::File { view: Some(v), .. } if hidden => {
                         v.update(cx, |v, _| v.discard_page());
                     }
