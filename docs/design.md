@@ -222,6 +222,16 @@ texture. The zgx project merged this exact approach on 2026-11-27 and is our ref
 GPUI 0.3 can't update part of an image, so the third spike copies and uploads whole frames; the
 app needs a way to upload only what changed before pages run full screen.
 
+The app builds against Ladybird's latest release, and moves to each new one as it comes out.
+The engine is alpha and gains what pages need from one release to the next: WebAuthn, and so
+passkeys, arrived between 2026.47.8 and 2026.49.1. Each move costs something: from 2026.47.8 to
+2026.51.1, about two hours, most of it building, with small fixes to the host and the build for
+LibWebView's changes.
+
+The app draws Ladybird's passkey prompts: choosing an account, the PIN Ladybird keeps passkeys
+behind on Linux, touching a security key. Ladybird asks the embedder for each, and keeps the
+passkeys themselves in the system keyring.
+
 The browser sits behind a small interface so a second engine (the system webview, or "open in
 my normal browser") can stand in on any platform where Ladybird is not ready.
 
@@ -467,18 +477,19 @@ A trail's pull request, signed in, as a Ladybird page in a GPUI window, and the 
 page. It is in `experiments/browser/`, and its README has the measurements. On 2026-12-18, on
 Linux only; macOS is skipped, to be tried later on a Mac.
 
-- **The engine:** zgx's host process and build script, copied, with Ladybird at release
-  2026.47.8 built unmodified. About an hour to build the first time. The script needed three
-  small fixes on this machine, for a system library and a newer Rust, so the build is fragile to
-  the machine it runs on.
+- **The engine:** zgx's host process and build script, copied, with Ladybird built unmodified:
+  first at 2026.47.8, the release zgx pins, then at 2026.51.1, the latest. About an hour to
+  build the first time. The script needed small fixes on this machine, for a system library and
+  Ladybird's Rust, so the build is fragile to the machine it runs on. Moving to 2026.51.1 took
+  about two hours, most of it building.
 - **Pages:** GitHub draws correctly and sharply at the display's scale. Keys, the clipboard both
   ways, the mouse and the wheel all work.
-- **Signed in:** signing in to GitHub works in the embedded view, with an authenticator code as
-  the second factor, and the session survives a restart, kept in the page's profile. A pull request's Files changed page works, with Submit
-  review.
-- **Passkeys need a newer Ladybird:** 2026.47.8, the spike's release, has no WebAuthn (no
-  `PublicKeyCredential`). It arrived by 2026.49.1, where a passkey on GitHub worked in Ladybird's
-  own browser. Not yet tried in the embedding.
+- **Signed in:** signing in to GitHub works in the embedded view, with an authenticator code or
+  a passkey, and the session survives a restart, kept in the page's profile. A pull request's
+  Files changed page works, with Submit review.
+- **Passkeys:** they work on 2026.51.1; 2026.47.8 had no WebAuthn. Ladybird asks the embedder to
+  draw every passkey prompt, which zgx's host didn't, so the spike added them to its protocol and
+  draws a plain prompt over the page.
 - **The agent:** Ladybird's WebDriver works with the embedding unchanged. A shim stands in for
   the browser WebDriver starts and hands the session to the app, which opens a window for it.
   Loading pages, finding elements, typing, clicking, running scripts and screenshots all work,
@@ -490,8 +501,8 @@ Linux only; macOS is skipped, to be tried later on a Mac.
   - Idle CPU: under 0.1% of a core for a blank page and the public pull request, but 7–9% for the
     signed-in one, nearly all in Ladybird's WebContent, running GitHub's scripts.
   - Input to the next frame: median 10.7 ms. Copying a whole 1250×950 frame: 0.58 ms.
-- **Still open:** macOS, passkeys on a newer Ladybird, uploading only the changed part of a frame, and why a
-  signed-in GitHub page stays busy.
+- **Still open:** macOS, uploading only the changed part of a frame, and why a signed-in GitHub
+  page stays busy.
 
 ## Open questions
 
@@ -501,9 +512,8 @@ Linux only; macOS is skipped, to be tried later on a Mac.
    spike decides: Ladybird on both if its macOS path works, the system webview on macOS if not.
    The spike skipped macOS, to be tried later on a Mac.
 
-GitHub sign-in, once an open question here, works in the embedded view with an authenticator
-code. Passkeys need Ladybird 2026.49.1 or later, which the spike doesn't use yet: see
-[the third spike](#the-third-spike).
+GitHub sign-in, once an open question here, works in the embedded view, with an authenticator
+code or a passkey: see [the third spike](#the-third-spike).
 
 ## Names
 
@@ -530,9 +540,6 @@ one 908-byte version from January 2021, a library only, with no command and no r
 - Who draws the JetBrains terminal. Their post announcing the move to Ghostty could not be
   fetched, so the claim that they render it themselves is inferred from the library having no renderer.
 - What a full scrollback costs in memory per terminal, to set its default. Not yet measured.
-- Passkeys in the embedded view, on Ladybird 2026.49.1 or later. They work in Ladybird's own
-  browser at 2026.49.1; the spike's 2026.47.8 has no WebAuthn. Whether zgx's host builds against
-  the newer release, and whether WebAuthn asks anything of the embedder, are untried.
 - The browser spike on macOS, on a Mac: building zgx's host there, and a page and WebDriver
   working in it.
 - How to upload only the changed part of a page's frame to the GPU from GPUI, which 0.3 doesn't
@@ -576,6 +583,8 @@ one 908-byte version from January 2021, a library only, with no command and no r
 | 2026-12-18 | A change on disk reaches a clean buffer as edits from a line diff, not as a whole-buffer replace |
 | 2026-12-18 | The browser spike runs on Linux only; macOS is tried later on a Mac |
 | 2026-12-18 | The agent drives its browser tabs through Ladybird's own WebDriver, in a host of its own that a shim hands to the app |
+| 2026-12-18 | The app builds against Ladybird's latest release, and moves to each new one |
+| 2026-12-18 | The app draws Ladybird's passkey prompts; Ladybird keeps the passkeys |
 
 ## References
 
