@@ -451,6 +451,20 @@ impl Workspace {
         }
     }
 
+    /// Moves the active run's tab at `from` to `to`, its shown tab staying
+    /// shown.
+    pub fn move_tab(&mut self, from: usize, to: usize) {
+        let Some(run) = self.runs.get_mut(self.active_run) else {
+            return;
+        };
+        if from == to || from >= run.tabs.len() || to >= run.tabs.len() {
+            return;
+        }
+        let tab = run.tabs.remove(from);
+        run.tabs.insert(to, tab);
+        run.active_tab = moved(run.active_tab, from, to);
+    }
+
     /// Closes the run's tab at `index`, ending its shell.
     pub fn close_tab(&mut self, index: usize, cx: &mut App) {
         let Some(run) = self.runs.get_mut(self.active_run) else {
@@ -821,9 +835,30 @@ fn open(
     }
 }
 
+/// Where the item at `index` ends up when the one at `from` moves to `to`.
+fn moved(index: usize, from: usize, to: usize) -> usize {
+    if index == from {
+        to
+    } else if from < index && index <= to {
+        index - 1
+    } else if to <= index && index < from {
+        index + 1
+    } else {
+        index
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_moved_tab_takes_its_neighbors_along() {
+        // Tabs a b c d, b moved to after d: a c d b.
+        assert_eq!([0, 1, 2, 3].map(|i| moved(i, 1, 3)), [0, 3, 1, 2]);
+        // d moved to the front: d a b c.
+        assert_eq!([0, 1, 2, 3].map(|i| moved(i, 3, 0)), [1, 2, 3, 0]);
+    }
 
     #[test]
     fn agent_hooks_are_json_without_quotes_to_break() {

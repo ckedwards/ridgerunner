@@ -140,6 +140,9 @@ the tabs weren't seen.
       elsewhere shuts it.
 - [ ] **Names come back** after quitting and starting the app again.
 - [ ] **The selected tab's accent** runs along its top, as in the identity's window.
+- [ ] **Dragging a tab** onto another moves it there, with a line on the side it'll go and a
+      copy of the tab under the mouse; the tab shown stays shown, and the order comes back
+      after a restart. A drag doesn't also select or rename the tab.
 
 ## The files tab
 
@@ -179,6 +182,8 @@ seen or clicked.
       Ctrl+Shift+A still opens it, focuses the agent, or closes it from the agent.
 - [ ] **Its left edge drags** to resize it, over the agent's terminal, and the width comes back
       after a restart.
+- [ ] **⇤ in its header** widens it to fill the run, the tabs hidden; ⇥ there brings back the
+      sidebar at its width. Ctrl+Tab or Ctrl+Shift+T while wide shows the tabs again.
 
 ## The identity in the window
 

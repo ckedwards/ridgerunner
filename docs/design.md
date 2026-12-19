@@ -64,7 +64,7 @@ checkpoints, and notes.
 ├────────────────────────────────────────────────────────────────────────┤
 │ ● feat/changes-tree   ● fix/term-resize   ● docs/mockups   ○ master  + │
 ├──────────────────────────────────────────────────────┬─────────────────┤
-│ [ files ] [ shell ] [ PR #42 ] [ + ]                 │ agent         ⇥ │
+│ [ files ] [ shell ] [ PR #42 ] [ + ]                 │ agent       ⇤ ⇥ │
 ├──────────────┬───────────────────────────────────────┤                 │
 │ ▾ Files      │                                       │ the run's agent │
 │   M app.rs   │  active tab: files (the shown file's  │ terminal,       │
@@ -85,9 +85,11 @@ checkpoints, and notes.
   a tab of their own. Each but the files tab closes from its ×, shown on the selected tab and the one under the mouse, from a
   middle click, or from its menu, which a right click opens. Any of them renames from a double
   click or its menu; Enter keeps the name, Esc drops it, and an empty name goes back to the
-  tab's own title.
+  tab's own title. Any of them moves by dragging it onto another, whose place it takes; the
+  files tab stays first.
 - **The agent sidebar** on the right of every tab, collapsible, and resized by dragging its
-  edge. The agent is not a tab.
+  edge. Its ⇤ widens it to fill the run, the tabs hidden until its ⇥ or a tab's keys bring them
+  back. The agent is not a tab.
 - **Run states are small, still dots,** as in Herdr: needs you, the only one that stands out;
   working; done, until you look; and idle. No spinner, and no failed state: an agent stops or
   waits, and failing tests show on the pull request's checks.
@@ -269,7 +271,7 @@ A run closes from the "×" on its place in the run strip, or, with one run and s
 
 - **One agent per run.** More agents means more runs, each in its own worktree.
 - **A sidebar, not a tab:** the agent's terminal is on the right of every tab, and collapses,
-  and resizes from its edge.
+  resizes from its edge, and widens to fill the run.
 - **The app starts the agent** itself, rather than it being typed into a shell, so it knows how
   to resume it. Claude Code comes first; each other agent needs its own way to resume.
 - **The agent can drive the run's browser tabs,** as in
@@ -1068,6 +1070,8 @@ one 908-byte version from January 2021, a library only, with no command and no r
 | 2026-12-19 | A new run opens on its files tab with no shell, in place of a first shell shown |
 | 2026-12-19 | A hidden page tab stays loaded, told it's hidden, in place of being dropped and reloaded on return, which lost its scroll, form input and script state each time |
 | 2026-12-19 | A hidden page is dropped after 30 minutes hidden, or the longest hidden first when under a tenth of memory is available; never the page last shown or one typed into. As Chrome and Firefox drop unused tabs |
+| 2026-12-19 | A run's tabs, but the files tab, reorder by dragging one onto another |
+| 2026-12-19 | The agent sidebar widens to fill the run, hiding the tabs: its header's ⇤ and ⇥ step between collapsed, the sidebar and wide |
 
 ## References
 

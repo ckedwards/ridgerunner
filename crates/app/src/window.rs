@@ -57,6 +57,9 @@ pub struct Root {
     /// The overview tab is open, rather than the active workspace.
     overview: bool,
     agent_open: bool,
+    /// The agent fills the run, its tabs hidden, rather than being a
+    /// sidebar.
+    agent_wide: bool,
     /// Holds the keys while no terminal is on screen.
     focus: FocusHandle,
     new_run: Option<NewRun>,
@@ -210,6 +213,7 @@ impl Root {
             active: 0,
             overview: false,
             agent_open: true,
+            agent_wide: false,
             focus: cx.focus_handle(),
             new_run: None,
             refocus: false,
@@ -840,6 +844,8 @@ impl Root {
     }
 
     fn select_tab(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+        // A tab chosen, by its keys, shows the tabs again.
+        self.agent_wide = false;
         if let Some(ws) = self.workspaces.get_mut(self.active) {
             ws.select_tab(index);
             self.focus_active(window, cx);
@@ -856,6 +862,7 @@ impl Root {
     }
 
     fn select_changes(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.agent_wide = false;
         if let Some(ws) = self.workspaces.get_mut(self.active) {
             ws.select_changes();
             self.focus_active(window, cx);
@@ -865,6 +872,7 @@ impl Root {
 
     fn new_shell(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let colors = Theme::get(cx).terminal;
+        self.agent_wide = false;
         if let Some(ws) = self.workspaces.get_mut(self.active) {
             ws.add_shell(colors, cx);
             self.focus_active(window, cx);
@@ -888,6 +896,23 @@ impl Root {
         if let Some(ws) = self.workspaces.get_mut(self.active) {
             ws.close_tab(index, cx);
             self.focus_active(window, cx);
+            cx.notify();
+        }
+    }
+
+    /// Moves the active run's tab at `from` to `to`: a tab dropped on
+    /// another.
+    fn move_tab(&mut self, from: usize, to: usize, window: &mut Window, cx: &mut Context<Self>) {
+        // Each names a tab by its place, which moving changes.
+        self.renaming = None;
+        self.tab_menu = None;
+        if matches!(self.discard, Some(Discard::Tab(_))) {
+            self.discard = None;
+        }
+        if let Some(ws) = self.workspaces.get_mut(self.active) {
+            ws.move_tab(from, to);
+            self.focus_active(window, cx);
+            self.save(cx);
             cx.notify();
         }
     }
@@ -971,11 +996,23 @@ impl Root {
     /// buttons.
     fn show_agent(&mut self, open: bool, window: &mut Window, cx: &mut Context<Self>) {
         self.agent_open = open;
+        self.agent_wide &= open;
         let agent = (self.workspace().and_then(|ws| ws.run()))
             .map(|run| run.agent.view.read(cx).focus.clone());
         match agent {
             Some(agent) if open => window.focus(&agent, cx),
             _ => self.focus_active(window, cx),
+        }
+        cx.notify();
+    }
+
+    /// Widens the agent to fill the run, or narrows it to the sidebar: its
+    /// ⇤ and ⇥.
+    fn widen_agent(&mut self, wide: bool, window: &mut Window, cx: &mut Context<Self>) {
+        self.agent_wide = wide;
+        if let Some(run) = self.workspace().and_then(|ws| ws.run()) {
+            let agent = run.agent.view.read(cx).focus.clone();
+            window.focus(&agent, cx);
         }
         cx.notify();
     }
@@ -1659,9 +1696,30 @@ impl Root {
                 None => div().min_w_0().truncate().child(title),
             };
             let group = SharedString::from(format!("tab-{i}"));
+            let accent = t.accent;
+            let dragged = DraggedTab {
+                from: i,
+                title: tab.title(cx).into(),
+                theme: *t,
+            };
             row = row.child(
                 tab_button(group.clone(), t, selected)
                     .group(group.clone())
+                    // Dragged onto another tab, it takes that tab's place: a
+                    // line on the side it goes.
+                    .on_drag(dragged, |tab, _, _, cx| cx.new(|_| tab.clone()))
+                    .drag_over::<DraggedTab>(move |s, tab, _, _| {
+                        if tab.from < i {
+                            s.border_r_2().border_color(accent)
+                        } else if tab.from > i {
+                            s.border_l_2().border_color(accent)
+                        } else {
+                            s
+                        }
+                    })
+                    .on_drop(cx.listener(move |this, tab: &DraggedTab, window, cx| {
+                        this.move_tab(tab.from, i, window, cx)
+                    }))
                     .gap(px(6.))
                     .pr(px(6.))
                     .on_click(cx.listener(move |this, ev: &ClickEvent, window, cx| {
@@ -1836,9 +1894,19 @@ impl Root {
                 _ => state.label().into(),
             },
         };
+        let wide = self.agent_wide;
         let sidebar = match Sizes::get(cx).agent {
+            _ if wide => div().flex_1().min_w_0(),
             Some(width) => div().w(px(width)).max_w(relative(0.75)),
             None => div().w(relative(AGENT_SHARE)).max_w(px(AGENT_MAX)),
+        };
+        let button = |id: &'static str, label: &'static str| {
+            div()
+                .id(id)
+                .text_color(t.muted)
+                .cursor_pointer()
+                .hover(|s| s.text_color(t.bright))
+                .child(label)
         };
         sidebar
             .relative()
@@ -1868,23 +1936,27 @@ impl Root {
                     )
                     .child(div().text_color(t.muted).child(status))
                     .child(div().flex_1())
-                    .child(
-                        div()
-                            .id("agent-close")
-                            .text_color(t.muted)
-                            .cursor_pointer()
-                            .hover(|s| s.text_color(t.bright))
-                            .on_click(
-                                cx.listener(|this, _, window, cx| {
-                                    this.show_agent(false, window, cx)
-                                }),
-                            )
-                            .child("⇥"),
-                    ),
+                    // Each steps between collapsed, the sidebar and filling
+                    // the run: ⇤ wider, ⇥ narrower.
+                    .when(!wide, |bar| {
+                        bar.child(button("agent-widen", "⇤").on_click(
+                            cx.listener(|this, _, window, cx| this.widen_agent(true, window, cx)),
+                        ))
+                        .child(button("agent-close", "⇥").on_click(
+                            cx.listener(|this, _, window, cx| this.show_agent(false, window, cx)),
+                        ))
+                    })
+                    .when(wide, |bar| {
+                        bar.child(button("agent-narrow", "⇥").on_click(
+                            cx.listener(|this, _, window, cx| this.widen_agent(false, window, cx)),
+                        ))
+                    }),
             )
             .child(div().flex_1().min_h_0().child(agent.view.clone()))
             // Last, so it's over the agent's terminal.
-            .child(split::handle("agent-edge", AgentEdge, true, t).left_0())
+            .when(!wide, |d| {
+                d.child(split::handle("agent-edge", AgentEdge, true, t).left_0())
+            })
             .into_any_element()
     }
 }
@@ -2052,15 +2124,18 @@ impl Root {
                     Sizes::set(cx, |s| s.agent = Some(width));
                     cx.notify();
                 }))
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .flex()
-                        .flex_col()
-                        .child(self.tab_row(ws, run, &t, cx))
-                        .child(div().flex_1().min_h_0().child(content)),
-                )
+                // The tabs, unless the agent fills the run.
+                .when(!(self.agent_open && self.agent_wide), |body| {
+                    body.child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .flex()
+                            .flex_col()
+                            .child(self.tab_row(ws, run, &t, cx))
+                            .child(div().flex_1().min_h_0().child(content)),
+                    )
+                })
                 .child(self.agent_bar(ws, run, &t, cx)),
         )
     }
@@ -3242,6 +3317,34 @@ fn dot(color: Hsla, hollow: bool) -> Div {
         d.border_1().border_color(color)
     } else {
         d.bg(color)
+    }
+}
+
+/// A tab being dragged to a new place, drawn under the mouse as it goes.
+#[derive(Clone)]
+struct DraggedTab {
+    from: usize,
+    title: SharedString,
+    theme: Theme,
+}
+
+impl Render for DraggedTab {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        let t = &self.theme;
+        div()
+            .h(px(32.))
+            .px(px(14.))
+            .flex()
+            .items_center()
+            .bg(t.raised)
+            .border_1()
+            .border_color(t.accent)
+            .rounded(px(4.))
+            .shadow_md()
+            .font_family(theme::UI_FONT)
+            .text_size(px(12.5))
+            .text_color(t.bright)
+            .child(self.title.clone())
     }
 }
 
