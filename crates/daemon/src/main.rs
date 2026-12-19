@@ -7,11 +7,15 @@
 //! - `ridged serve` is the server: it outlives connections, so terminal
 //!   sessions do too, and a client that connects again attaches to them.
 //!
+//! - `ridged hook <state>` is what an agent's hooks run, in a session: it
+//!   tells the server the agent's state, from the session named in
+//!   `RIDGE_SESSION`. It never fails the hook.
+//!
 //! Each build runs a server of its own, on a socket named by its build id, so
 //! the app's copy always talks to a server of the same build.
 
 use portable_pty::{ChildKiller, CommandBuilder, MasterPty, PtySize, native_pty_system};
-use proto::{Entry, Event, GitEntry, Kind, Request, read_frame, write_frame};
+use proto::{AgentState, Entry, Event, GitEntry, Kind, Request, read_frame, write_frame};
 use std::{
     collections::{HashMap, VecDeque},
     io::{Read, Write},
@@ -40,8 +44,9 @@ fn main() {
         Some("serve") => serve(&build),
         Some("connect") | None => connect(&build),
         Some("build") => println!("{build}"),
+        Some("hook") => hook(&build, std::env::args().nth(2).as_deref().unwrap_or("")),
         Some(other) => {
-            eprintln!("ridged: unknown command {other}; use connect, serve or build");
+            eprintln!("ridged: unknown command {other}; use connect, serve, hook or build");
             std::process::exit(2);
         }
     }
@@ -133,6 +138,41 @@ fn connect(build: &str) {
     }
 }
 
+/// Reports an agent's state for its session. Quiet whatever happens, and
+/// always a success, so a hook never gets in the agent's way.
+fn hook(build: &str, word: &str) {
+    // The hook's input, read in full so the agent never blocks writing it.
+    let mut input = String::new();
+    let _ = std::io::stdin().lock().read_to_string(&mut input);
+    let state = match word {
+        "tool" => Some(tool_state(&input)),
+        word => AgentState::from_word(word),
+    };
+    let (Ok(session), Some(state)) = (std::env::var("RIDGE_SESSION"), state) else {
+        return;
+    };
+    let uid = unsafe { libc::getuid() };
+    let socket = PathBuf::from(format!("/tmp/ridgerunner-{uid}/ridged-{build}.sock"));
+    if let Ok(mut stream) = UnixStream::connect(socket) {
+        let _ = write_frame(&mut stream, &Request::AgentState { session, state });
+    }
+}
+
+/// A tool about to run means work, except the tools that wait on the user:
+/// a question for them, or a plan to approve. Read from Claude Code's
+/// PreToolUse input, which names the tool as `"tool_name":"…"`.
+fn tool_state(input: &str) -> AgentState {
+    let compact: String = input.chars().filter(|c| !c.is_whitespace()).collect();
+    let waits = ["AskUserQuestion", "ExitPlanMode"]
+        .iter()
+        .any(|tool| compact.contains(&format!(r#""tool_name":"{tool}""#)));
+    if waits {
+        AgentState::NeedsYou
+    } else {
+        AgentState::Working
+    }
+}
+
 /// Starts `ridged serve` in a session of its own, so it outlives this
 /// process, the SSH connection and the `docker exec` that started it.
 fn start_server(build: &str) {
@@ -181,6 +221,8 @@ struct Session {
 #[derive(Default)]
 struct SessionState {
     replay: VecDeque<u8>,
+    /// The agent's last reported state, and when.
+    agent: Option<(AgentState, Instant)>,
     /// The client the output goes to, if one is attached.
     attached: Option<(u64, Sender<Event>)>,
 }
@@ -311,6 +353,15 @@ fn handle(
                 let _ = s.killer.lock().unwrap().kill();
             }
         }
+        Request::AgentState { session, state } => {
+            if let Some(s) = server.sessions.lock().unwrap().get(&session).cloned() {
+                let mut s = s.state.lock().unwrap();
+                s.agent = Some((state, Instant::now()));
+                if let Some((_, tx)) = &s.attached {
+                    let _ = tx.send(Event::AgentState { session, state });
+                }
+            }
+        }
     }
 }
 
@@ -344,6 +395,9 @@ fn pty_open(
                 session: name.into(),
                 attached: true,
                 replay: state.replay.iter().copied().collect(),
+                agent: state
+                    .agent
+                    .map(|(agent, at)| (agent, at.elapsed().as_secs())),
             });
             state.attached = Some((client, tx.clone()));
         }
@@ -367,6 +421,11 @@ fn pty_open(
         command.arg(format!("exec {line}"));
     }
     command.env("TERM", term);
+    // For the agent's hooks: which session this is, and how to report.
+    command.env("RIDGE_SESSION", name);
+    if let Ok(exe) = std::env::current_exe() {
+        command.env("RIDGED", exe);
+    }
     command.env("COLORTERM", "truecolor");
     command.cwd(if Path::new(cwd).is_dir() { cwd } else { "/" });
     let mut child = pty.slave.spawn_command(command)?;
@@ -378,6 +437,7 @@ fn pty_open(
         master: Mutex::new(pty.master),
         state: Mutex::new(SessionState {
             replay: VecDeque::new(),
+            agent: None,
             attached: Some((client, tx.clone())),
         }),
     });
@@ -390,6 +450,7 @@ fn pty_open(
         session: name.into(),
         attached: false,
         replay: Vec::new(),
+        agent: None,
     });
 
     let server = server.clone();
@@ -721,4 +782,17 @@ fn count_dirs(root: &Path) -> usize {
         }
     }
     count
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tools_that_wait_need_you() {
+        let ask = r#"{"hook_event_name": "PreToolUse", "tool_name": "AskUserQuestion"}"#;
+        assert_eq!(tool_state(ask), AgentState::NeedsYou);
+        let bash = r#"{"hook_event_name":"PreToolUse","tool_name":"Bash"}"#;
+        assert_eq!(tool_state(bash), AgentState::Working);
+    }
 }

@@ -55,6 +55,12 @@ pub enum Request {
     PtyClose {
         session: String,
     },
+    /// From `ridged hook`, which an agent's hooks run: what the agent in
+    /// that session is doing now.
+    AgentState {
+        session: String,
+        state: AgentState,
+    },
 }
 
 /// From `ridged` to the app.
@@ -101,6 +107,14 @@ pub enum Event {
         /// it must not answer the queries in it: they were answered when
         /// first asked, and answers now would reach the program as typing.
         replay: Vec<u8>,
+        /// The agent's last reported state, if it runs one that reports,
+        /// and how many seconds ago it was reported.
+        agent: Option<(AgentState, u64)>,
+    },
+    /// An agent's hooks reported a new state.
+    AgentState {
+        session: String,
+        state: AgentState,
     },
     PtyOutput {
         session: String,
@@ -113,6 +127,34 @@ pub enum Event {
     Error {
         message: String,
     },
+}
+
+/// What an agent is doing, as its hooks report it. Idle, before any report
+/// and once a finished run has been looked at, is the app's to decide.
+#[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AgentState {
+    Working,
+    /// Waiting on the user: a permission prompt or a question.
+    NeedsYou,
+    /// Finished its turn.
+    Done,
+}
+
+impl AgentState {
+    /// The word `ridged hook` takes for it.
+    pub fn word(self) -> &'static str {
+        match self {
+            Self::Working => "working",
+            Self::NeedsYou => "needs-you",
+            Self::Done => "done",
+        }
+    }
+
+    pub fn from_word(word: &str) -> Option<Self> {
+        [Self::Working, Self::NeedsYou, Self::Done]
+            .into_iter()
+            .find(|s| s.word() == word)
+    }
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone)]

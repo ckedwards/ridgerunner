@@ -4,10 +4,40 @@
 
 use crate::host::Host;
 use gpui::{App, Entity};
+use proto::AgentState;
+use std::time::Instant;
 use term::{Colors, TerminalView};
 
-/// The command the agent sidebar runs, in the user's login shell.
-pub const AGENT: &str = "claude";
+/// The command the agent sidebar runs, in the user's login shell: Claude
+/// Code, with hooks that report its state to `ridged`, which put
+/// `RIDGED` and `RIDGE_SESSION` in the session's environment. The hooks
+/// add to the user's own; outside a session they do nothing.
+pub fn agent_command() -> String {
+    let hook = |word: &str| {
+        format!(
+            r#"[{{"hooks":[{{"type":"command","command":"\"${{RIDGED:-true}}\" hook {word}","timeout":5}}]}}]"#
+        )
+    };
+    let waiting = format!(
+        r#"[{{"matcher":"permission_prompt|agent_needs_input|elicitation_dialog","hooks":[{{"type":"command","command":"\"${{RIDGED:-true}}\" hook needs-you","timeout":5}}]}}]"#
+    );
+    let events = [
+        ("UserPromptSubmit", hook("working")),
+        ("PreToolUse", hook("tool")),
+        ("PostToolUse", hook("working")),
+        ("PostToolUseFailure", hook("working")),
+        ("PermissionRequest", hook("needs-you")),
+        ("Notification", waiting),
+        ("Stop", hook("done")),
+        ("StopFailure", hook("done")),
+        ("Interrupt", hook("done")),
+    ];
+    let hooks: Vec<String> = events
+        .iter()
+        .map(|(event, entry)| format!(r#""{event}":{entry}"#))
+        .collect();
+    format!(r#"claude --settings '{{"hooks":{{{}}}}}'"#, hooks.join(","))
+}
 
 pub struct Workspace {
     pub name: String,
@@ -24,6 +54,29 @@ pub struct Run {
     pub tabs: Vec<Tab>,
     pub active_tab: usize,
     next_shell: u32,
+    /// When the run was last on screen, for "done until you look".
+    pub seen: Option<Instant>,
+}
+
+/// A run's state, as its dot shows it.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum RunState {
+    NeedsYou,
+    /// Finished, and not looked at since.
+    Done,
+    Working,
+    Idle,
+}
+
+impl RunState {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::NeedsYou => "Needs you",
+            Self::Done => "Done",
+            Self::Working => "Working",
+            Self::Idle => "Idle",
+        }
+    }
 }
 
 /// A terminal: a session in `ridged` and its view.
@@ -63,7 +116,7 @@ impl Workspace {
             &self.path,
             id,
             "agent",
-            Some(AGENT.into()),
+            Some(agent_command()),
             colors,
             cx,
         );
@@ -73,6 +126,7 @@ impl Workspace {
             tabs: Vec::new(),
             active_tab: 0,
             next_shell: 1,
+            seen: None,
         };
         run.add_shell(&self.host, &self.path, colors, cx);
         self.runs.push(run);
@@ -99,6 +153,16 @@ impl Workspace {
         }
         self.host
             .update(cx, |host, _| host.close_session(&tab.session));
+    }
+
+    /// How many runs need you, and whether one finished unseen.
+    pub fn attention(&self, cx: &App) -> (usize, bool) {
+        let host = self.host.read(cx);
+        let states: Vec<RunState> = self.runs.iter().map(|r| r.state(host).0).collect();
+        (
+            states.iter().filter(|s| **s == RunState::NeedsYou).count(),
+            states.contains(&RunState::Done),
+        )
     }
 
     pub fn select_tab(&mut self, index: usize) {
@@ -130,6 +194,25 @@ impl Run {
     pub fn active(&self) -> Option<&Tab> {
         self.tabs.get(self.active_tab)
     }
+
+    /// The run's state, from its agent's hooks, and since when.
+    pub fn state(&self, host: &Host) -> (RunState, Option<Instant>) {
+        let Some(session) = host.session(&self.agent.session) else {
+            return (RunState::Idle, None);
+        };
+        if session.exited.is_some() {
+            return (RunState::Idle, None);
+        }
+        match session.agent {
+            Some((AgentState::Working, at)) => (RunState::Working, Some(at)),
+            Some((AgentState::NeedsYou, at)) => (RunState::NeedsYou, Some(at)),
+            Some((AgentState::Done, at)) if self.seen.is_none_or(|seen| seen < at) => {
+                (RunState::Done, Some(at))
+            }
+            Some((AgentState::Done, at)) => (RunState::Idle, Some(at)),
+            None => (RunState::Idle, None),
+        }
+    }
 }
 
 fn open(
@@ -151,5 +234,21 @@ fn open(
         title: what.into(),
         session,
         view,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn agent_hooks_are_one_shell_word_of_json() {
+        let command = agent_command();
+        let json = command
+            .strip_prefix("claude --settings '")
+            .and_then(|rest| rest.strip_suffix('\''))
+            .unwrap();
+        assert!(!json.contains('\''));
+        assert!(json.contains(r#""Stop":[{"hooks":[{"type":"command","command":"\"${RIDGED:-true}\" hook done","timeout":5}]}]"#));
     }
 }

@@ -6,7 +6,7 @@
 use crate::link::{Daemon, Delivery, Link, Sender, Target};
 use futures::{StreamExt, channel::mpsc};
 use gpui::{AppContext, Context, Entity};
-use proto::{Event, Request};
+use proto::{AgentState, Event, Request};
 use std::{
     collections::HashMap,
     sync::{Arc, Mutex},
@@ -47,6 +47,8 @@ pub struct Session {
     command: Option<String>,
     /// The program ended, with its exit code if it had one.
     pub exited: Option<Option<u32>>,
+    /// The agent's last reported state, and when it was reported.
+    pub agent: Option<(AgentState, Instant)>,
 }
 
 pub struct Host {
@@ -122,6 +124,7 @@ impl Host {
             cwd,
             command,
             exited: None,
+            agent: None,
         };
         self.send_open(&name, &session);
         self.sessions.insert(name, session);
@@ -312,12 +315,21 @@ impl Host {
                 }
             }
             Event::PtyOpened {
-                session, replay, ..
+                session,
+                replay,
+                agent,
+                ..
             } => {
                 // Attached or new, the screen starts over, from the
                 // session's recent output if it has any.
                 if let Some(session) = self.sessions.get_mut(&session) {
                     session.exited = None;
+                    session.agent = agent.map(|(state, secs)| {
+                        let at = Instant::now()
+                            .checked_sub(Duration::from_secs(secs))
+                            .unwrap_or_else(Instant::now);
+                        (state, at)
+                    });
                     session.view.update(cx, |view, cx| {
                         view.reset(cx);
                         view.replay(&replay, cx);
@@ -332,6 +344,11 @@ impl Host {
             Event::PtyExit { session, code } => {
                 if let Some(session) = self.sessions.get_mut(&session) {
                     session.exited = Some(code);
+                }
+            }
+            Event::AgentState { session, state } => {
+                if let Some(session) = self.sessions.get_mut(&session) {
+                    session.agent = Some((state, Instant::now()));
                 }
             }
             Event::GitStatus { path, branch, .. } => {

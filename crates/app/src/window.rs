@@ -1,6 +1,6 @@
-//! The window: workspace tabs in the title bar, the run strip under them when
-//! a workspace has more than one run, the run's tabs, and the agent sidebar
-//! on the right of every tab.
+//! The window: the overview and the workspace tabs in the title bar, the run
+//! strip under them when a workspace has more than one run, the run's tabs,
+//! and the agent sidebar on the right of every tab.
 //!
 //! The app's own keys are all Ctrl+Shift, so they never take a key a program
 //! in a terminal needs: Ctrl+Shift+T opens a shell tab, Ctrl+Shift+W closes
@@ -8,11 +8,16 @@
 //! and Ctrl+PageDown between workspaces, and Ctrl+Shift+A shows, hides and
 //! focuses the agent.
 
-use crate::{host::Host, theme::Theme, workspace::Workspace};
-use gpui::{
-    AnyElement, Context, Div, FontWeight, Hsla, KeyDownEvent, MouseButton, SharedString, Stateful,
-    Window, div, prelude::*, px, relative,
+use crate::{
+    host::Host,
+    theme::Theme,
+    workspace::{RunState, Workspace},
 };
+use gpui::{
+    AnyElement, Context, Div, FocusHandle, FontWeight, Hsla, KeyDownEvent, MouseButton,
+    SharedString, Stateful, Window, div, prelude::*, px, relative,
+};
+use std::time::{Duration, Instant};
 
 /// The agent sidebar's share of the window, and its widest.
 const AGENT_SHARE: f32 = 0.4;
@@ -21,7 +26,11 @@ const AGENT_MAX: f32 = 560.;
 pub struct Root {
     workspaces: Vec<Workspace>,
     active: usize,
+    /// The overview tab is open, rather than the active workspace.
+    overview: bool,
     agent_open: bool,
+    /// Holds the keys while no terminal is on screen.
+    focus: FocusHandle,
 }
 
 impl Root {
@@ -45,10 +54,24 @@ impl Root {
         for ws in &workspaces {
             cx.observe(&ws.host, |_, _, cx| cx.notify()).detach();
         }
+        // Times like "working · 4m" move on by themselves.
+        cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor()
+                    .timer(Duration::from_secs(30))
+                    .await;
+                if this.update(cx, |_, cx| cx.notify()).is_err() {
+                    return;
+                }
+            }
+        })
+        .detach();
         let root = Self {
             workspaces,
             active: 0,
+            overview: false,
             agent_open: true,
+            focus: cx.focus_handle(),
         };
         root.focus_active(window, cx);
         root
@@ -60,7 +83,10 @@ impl Root {
 
     /// Focus the active tab's terminal, or the agent when there is none.
     fn focus_active(&self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(ws) = self.workspace() else { return };
+        let Some(ws) = self.workspace().filter(|_| !self.overview) else {
+            window.focus(&self.focus, cx);
+            return;
+        };
         let run = ws.run();
         let view = match run.active() {
             Some(tab) => &tab.view,
@@ -70,9 +96,24 @@ impl Root {
         window.focus(&focus, cx);
     }
 
+    fn show_overview(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.overview = true;
+        self.focus_active(window, cx);
+        cx.notify();
+    }
+
+    /// Opens a run, from the overview.
+    fn open_run(&mut self, ws: usize, run: usize, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(workspace) = self.workspaces.get_mut(ws) {
+            workspace.active_run = run.min(workspace.runs.len() - 1);
+            self.select_workspace(ws, window, cx);
+        }
+    }
+
     fn select_workspace(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
         if index < self.workspaces.len() {
             self.active = index;
+            self.overview = false;
             self.focus_active(window, cx);
             cx.notify();
         }
@@ -146,8 +187,9 @@ impl Root {
         cx.stop_propagation();
     }
 
-    /// Workspace tabs, as a window's native tabs: equal widths across the
-    /// title bar.
+    /// The overview, then the workspace tabs, as a window's native tabs:
+    /// equal widths across the title bar. A count is the runs that need you;
+    /// a green dot, a run that finished since you last looked.
     fn title_bar(&self, t: &Theme, cx: &mut Context<Self>) -> Div {
         let mut bar = div()
             .h(px(34.))
@@ -156,8 +198,35 @@ impl Root {
             .bg(t.chrome)
             .border_b_1()
             .border_color(t.border);
+        let (need, done) = self
+            .workspaces
+            .iter()
+            .map(|ws| ws.attention(cx))
+            .fold((0, false), |(n, d), (wn, wd)| (n + wn, d || wd));
+        let mut overview = div()
+            .id("overview")
+            .flex_none()
+            .flex()
+            .items_center()
+            .gap(px(6.))
+            .px(px(16.))
+            .text_size(px(13.))
+            .text_color(if self.overview { t.bright } else { t.muted })
+            .border_r_1()
+            .border_color(t.border)
+            .cursor_pointer()
+            .on_click(cx.listener(|this, _, window, cx| this.show_overview(window, cx)))
+            .child("Overview")
+            .children(badges(t, need, done));
+        overview = if self.overview {
+            overview.bg(t.bg)
+        } else {
+            overview.hover(|s| s.bg(t.hover))
+        };
+        bar = bar.child(overview);
         for (i, ws) in self.workspaces.iter().enumerate() {
-            let selected = i == self.active;
+            let selected = i == self.active && !self.overview;
+            let (need, done) = ws.attention(cx);
             let host = ws.host.read(cx);
             let label = match host.target.hops.is_empty() {
                 true => ws.name.clone(),
@@ -188,7 +257,10 @@ impl Root {
             if !host.is_up() {
                 tab = tab.child(dot(t.faint, true));
             }
-            bar = bar.child(tab.child(div().truncate().child(label)));
+            bar = bar.child(
+                tab.child(div().truncate().child(label))
+                    .children(badges(t, need, done)),
+            );
         }
         bar
     }
@@ -199,6 +271,7 @@ impl Root {
             return None;
         }
         let branch = ws.branch(cx).unwrap_or_else(|| "checkout".into());
+        let host = ws.host.read(cx);
         let mut strip = div()
             .h(px(30.))
             .flex_none()
@@ -209,8 +282,9 @@ impl Root {
             .bg(t.chrome)
             .border_b_1()
             .border_color(t.border);
-        for (i, _run) in ws.runs.iter().enumerate() {
+        for (i, run) in ws.runs.iter().enumerate() {
             let selected = i == ws.active_run;
+            let state = run.state(host).0;
             strip = strip.child(
                 div()
                     .flex()
@@ -222,7 +296,7 @@ impl Root {
                     .text_size(px(12.5))
                     .text_color(if selected { t.bright } else { t.muted })
                     .when(selected, |d| d.bg(t.raised))
-                    .child(dot(t.idle, true))
+                    .child(state_dot(t, state))
                     .child(branch.clone()),
             );
         }
@@ -296,17 +370,20 @@ impl Root {
                 .child("⇤")
                 .into_any_element();
         }
-        let exited = ws
-            .host
-            .read(cx)
-            .session(&agent.session)
-            .and_then(|s| s.exited);
+        let host = ws.host.read(cx);
+        let exited = host.session(&agent.session).and_then(|s| s.exited);
+        let (state, since) = ws.run().state(host);
         let status = match exited {
             Some(code) => format!(
                 "ended{}",
                 code.map(|c| format!(" ({c})")).unwrap_or_default()
             ),
-            None => String::new(),
+            None => match since {
+                Some(at) if state != RunState::Idle => {
+                    format!("{} · {}", state.label(), ago(at))
+                }
+                _ => state.label().into(),
+            },
         };
         div()
             .w(relative(AGENT_SHARE))
@@ -328,6 +405,7 @@ impl Root {
                     .border_b_1()
                     .border_color(t.border)
                     .text_size(px(12.5))
+                    .child(state_dot(t, state))
                     .child(
                         div()
                             .font_weight(FontWeight::SEMIBOLD)
@@ -354,8 +432,15 @@ impl Root {
 }
 
 impl Render for Root {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = Theme::get(cx);
+        // The run on screen, in a window in front, has been looked at.
+        if !self.overview && window.is_window_active() {
+            if let Some(ws) = self.workspaces.get_mut(self.active) {
+                let active = ws.active_run;
+                ws.runs[active].seen = Some(Instant::now());
+            }
+        }
         let mut root = div()
             .size_full()
             .flex()
@@ -363,8 +448,12 @@ impl Render for Root {
             .bg(t.bg)
             .text_color(t.text)
             .text_size(px(13.))
+            .track_focus(&self.focus)
             .capture_key_down(cx.listener(Self::capture_key))
             .child(self.title_bar(&t, cx));
+        if self.overview {
+            return root.child(self.overview(&t, cx));
+        }
         let Some(ws) = self.workspace() else {
             return root;
         };
@@ -411,6 +500,149 @@ impl Render for Root {
                 )
                 .child(self.agent_bar(ws, &t, cx)),
         )
+    }
+}
+
+impl Root {
+    /// Every run in every workspace, sorted into needs you, done, working
+    /// and idle; the longest waiting first within each.
+    fn overview(&self, t: &Theme, cx: &mut Context<Self>) -> Div {
+        let mut rows: Vec<(RunState, Option<Instant>, usize, usize)> = Vec::new();
+        for (w, ws) in self.workspaces.iter().enumerate() {
+            let host = ws.host.read(cx);
+            for (r, run) in ws.runs.iter().enumerate() {
+                let (state, since) = run.state(host);
+                rows.push((state, since, w, r));
+            }
+        }
+        let order = [
+            RunState::NeedsYou,
+            RunState::Done,
+            RunState::Working,
+            RunState::Idle,
+        ];
+        let mut page = div()
+            .id("overview-page")
+            .size_full()
+            .overflow_y_scroll()
+            .flex()
+            .flex_col()
+            .gap(px(18.))
+            .p(px(24.));
+        for state in order {
+            let mut group: Vec<_> = rows.iter().filter(|row| row.0 == state).collect();
+            if group.is_empty() {
+                continue;
+            }
+            group.sort_by_key(|row| row.1);
+            let mut list = div()
+                .flex()
+                .flex_col()
+                .border_1()
+                .border_color(t.border)
+                .rounded(px(6.));
+            for &&(state, since, w, r) in &group {
+                let ws = &self.workspaces[w];
+                let branch = ws.branch(cx).unwrap_or_else(|| "checkout".into());
+                let host = ws.host.read(cx).target.short().to_string();
+                list = list.child(
+                    div()
+                        .id(SharedString::from(format!("row-{w}-{r}")))
+                        .flex()
+                        .items_center()
+                        .gap(px(10.))
+                        .px(px(14.))
+                        .py(px(9.))
+                        .border_b_1()
+                        .border_color(t.border)
+                        .cursor_pointer()
+                        .hover(|s| s.bg(t.hover))
+                        .on_click(
+                            cx.listener(move |this, _, window, cx| this.open_run(w, r, window, cx)),
+                        )
+                        .child(state_dot(t, state))
+                        .child(div().text_color(t.bright).child(ws.name.clone()))
+                        .child(div().text_color(t.muted).child(branch))
+                        .child(div().flex_1())
+                        .child(div().text_color(t.faint).text_size(px(12.)).child(host))
+                        .child(
+                            div()
+                                .w(px(48.))
+                                .text_color(t.muted)
+                                .text_size(px(12.))
+                                .text_right()
+                                .child(since.map(ago).unwrap_or_default()),
+                        ),
+                );
+            }
+            page = page.child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(8.))
+                    .max_w(px(900.))
+                    .child(
+                        div()
+                            .text_size(px(12.))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(t.muted)
+                            .child(format!("{} · {}", state.label(), group.len())),
+                    )
+                    .child(list),
+            );
+        }
+        div().flex_1().min_h_0().child(page)
+    }
+}
+
+/// A run's state as a small still dot: needs you, the only one that stands
+/// out; working; done; and idle, a ring.
+fn state_dot(t: &Theme, state: RunState) -> Div {
+    match state {
+        RunState::NeedsYou => dot(t.input, false),
+        RunState::Done => dot(t.done, false),
+        RunState::Working => dot(t.working, false),
+        RunState::Idle => dot(t.idle, true),
+    }
+}
+
+/// A tab's count of runs that need you, and a green dot for one finished
+/// unseen.
+fn badges(t: &Theme, need: usize, done: bool) -> Vec<AnyElement> {
+    let mut out = Vec::new();
+    if need > 0 {
+        out.push(
+            div()
+                .flex_none()
+                .min_w(px(16.))
+                .h(px(16.))
+                .px(px(4.))
+                .rounded_full()
+                .bg(t.input)
+                .text_color(gpui::black())
+                .text_size(px(10.5))
+                .font_weight(FontWeight::BOLD)
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(need.to_string())
+                .into_any_element(),
+        );
+    }
+    if done {
+        out.push(dot(t.done, false).into_any_element());
+    }
+    out
+}
+
+/// How long ago, shortly: "now", "4m", "2h", "3d".
+fn ago(at: Instant) -> String {
+    let secs = at.elapsed().as_secs();
+    match secs {
+        0..60 => "now".into(),
+        60..3600 => format!("{}m", secs / 60),
+        3600..86400 => format!("{}h", secs / 3600),
+        _ => format!("{}d", secs / 86400),
     }
 }
 
