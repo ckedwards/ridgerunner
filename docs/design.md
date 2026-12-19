@@ -141,7 +141,9 @@ Adding a workspace goes on to starting its first run, as a workspace without one
 
 ### Starting a run
 
-A run starts in the workspace whose tab is open, from a dialog of two pages:
+A run starts in the workspace whose tab is open, from the "+" at the end of the run strip, or,
+with one run and so no strip, "+ run" at the end of the run's tabs; Ctrl+Shift+N from anywhere.
+It opens a dialog of two pages:
 
 1. **Setup:** a new worktree from a branch, and the new branch's name; or the checkout as it is.
 2. **Credentials,** only when the run gets a new container, that is a new worktree in a
@@ -795,6 +797,7 @@ one 908-byte version from January 2021, a library only, with no command and no r
 | 2026-12-19 | The seventh spike starts the app itself, a Cargo workspace in `crates/`, grown from the spikes' code |
 | 2026-12-19 | A terminal session runs its command through the user's login shell, for the PATH and environment a login gives |
 | 2026-12-19 | Run states come from Claude Code's hooks, passed with `--settings` and reported through `ridged hook`; `ridged` keeps them |
+| 2026-12-19 | A new run starts from the strip's "+", or "+ run" beside the run's tabs when there is no strip, or Ctrl+Shift+N |
 
 ## References
 
