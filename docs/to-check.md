@@ -119,6 +119,28 @@ the tabs weren't seen.
 - [ ] **Names come back** after quitting and starting the app again.
 - [ ] **The selected tab's accent** runs along its top, as in the identity's window.
 
+## The files tab
+
+Built and type-checked, with tests for the gutter's marks and the state file; nothing of it was
+seen or clicked.
+
+- [ ] **The tab reads "files",** with "Changes | All files" over the tree and the open files
+      under it; both headers fold their part.
+- [ ] **One click** shows a file and puts it in the open list in italics; the next click
+      replaces it; a double click keeps it and puts the cursor in its editor.
+- [ ] **An edit** keeps a previewed file, and its dot shows in the list, over the file and on
+      the tab.
+- [ ] **A changed file** is its diff in Changes and itself in All files, with its changed lines
+      marked in the gutter: green added, yellow changed, red where lines went. "Diff" switches.
+- [ ] **The marks keep up** when an agent edits the file while it's shown.
+- [ ] **Closing** from the ×, a middle click or the right-click menu; a file with unsaved edits
+      asks first, and closing its run names it.
+- [ ] **"Open in a tab"** in the right-click menu opens the file in a tab of its own.
+- [ ] **A link** to a file in rendered markdown opens it in the files tab.
+- [ ] **Keys in the editor** don't reach the tree: typing c, j, k or 1 to 3 in a file edits it.
+- [ ] **After a restart** the open files, the one shown and the tree's mode come back; the file
+      tabs you had before stay tabs.
+
 ## The identity in the window
 
 Seen in the house, warm, green, bloom, wool and high-contrast themes from state files and a

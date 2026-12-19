@@ -64,12 +64,13 @@ checkpoints, and notes.
 ├────────────────────────────────────────────────────────────────────────┤
 │ ● feat/changes-tree   ● fix/term-resize   ● docs/mockups   ○ master  + │
 ├──────────────────────────────────────────────────────┬─────────────────┤
-│ [ changes ] [ shell ] [ README.md ] [ PR #42 ] [ + ] │ agent         ⇥ │
+│ [ files ] [ shell ] [ PR #42 ] [ + ]                 │ agent         ⇥ │
 ├──────────────┬───────────────────────────────────────┤                 │
-│ ▾ src        │                                       │ the run's agent │
-│   M app.rs   │  active tab: changes · terminal ·     │ terminal,       │
-│   A new.rs   │  file · markdown · browser            │ collapsible     │
-│   D old.rs   │                                       │                 │
+│ ▾ Files      │                                       │ the run's agent │
+│   M app.rs   │  active tab: files (the shown file's  │ terminal,       │
+│   A new.rs   │  diff, or the file itself) · terminal │ collapsible     │
+│ ▾ Open       │  · browser · a file in its own tab    │                 │
+│   README.md  │                                       │                 │
 └──────────────┴───────────────────────────────────────┴─────────────────┘
 ```
 
@@ -80,8 +81,8 @@ checkpoints, and notes.
   done, working and idle.
 - **The run strip** under the workspace tabs: each run's state and branch. A workspace with one
   run has no strip.
-- **The run's tabs:** terminals, files, the changes view and browser pages. Each but the
-  changes tab closes from its ×, shown on the selected tab and the one under the mouse, from a
+- **The run's tabs:** the files tab, first, then terminals, browser pages, and files opened in
+  a tab of their own. Each but the files tab closes from its ×, shown on the selected tab and the one under the mouse, from a
   middle click, or from its menu, which a right click opens. Any of them renames from a double
   click or its menu; Enter keeps the name, Esc drops it, and an empty name goes back to the
   tab's own title.
@@ -249,7 +250,8 @@ Closing the app loses nothing, because the daemon keeps terminals and agents run
 machine or the daemon restarts, the app reopens everything as it was:
 
 - **Layout:** the workspaces, their runs and tabs (shells, and files by their path, with the
-  names given them), which tab is shown, when each run was last looked at, the sidebar's state, and each browser tab's
+  names given them), the files tab's open files, the one shown and its tree's mode, which tab
+  is shown, when each run was last looked at, the sidebar's state, and each browser tab's
   page. They are kept in a state file (`$XDG_STATE_HOME/ridgerunner/state.json`, or under
   `~/Library/Application Support/Ridgerunner` on macOS), with the places added before. A run
   keeps the id that names its sessions, so a launch attaches to the sessions `ridged` kept.
@@ -498,7 +500,10 @@ terminal does:
   spike. A mouse wheel moves three lines a notch. In a program that takes the mouse, the program
   decides how far to scroll.
 
-## Changes view
+## Files
+
+The files tab is the run's files: what changed, every file, and the files open. It was the
+changes view, and still opens on what changed.
 
 One toggle, three comparisons:
 
@@ -511,7 +516,8 @@ One toggle, three comparisons:
 - **Tree badges:** added, modified, deleted and renamed, for whichever mode is active.
 - **Deleted files:** shown as ghost entries so they are not invisible.
 - **Untracked files:** count as added.
-- **Changed only:** a filter on the same tree, not a separate panel.
+- **Changes and All files:** the tree's two modes, over it: the mode's changed files, or every
+  file with the changed ones badged. One tree, not a separate panel.
 - **Base branch:** detected from the remote's default branch, overridable per repository.
 - **Freshness:** the daemon watches what git doesn't ignore in the worktree, and the git
   directory, and pushes updates.
@@ -522,10 +528,19 @@ One toggle, three comparisons:
 - **One look is three git commands at once:** the mode's `git diff --name-status`, after
   `git merge-base` in Branch mode; the untracked files; and the tracked files, for the tree.
   `git diff --numstat` runs beside the first, for the lines added and removed.
-- **A tab of the run's, first among them:** the mode bar on top, then the tree beside the
-  selected file's diff, as in the mockups. Up and Down go through the changed files; 1, 2 and 3
-  switch modes; C switches "changed only". A double click, or "Open ›" over a diff, opens the
-  file in a tab.
+- **A tab of the run's, first among them:** the mode bar on top, then the tree beside the shown
+  file, with the files open in a short list under the tree. Each part's header folds it. Up and
+  Down go through the changed files; 1, 2 and 3 switch modes; C switches between Changes and
+  All files.
+- **The shown file:** a changed one is its diff in Changes and the file itself in All files,
+  with its changed lines marked in the editor's gutter: added, changed, and where lines went,
+  in the badges' colors. "Diff" over it switches. A file unchanged is always itself, and a
+  deleted one always its diff.
+- **The open files:** one click shows a file and puts it in the list in italics, until the next
+  click replaces it; a double click, or an edit, keeps it, and a double click puts the cursor in
+  it. A file closes from its × or a middle click. A right click on a file offers to keep it, to
+  close it, or to open it in a tab of its own, the one way a file gets a tab. There is no second
+  row of tabs for open files: the window has enough rows.
 - **On the workspace's host,** even for a run in a container: the worktree is the same folder,
   and git on the host reaches it as quickly.
 
@@ -545,7 +560,7 @@ checks and, for a stack, its place in the stack.
   draft, merged or closed, the review decision, and the checks: ✓ all passed, ✗ how many
   failed, ● how many are still running. Clicking it opens the page in a tab, or shows the tab
   it is already in.
-- **Right base for local changes:** the changes view's Branch mode compares against the pull
+- **Right base for local changes:** the files tab's Branch mode compares against the pull
   request's base, which in a stack is the branch below, not the trunk.
 - **Hands off the branches:** the app never rebases, restacks or merges. That stays with
   `gh stack` or whichever stacking tool is in use, run in a terminal.
@@ -556,8 +571,9 @@ checks and, for a stack, its place in the stack.
 
 Editing is required for 1.0. The viewer came first and editing is layered on it.
 
-- **A file opens in a tab of its run,** from the changes view, with highlighting and line
-  numbers and no wrapping. A tab with unsaved edits has a dot after its name. Ctrl+S saves
+- **A file opens in the files tab,** in its list of open files, or in a tab of its own when
+  asked, with highlighting and line numbers and no wrapping. A file with unsaved edits has a dot
+  after its name, and so does the files tab while one of its files has. Ctrl+S saves
   (Cmd+S on macOS); Ctrl+Shift+Enter and Ctrl+Alt+Enter are the find bar's replace and
   replace all. A file that isn't UTF-8 opens to view only, as saving it would change its bytes.
 - **Markdown:** a `.md` file opens rendered, as a page in the browser, with "Source" to see and
@@ -569,7 +585,7 @@ Editing is required for 1.0. The viewer came first and editing is layered on it.
   - **Untrusted:** raw HTML is cleaned to an allowlist by ammonia, as GitHub does, and the page's
     content security policy runs only the app's scripts. The page shares the profile that holds
     the GitHub sign-in.
-  - **Links:** a `#` link scrolls the page; a link to a file in the run opens it in a tab; a web
+  - **Links:** a `#` link scrolls the page; a link to a file in the run opens it in the files tab; a web
     link opens a page tab in the run.
   - **Images:** relative ones show for workspaces on this machine. On a remote host or in a
     container only web images show, until the page can fetch through `ridged`.
@@ -588,7 +604,7 @@ Editing is required for 1.0. The viewer came first and editing is layered on it.
 - **Unsaved edits outlast a quit,** as in VS Code: kept beside the state file half a second
   after typing stops, and as the app quits, with the file they were made on. Opening the tab
   again brings them back, and if the file changed meanwhile, the bar shows it.
-- **Closing loses nothing unasked:** closing a file tab with unsaved edits asks first, and the
+- **Closing loses nothing unasked:** closing a file with unsaved edits asks first, and the
   dialog for closing a run or a workspace names the files whose edits would be lost.
 - **A reload applies only what changed:** the app diffs the buffer against the file by lines and
   applies each changed run as an edit, rather than replacing the whole buffer. The syntax tree
@@ -901,7 +917,7 @@ one 908-byte version from January 2021, a library only, with no command and no r
   so a new build starts without the old one's terminals, and the old server keeps running.
 - Whether `ridged` survives the SSH session on a host with logind's `KillUserProcesses=yes`, and
   if not, whether `systemd-run --user` or lingering is the way round it.
-- How long the changes view should wait after the watcher's events before looking again, so it
+- How long the files tab should wait after the watcher's events before looking again, so it
   keeps up with an agent writing many files without looking again for each one.
 - Whether the app should keep an SSH ControlMaster of its own. It halved reconnects in the
   spike when only the client end died, but a stale master after a network change hangs new
@@ -999,6 +1015,8 @@ one 908-byte version from January 2021, a library only, with no command and no r
 | 2026-12-19 | The fonts are bundled with the app, so it looks the same with nothing installed. Rejected: using them only where they are installed |
 | 2026-12-19 | Terminals fall back to a bundled Symbols Nerd Font Mono for icons, so a prompt's icons show with nothing installed and with any `RIDGE_FONT`. Rejected: bundling JetBrains Mono's Nerd Font build, three times the size, in place of the identity's JetBrains Mono |
 | 2026-12-19 | A run's tabs close from a × on each, and rename from a double click; a right click opens a menu with both. A name given is kept with the layout |
+| 2026-12-19 | The changes tab is the files tab: its tree shows Changes or All files, and a changed file is its diff, or itself with its changed lines in the gutter. Picked from mockups over a separate files tab, a folder column beside every tab, and going to files by name only |
+| 2026-12-19 | Files open inside the files tab, in a list under its tree; a file gets a tab of its own only when asked, from its right-click menu. Rejected: a tab for each file opened, and a second row of tabs for open files |
 
 ## References
 
