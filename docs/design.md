@@ -302,6 +302,17 @@ Worktrees and containers: **one container per worktree.**
   asks whether to forward the host's SSH agent into it, so git there pushes with the user's
   keys, which stay on the host: on by default. Sharing the host's `gh` sign-in, for `gh` itself
   and HTTPS remotes, is the other option, off by default.
+  - The agent's socket is mounted into the container, as the CLI has no option for it, and
+    `SSH_AUTH_SOCK` set in its sessions. A host with no agent skips it. Mounts are fixed when
+    a container is made, so one made without the agent stays without.
+  - The `gh` sign-in goes in as `GH_TOKEN`, from `gh auth token` on the host, with a git
+    credential helper for GitHub set through `GIT_CONFIG_*`, so HTTPS pushes work without `gh`
+    installed inside. The token is in the container's sessions; the app never stores it.
+- **Bringing containers up:** `ridged` runs `devcontainer up` for a run when it starts, and
+  again for each saved run at launch, which finds the running container or starts a stopped
+  one. The state file keeps only the answers from the second page; the identity, socket and
+  token are worked out again each time. A run in the checkout of a devcontainer workspace uses
+  the checkout's container, shared by the runs there, with the default answers.
 - **Git inside the container:** a worktree's `.git` file points at the main repository by
   absolute path. The main repository's git directory, found with
   `git rev-parse --git-common-dir`, is mounted at that same path so git resolves it. Not the
@@ -709,10 +720,15 @@ one 908-byte version from January 2021, a library only, with no command and no r
 - The name is free on GitHub. On crates.io, `ridgerunner` is free; only `ridge` and `ridge-core`
   exist (checked 2026-12-18). A web search found no dev tool called Ridgerunner. RidgeRun is an
   unrelated embedded-Linux company.
-- Forwarding the SSH agent into a container: the `devcontainer` CLI has no option for it, so
-  the socket would be mounted and `SSH_AUTH_SOCK` set, and through an SSH host it needs `ssh -A`
-  first. Untried.
+- Forwarding the SSH agent into a container on an SSH host: it needs `ssh -A` to that host
+  first. Untried; on this machine, the socket is mounted and `SSH_AUTH_SOCK` set.
 - How the host's Claude Code sign-in is shared with a container, and what that exposes there.
+  From Claude Code's docs (2026-12-19): `claude setup-token` makes a one-year token for
+  `CLAUDE_CODE_OAUTH_TOKEN`, for Pro, Max, Team and Enterprise plans, without Remote Control
+  or claude.ai connectors; copying `.credentials.json` between machines is discouraged; their
+  reference devcontainer keeps `~/.claude` in a named volume with `CLAUDE_CONFIG_DIR` pointing
+  at it. On macOS the sign-in is in the Keychain, out of a Linux container's reach. Until this
+  is decided, Claude Code signs in inside each container.
 - Who draws the JetBrains terminal. Their post announcing the move to Ghostty could not be
   fetched, so the claim that they render it themselves is inferred from the library having no renderer.
 - What a full scrollback costs in memory per terminal, to set its default. Not yet measured.
@@ -801,6 +817,9 @@ one 908-byte version from January 2021, a library only, with no command and no r
 | 2026-12-19 | Run states come from Claude Code's hooks, passed with `--settings` and reported through `ridged hook`; `ridged` keeps them |
 | 2026-12-19 | A new run starts from the strip's "+", or "+ run" beside the run's tabs when there is no strip, or Ctrl+Shift+N |
 | 2026-12-19 | Workspaces, runs and recent places live in a state file; a run's id names its sessions, so a launch reattaches |
+| 2026-12-19 | The SSH agent goes into a container as a mounted socket; the `gh` sign-in as `GH_TOKEN` with a git credential helper, never stored |
+| 2026-12-19 | A container run's container is brought up again at each launch; only the second page's answers are saved |
+| 2026-12-19 | Checkout runs in a devcontainer workspace share the checkout's container, with the default answers |
 
 ## References
 
