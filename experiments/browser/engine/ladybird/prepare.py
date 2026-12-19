@@ -19,7 +19,7 @@ import sys
 import urllib.request
 from pathlib import Path
 
-# Ports zgx's build leaves out of Ladybird's, and why. Each would bring a copyleft licence into an app's engine.
+# Ports zgx's build leaves out of Ladybird's, and why. Each would bring a copyleft license into an app's engine.
 LEFT_OUT = {
     "cpptrace": "only for stack traces; brings libdwarf (LGPL-2.1). Ladybird falls back to backtrace.h",
     "libdwarf": "only for cpptrace (LGPL-2.1)",
@@ -120,7 +120,7 @@ def check(installed: Path, triplet: str):
         sys.exit(f"left-out ports were installed for {triplet}: {', '.join(found)}")
     ffmpeg_copyright = installed / triplet / "share" / "ffmpeg" / "copyright"
     if "ffmpeg" in ports:
-        # FFmpeg's configure says the licence it built under; vcpkg keeps its log when it built FFmpeg here (not when
+        # FFmpeg's configure says the license it built under; vcpkg keeps its log when it built FFmpeg here (not when
         # its binary cache had it, whose copyright file the portfile picked from the same line).
         logs = list(Path(installed).parent.glob("vcpkg*/buildtrees/ffmpeg/build-*-rel-out.log"))
         logs += list(Path(os.environ.get("VCPKG_ROOT", "/nonexistent")).glob("buildtrees/ffmpeg/build-*-rel-out.log"))
@@ -130,7 +130,7 @@ def check(installed: Path, triplet: str):
                 sys.exit(f"FFmpeg's configure says {lines[0]!r}, not the LGPL 2.1: see {log}")
         text = ffmpeg_copyright.read_text()
         if "GNU LESSER GENERAL PUBLIC LICENSE" not in text or "Version 2.1" not in text:
-            sys.exit(f"FFmpeg was built under another licence than the LGPL 2.1: see {ffmpeg_copyright}")
+            sys.exit(f"FFmpeg was built under another license than the LGPL 2.1: see {ffmpeg_copyright}")
     print(f"check: {len(ports)} ports for {triplet}, none of {', '.join(FORBIDDEN)}; FFmpeg LGPL-2.1", file=sys.stderr)
 
 

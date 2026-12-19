@@ -7,7 +7,7 @@ Everything goes under the cache (ZGX_LADYBIRD_CACHE, else ~/.cache/zgx-ladybird 
 Ladybird's source at its commit, vcpkg at the baseline Ladybird's manifest names, the build, and the install, which a
 later build with the same release and host source reuses. Nothing of Ladybird's is kept in zgx's repository.
 
-The build leaves out of Ladybird what would bring a copyleft licence (prepare.py's LEFT_OUT), builds zgx's host in
+The build leaves out of Ladybird what would bring a copyleft license (prepare.py's LEFT_OUT), builds zgx's host in
 place of Ladybird's Qt browser (zgx-project-include.cmake), and fails if a left-out port is planned or installed, if
 FFmpeg isn't LGPL-2.1, or if Ladybird's list of third-party notices (LICENSES.txt) wasn't made.
 

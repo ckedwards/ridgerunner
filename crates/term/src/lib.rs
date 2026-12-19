@@ -23,8 +23,8 @@ pub trait Pty: Send + Sync + 'static {
     fn size(&self) -> (u16, u16);
 }
 
-/// A terminal's colours: its default foreground, background and cursor, and
-/// the 16 colours programs name. The other 240 are generated from them, as
+/// A terminal's colors: its default foreground, background and cursor, and
+/// the 16 colors programs name. The other 240 are generated from them, as
 /// Ghostty does.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct Colors {

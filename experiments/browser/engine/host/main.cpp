@@ -235,7 +235,7 @@ private:
             writer.u64_(m_id).str(""sv);
             s_connection->send(writer);
         };
-        // A page without a theme colour reports a transparent one.
+        // A page without a theme color reports a transparent one.
         on_theme_color_change = [this](Gfx::Color color) {
             Writer writer { ToZgx::ThemeColor };
             writer.u64_(m_id).u8_(color.alpha() > 0 ? 1 : 0).u8_(color.red()).u8_(color.green()).u8_(color.blue()).u8_(color.alpha());

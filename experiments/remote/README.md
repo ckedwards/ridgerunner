@@ -24,7 +24,7 @@ mise exec -- cargo build --release -p app            # the window
 - **Targets:** `local`, `ssh:<host>`, `docker:[<user>@]<container>`, `podman:[<user>@]<container>`, chained with
   `/`: `ssh:devbox/docker:web` is a container on an SSH host. SSH is the system `ssh`, with
   `~/.ssh/config`; `SPIKE_SSH_CONFIG` points it at another config file instead.
-- **The window:** the folder as a tree, coloured by git status, and a terminal in the user's
+- **The window:** the folder as a tree, colored by git status, and a terminal in the user's
   login shell on the target. The status line shows the round trip and the link's state.
   Ctrl+Shift+D drops the link, as a network would. Closing the window leaves the terminal
   running; opening it again with the same session name attaches to it.
@@ -127,7 +127,7 @@ watches the rest without recursion, adding folders as they're made. A change arr
 
 You used it over SSH at a 50 ms round trip, with your shell and Claude Code in its terminal.
 
-- **Typing feels fine** at 50 ms, by your judgement.
+- **Typing feels fine** at 50 ms, by your judgment.
 - **The tree and git status follow changes:** a file made in the terminal appears in the tree,
   marked untracked, and the count of changes goes up, about 50 ms plus a round trip later.
 - **A dropped link is a pause:** Ctrl+Shift+D, or the proxy cutting or stalling the link, shows

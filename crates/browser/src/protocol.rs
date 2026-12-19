@@ -205,7 +205,7 @@ pub(crate) enum FromHost {
         view: u64,
         url: String,
     },
-    /// The page's theme colour, or none.
+    /// The page's theme color, or none.
     ThemeColor {
         view: u64,
         color: Option<(u8, u8, u8, u8)>,

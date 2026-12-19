@@ -20,7 +20,7 @@ one window.
 - **Agent terminals:** real terminals good enough to live in all day.
 - **Code viewer and editor:** folder explorer, syntax highlighting, a clear view of what
   changed, and modest editing by 1.0.
-- **Markdown that looks right:** GitHub-flavoured markdown, tables, task lists, mermaid, live reload.
+- **Markdown that looks right:** GitHub-flavored markdown, tables, task lists, mermaid, live reload.
 - **The pull request in the app:** each run's pushed code, reviewed on GitHub's own page
   in a browser tab.
 - **Workspaces and runs:** a workspace opens a folder, on this machine or an SSH host, a
@@ -111,7 +111,7 @@ A light theme and a dark one. The app follows the system's setting, and switches
 changes; a setting picks light or dark instead.
 
 - **How the app knows:** GPUI reports the window's appearance and its changes: from macOS
-  itself, and on Linux from the XDG desktop portal's colour scheme. A desktop that states no
+  itself, and on Linux from the XDG desktop portal's color scheme. A desktop that states no
   preference gets light.
 - **What a theme covers:** the window, the terminals' palette, code and diff highlighting, and
   markdown. Browser pages are told which one is in use (`prefers-color-scheme`), and a page that
@@ -239,11 +239,11 @@ Choices we ruled out:
 - **kitty as the terminal:** it is a standalone app, not an embeddable library.
 - **Zed's editor crate:** GPL-licensed, which conflicts with the MIT preference below.
 
-### Licence
+### License
 
 The preference is MIT for Ridgerunner itself, without reinventing what already exists.
 
-| Dependency | Licence | Fits MIT? |
+| Dependency | License | Fits MIT? |
 |---|---|---|
 | GPUI | Apache-2.0 | Yes |
 | libghostty-vt | MIT | Yes |
@@ -252,8 +252,8 @@ The preference is MIT for Ridgerunner itself, without reinventing what already e
 | Zed's editor crate | GPL | No |
 
 The Ladybird caveat: a Ladybird build pulls in LGPL and MPL libraries such as FFmpeg. The zgx
-project ships these as shared libraries with a licence audit. That affects how binaries are
-distributed, not the licence of our own code.
+project ships these as shared libraries with a license audit. That affects how binaries are
+distributed, not the license of our own code.
 
 ## Architecture
 
@@ -544,7 +544,7 @@ Editing is required for 1.0. The viewer came first and editing is layered on it.
   dialog for closing a run or a workspace names the files whose edits would be lost.
 - **A reload applies only what changed:** the app diffs the buffer against the file by lines and
   applies each changed run as an edit, rather than replacing the whole buffer. The syntax tree
-  is updated rather than rebuilt, so the colours stay, and the view and cursor stay on the same
+  is updated rather than rebuilt, so the colors stay, and the view and cursor stay on the same
   text when lines are added above them.
 - **Saves are checked:** the daemon refuses a save if the file changed since it was read, so an
   agent's work is never silently lost. A save names the digest of the bytes it is based on;
@@ -559,7 +559,7 @@ Editing is required for 1.0. The viewer came first and editing is layered on it.
 This is an early spike, because the answer decides a large dependency and how much we build.
 The aim is to reuse an existing component rather than write an editor. It must:
 
-1. Carry an MIT, Apache-2.0 or similarly permissive licence.
+1. Carry an MIT, Apache-2.0 or similarly permissive license.
 2. Work inside GPUI without pulling in the rest of an application.
 3. Stay smooth on large files, with tree-sitter highlighting.
 4. Provide undo and redo, selection, and find and replace.
@@ -578,7 +578,7 @@ agents, so the rules target those:
 1. Nothing loads for a run that is not on screen.
 2. Hidden browser tabs are discarded and reloaded on return.
 3. Language servers are opt-in and shut down when idle.
-4. File trees and diffs are fetched lazily and virtualised.
+4. File trees and diffs are fetched lazily and virtualized.
 5. We measure idle memory and CPU from the first spike onward, and treat regressions as bugs.
 
 ## Risks, and the order of work
@@ -589,9 +589,9 @@ known-quantity work.
 | # | Spike | Proves | Main risk |
 |---|---|---|---|
 | 1 | GPUI window with a libghostty-vt terminal running a coding agent | The terminal is good enough to live in | Our renderer: font shaping, wide characters, emoji, input methods, images |
-| 2 | Open, highlight and edit a large file in a candidate editor component | We can reuse an editor under a permissive licence | Nothing fits, and we write our own |
+| 2 | Open, highlight and edit a large file in a candidate editor component | We can reuse an editor under a permissive license | Nothing fits, and we write our own |
 | 3 | A run's pull request, signed in, as a Ladybird tab, Linux then macOS; the agent driving a tab | The browser is viable on both platforms, and the agent can use it | Alpha engine, no stable embedding API, roughly an hour to build, macOS path untested by zgx; WebDriver with our embedding |
-| 4 | `ridged` over SSH and container stdio: file tree, git status, one PTY | Remote workspaces feel local | Latency and reconnect behaviour |
+| 4 | `ridged` over SSH and container stdio: file tree, git status, one PTY | Remote workspaces feel local | Latency and reconnect behavior |
 | 5 | Open a devcontainer project in a new worktree and run an agent inside it | The main container case works end to end | Git resolving the worktree inside the container |
 | 6 | Changes view with the three modes and the "changed only" filter | The core review loop | Large repositories |
 | 7 | Markdown view; workspace tabs, the run strip and the agent sidebar; adding workspaces and starting runs; restoring after a restart | The app is usable day to day | — |
@@ -630,7 +630,7 @@ to keep.
 It is in `experiments/terminal/`, and its README has the measurements. It answers the question
 once a coding agent can be used in it for real work. Where it stands, on 2026-12-18:
 
-- **Drawing: correct.** Colours, every text style, wide characters, combining marks and emoji,
+- **Drawing: correct.** Colors, every text style, wide characters, combining marks and emoji,
   skin tones, flags and joined emoji included. The emoji need libghostty's grapheme clustering
   (mode 2027) turned on, as Ghostty turns it on.
 - **Keys and paste: correct.** Checked byte by byte in the legacy encoding and in the Kitty
@@ -670,7 +670,7 @@ Open, highlight and edit a large file in the code editor from gpui-component. It
 `experiments/editor/`, and its README has the measurements. On 2026-12-18:
 
 - **The six criteria: all met.**
-  - Licence: Apache-2.0, and every crate under it is permissive.
+  - License: Apache-2.0, and every crate under it is permissive.
   - On its own in GPUI: it runs on GPUI 0.3.0, the version the terminal uses. It brings no
     application with it, but it does bring the rest of the component library.
   - Large files: smooth up to a million lines, with tree-sitter highlighting.
@@ -700,7 +700,7 @@ Open, highlight and edit a large file in the code editor from gpui-component. It
 What it learned about using the editor:
 
 - **Reload by applying what changed.** Replacing the whole buffer drops the syntax tree and the
-  undo history. The colours of a large file then go until it is parsed again, which is 0.7 s for
+  undo history. The colors of a large file then go until it is parsed again, which is 0.7 s for
   7 MB, and the view stays on the same line numbers rather than the same text. Applying a line
   diff as edits avoids both. Each changed run of lines is then a separate step in the undo
   history, since a batch of edits isn't public.
@@ -880,7 +880,7 @@ one 908-byte version from January 2021, a library only, with no command and no r
 | 2026-12-18 | A browser tab is one page among the workspace's tabs, with no tabs inside it |
 | 2026-12-18 | Reviewing other people's pull requests is out of scope |
 | 2026-12-18 | The whole app in Tauri is ruled out; Ladybird is the browser engine on Linux |
-| 2026-12-18 | MIT is the preferred licence; Zed's GPL editor crate is ruled out |
+| 2026-12-18 | MIT is the preferred license; Zed's GPL editor crate is ruled out |
 | 2026-12-18 | Choosing an editor component is an early spike, second in the order of work |
 | 2026-12-18 | Terminals have search, on Ctrl+Shift+F rather than Ctrl+F |
 | 2026-12-18 | The scrollback size is a setting |

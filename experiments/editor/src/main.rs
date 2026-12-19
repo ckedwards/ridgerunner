@@ -411,7 +411,7 @@ fn replace_whole(
 
 /// Applies the difference between the buffer and `new` as edits, one per
 /// changed run of lines. The syntax tree is updated incrementally, so the
-/// unchanged text keeps its colours; the edits join the undo history; the
+/// unchanged text keeps its colors; the edits join the undo history; the
 /// selection moves with the text around it; and the view stays on the same
 /// text when lines are added or removed above it.
 fn apply_change(

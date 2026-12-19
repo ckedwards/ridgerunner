@@ -49,7 +49,7 @@ crates in Cargo's registry, and 5 MB of JSON on one line.
 
 | Criterion | Result |
 |---|---|
-| 1. Permissive licence | Yes: Apache-2.0. All 672 crates in the build are permissive. One, `option-ext`, is MPL-2.0, and GPUI already brings it in; `self_cell` is Apache-2.0 or GPL-2.0, and we take Apache-2.0 |
+| 1. Permissive license | Yes: Apache-2.0. All 672 crates in the build are permissive. One, `option-ext`, is MPL-2.0, and GPUI already brings it in; `self_cell` is Apache-2.0 or GPL-2.0, and we take Apache-2.0 |
 | 2. Works in GPUI on its own | Yes, with GPUI 0.3.0, the version the terminal uses. It needs `gpui_kit::init`, a theme, and its root view around the window's view, which `gpui_kit::open_window` adds. It brings the whole component library along: 727 crates against the terminal's 574 |
 | 3. Smooth on large files, with tree-sitter | Yes up to a million lines. Not on very long lines (below) |
 | 4. Undo and redo, selection, find and replace | Yes. Replace has no keys of its own, but exports actions the app can bind |
@@ -68,10 +68,10 @@ crates in Cargo's registry, and 5 MB of JSON on one line.
 
 - **Highlighting is designed for this.** An edit gets a 2 ms budget for a synchronous
   incremental reparse. A file over 256 KB is parsed in the background 150 ms after the last
-  edit, and until then the old syntax tree is adjusted to the edit, so the colours stay put. A
+  edit, and until then the old syntax tree is adjusted to the edit, so the colors stay put. A
   full parse runs at about 12 MB/s: 550 ms for the 200,000-line file (`examples/parse.rs`).
 - **Typing on a syntax error is fine.** A line that doesn't parse, such as a `let` inside a
-  `match` arm, just stays uncoloured.
+  `match` arm, just stays uncolored.
 
 ### Very long lines: slow
 
@@ -114,11 +114,11 @@ somewhere else. Minified bundles, source maps and generated JSON have lines like
 The design's case: an agent edits a file that is open, without unsaved edits.
 
 - **Replacing the whole buffer** (`set_value`) takes about 100 ms on the 200,000-line file, but
-  it throws away the syntax tree and the undo history. The colours go for up to 0.7 s on that
+  it throws away the syntax tree and the undo history. The colors go for up to 0.7 s on that
   file while it is parsed again, and the view and cursor stay on the same line numbers, so they
   drift off the text when lines are added above.
 - **Applying a line diff as edits** takes 15–45 ms on the same file, the diff included. The
-  colours stay, except on the changed lines until the next background parse. The view stays on
+  colors stay, except on the changed lines until the next background parse. The view stays on
   the same text when lines are added above, and the cursor moves with the text.
 - **What that costs:** each changed run of lines is a separate step in the undo history, since a
   batch of edits isn't public. Ctrl+Z then undoes the agent's change, line run by line run. A
@@ -138,7 +138,7 @@ tree-sitter grammars; the component's own code is about 6 MiB. A clean release b
 ### Smaller things
 
 - **Matches in the find bar are highlighted with gaps:** on every match but the current one,
-  the highlight skips the part of the match coloured differently by the syntax.
+  the highlight skips the part of the match colored differently by the syntax.
 - **Search ignores case by default,** with a toggle, as in VS Code.
 - **There is no Ctrl+Shift+Z for redo on Linux,** only Ctrl+Y.
 - **gpui-kit's in-process driver** sends keys and text to the real window from a script, with

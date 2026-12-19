@@ -22,7 +22,7 @@ wait_enter() {
   printf '%s[2m[Enter to go on]%s[0m ' "$e" "$e"
   read -r _
 }
-# A numbered line, styled so a lost colour or a broken wide character shows.
+# A numbered line, styled so a lost color or a broken wide character shows.
 line() {
   local n=$1 extra=""
   ((n % 10 == 0)) && extra=" ${e}[1;32mevery tenth${e}[0m"

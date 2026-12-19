@@ -48,7 +48,7 @@ Measured on 2026-12-18, on Linux, under Hyprland on Wayland, at 1.25 scale, with
 ### Drawing: correct
 
 `checks/render.sh` draws correctly: bold, italic, bold italic, faint, underline, curly underline,
-strikethrough and inverse; the 16 and 256 palettes and truecolour; CJK on the grid; combining
+strikethrough and inverse; the 16 and 256 palettes and truecolor; CJK on the grid; combining
 marks; box drawing and block elements; Nerd Font glyphs; and emoji, including skin tones, flags
 and ZWJ sequences. Claude Code's interface draws correctly too.
 

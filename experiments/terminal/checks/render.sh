@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Prints what the terminal must draw correctly: colours, styles, wide
+# Prints what the terminal must draw correctly: colors, styles, wide
 # characters and emoji. Run it inside the spike and look.
 e=$'\e'
 printf 'styles:  normal %s[1mbold%s[0m %s[3mitalic%s[0m %s[1;3mbold-italic%s[0m %s[2mfaint%s[0m %s[4munderline%s[0m %s[4:3mcurly%s[0m %s[9mstrike%s[0m %s[7minverse%s[0m\n' \

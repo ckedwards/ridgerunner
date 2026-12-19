@@ -130,7 +130,7 @@ window, as Ladybird's `ViewImplementation` announces it to WebDriver itself.
   failed on a lint in its Rust code, six LibWebView calls the host uses had changed, FFmpeg had
   become a library loaded at runtime that the host's install missed, and the helper processes
   and WebDriver were renamed. Each was small; with the builds, the move took about two hours.
-- **The licence caveat holds:** FFmpeg comes as LGPL shared libraries, with its licence in the
+- **The license caveat holds:** FFmpeg comes as LGPL shared libraries, with its license in the
   install's `LICENSES.txt`.
 
 ### Signed in

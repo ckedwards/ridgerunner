@@ -7,7 +7,7 @@ use term::Colors;
 #[derive(Clone, Copy)]
 #[allow(
     dead_code,
-    reason = "the run states' colours are for the state dots, next"
+    reason = "the run states' colors are for the state dots, next"
 )]
 pub struct Theme {
     pub dark: bool,

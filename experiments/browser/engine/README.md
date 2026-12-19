@@ -2,12 +2,12 @@
 
 The `host/` and `ladybird/` folders and `LICENSE-zgx` are copied from
 [zgx](https://github.com/zeronsh/zgx), `crates/zgx-ladybird-sys/`, at commit `c968d019a086`,
-under zgx's MIT licence. `webdriver.sh`, `ladybird/rustc-cap-lints.sh` and this README are the
+under zgx's MIT license. `webdriver.sh`, `ladybird/rustc-cap-lints.sh` and this README are the
 spike's own.
 
 - `ladybird/build.py` fetches Ladybird at a pinned release and vcpkg at Ladybird's baseline,
   and builds them unmodified, with the host in place of Ladybird's Qt browser. It leaves out
-  what would bring a copyleft licence.
+  what would bring a copyleft license.
 - `host/main.cpp` is the host process: it links Ladybird's LibWebView, starts Ladybird's helper
   processes, and talks to the app over one socket, with the protocol in `host/Protocol.h`.
 - `webdriver.sh` builds Ladybird's WebDriver, which `build.py` leaves out, and puts the spike's

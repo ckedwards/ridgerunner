@@ -499,7 +499,7 @@ impl TerminalView {
                     fg = bg.unwrap_or(default_bg);
                 }
 
-                // Backgrounds: one rectangle per run of cells with one colour.
+                // Backgrounds: one rectangle per run of cells with one color.
                 match (&mut bg_run, bg) {
                     (Some((_, end, color)), Some(b)) if *end == x && *color == b => *end = x + 1,
                     (run, b) => {

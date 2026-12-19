@@ -273,7 +273,7 @@ impl TerminalView {
         cx.notify();
     }
 
-    /// New colours, as when the system switches between light and dark. A
+    /// New colors, as when the system switches between light and dark. A
     /// program that asked to hear of it (mode 2031) is told the new scheme.
     pub fn set_colors(&mut self, colors: Colors, cx: &mut Context<Self>) {
         if colors == self.colors {
@@ -458,7 +458,7 @@ impl TerminalView {
                     fg = bg.unwrap_or(default_bg);
                 }
 
-                // Backgrounds: one rectangle per run of cells with one colour.
+                // Backgrounds: one rectangle per run of cells with one color.
                 match (&mut bg_run, bg) {
                     (Some((_, end, color)), Some(b)) if *end == x && *color == b => *end = x + 1,
                     (run, b) => {
