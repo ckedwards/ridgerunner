@@ -11,6 +11,7 @@
 
 mod settings;
 
+use crate::file::{FileView, OpenLink};
 use crate::{
     attention::{self, Sound},
     changes::{ChangesView, OpenFile},
@@ -363,9 +364,33 @@ impl Root {
                 })
             })
             .collect();
+        let files: Vec<(gpui::EntityId, u64, u32, Entity<FileView>)> = (self.workspaces.iter())
+            .flat_map(|ws| {
+                ws.runs.iter().flat_map(move |r| {
+                    r.tabs.iter().filter_map(move |t| match t {
+                        Tab::File { view: Some(v), .. } => {
+                            Some((v.entity_id(), ws.id, r.id, v.clone()))
+                        }
+                        _ => None,
+                    })
+                })
+            })
+            .collect();
         self.listening.retain(|id, _| {
-            views.iter().any(|(v, ..)| v == id) || pages.iter().any(|(v, ..)| v == id)
+            views.iter().any(|(v, ..)| v == id)
+                || pages.iter().any(|(v, ..)| v == id)
+                || files.iter().any(|(v, ..)| v == id)
         });
+        for (id, ws, run, file) in files {
+            if self.listening.contains_key(&id) {
+                continue;
+            }
+            let subscription =
+                cx.subscribe_in(&file, window, move |root, _, OpenLink(url), window, cx| {
+                    root.follow_link(ws, run, url, window, cx)
+                });
+            self.listening.insert(id, subscription);
+        }
         for (id, ws, run, page) in pages {
             if self.listening.contains_key(&id) {
                 continue;
@@ -454,6 +479,32 @@ impl Root {
         });
     }
 
+    /// A link rendered markdown followed: a file of the run opens in a file
+    /// tab, a web page in a page tab; anything else stays where it is.
+    fn follow_link(
+        &mut self,
+        ws: u64,
+        run: u32,
+        url: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if url.starts_with("http://") || url.starts_with("https://") {
+            return self.open_page(ws, run, url.to_string(), cx);
+        }
+        let Some(path) = url.strip_prefix("file://") else {
+            return;
+        };
+        let path = crate::markdown::url_path(path.split(['#', '?']).next().unwrap_or(path));
+        let root = (self.workspaces.iter())
+            .find(|w| w.id == ws)
+            .and_then(|w| w.runs.iter().find(|r| r.id == run))
+            .map(|r| format!("{}/", r.path));
+        if let Some(file) = root.and_then(|root| path.strip_prefix(&root).map(String::from)) {
+            self.open_file(ws, run, file, window, cx);
+        }
+    }
+
     /// Opens a file of a run in a tab.
     fn open_file(
         &mut self,
@@ -463,6 +514,7 @@ impl Root {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let engine = self.engine.clone();
         let Some(workspace) = self.workspace_by_id(ws) else {
             return;
         };
@@ -470,8 +522,9 @@ impl Root {
             return;
         };
         workspace.active_run = index;
-        workspace.open_file(file, window, cx);
+        workspace.open_file(file, &engine, window, cx);
         self.focus_active(window, cx);
+        self.save(cx);
         cx.notify();
     }
 

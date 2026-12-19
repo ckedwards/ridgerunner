@@ -249,6 +249,11 @@ impl PageView {
         &self.title
     }
 
+    /// Runs `script` in the page.
+    pub fn run_script(&self, script: &str) {
+        self.send(Message::new(ToHost::RunScript, self.id).str(script));
+    }
+
     pub fn load(&self, url: &str) {
         self.send(Message::new(ToHost::LoadUrl, self.id).str(url));
     }

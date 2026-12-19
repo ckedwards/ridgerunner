@@ -1,7 +1,6 @@
 //! A file of the run, in a tab: gpui-component's code editor, as the second
-//! spike chose it. Markdown opens rendered, by gpui-component, with its
-//! source a click away, until the browser host renders it as the design has
-//! it.
+//! spike chose it. Markdown opens rendered, as a page in the browser
+//! (`markdown.rs`), with its source a click away.
 //!
 //! Agents edit the same files, so the file is followed on disk. A buffer
 //! without edits takes each change as it comes, as edits from a line diff.
@@ -12,14 +11,14 @@
 use crate::host::Host;
 use crate::state;
 use crate::theme::Theme;
+use browser::{Engine, PageEvent, PageView};
 use gpui::{
-    AnyWindowHandle, App, Context, Entity, FocusHandle, Focusable, KeyBinding, SharedString,
-    Window, actions, div, prelude::*, px, uniform_list,
+    AnyWindowHandle, App, Context, Entity, FocusHandle, Focusable, KeyBinding, Window, actions,
+    div, prelude::*, px, uniform_list,
 };
 use gpui_kit::component::input::{
     Editor, EditorState, InputEvent, ReplaceAll, ReplaceNext, Rope, TabSize,
 };
-use gpui_kit::component::text::TextView;
 use proto::{FileText, WriteRefused};
 
 actions!(file, [Save]);
@@ -41,6 +40,11 @@ pub fn bind_keys(cx: &mut App) {
     ]);
 }
 
+/// A link the rendered markdown followed: for the run to open.
+pub struct OpenLink(pub String);
+
+impl gpui::EventEmitter<OpenLink> for FileView {}
+
 pub struct FileView {
     host: Entity<Host>,
     /// The file's path on the host.
@@ -49,6 +53,13 @@ pub struct FileView {
     window: AnyWindowHandle,
     /// Markdown, shown rendered rather than as its source.
     rendered: Option<bool>,
+    /// The rendered markdown, while shown, and the engine it is a page in.
+    page: Option<Entity<PageView>>,
+    engine: Entity<Engine>,
+    /// The file's folder, for the page's relative links and images, when
+    /// the file is on this machine.
+    folder: Option<String>,
+    _page_events: Option<gpui::Subscription>,
     /// Why it couldn't be read.
     error: Option<String>,
     /// The file the buffer is based on: as last read or saved.
@@ -79,6 +90,7 @@ impl FileView {
     /// watched for its changes.
     pub fn new(
         host: Entity<Host>,
+        engine: Entity<Engine>,
         root: String,
         path: String,
         window: &mut Window,
@@ -104,6 +116,7 @@ impl FileView {
                     cx.notify();
                 }
                 this.keep_soon(cx);
+                this.update_page(cx);
             }
         });
         // Typed just before quitting: kept too.
@@ -112,6 +125,9 @@ impl FileView {
             async {}
         });
         let key = state::unsaved_key(&host.read(cx).target.to_string(), &path);
+        let folder = (host.read(cx).target.hops.is_empty())
+            .then(|| path.rsplit_once('/').map(|(f, _)| f.to_string()))
+            .flatten();
         let view = cx.entity().downgrade();
         host.update(cx, |h, _| {
             h.watch(root, move |cx| {
@@ -124,6 +140,10 @@ impl FileView {
             editor,
             window: window.window_handle(),
             rendered: (language == "markdown").then_some(true),
+            page: None,
+            engine,
+            folder,
+            _page_events: None,
             error: None,
             base: None,
             clean: Rope::new(),
@@ -190,7 +210,53 @@ impl FileView {
     }
 
     pub fn focus(&self, cx: &App) -> FocusHandle {
-        self.editor.read(cx).focus_handle(cx)
+        match (&self.page, self.rendered) {
+            (Some(page), Some(true)) => page.read(cx).focus_handle(cx),
+            _ => self.editor.read(cx).focus_handle(cx),
+        }
+    }
+
+    /// Drops the rendered page, which is made again when next shown: for a
+    /// tab not on screen, as the resource rules ask.
+    pub fn discard_page(&mut self) {
+        self.page = None;
+        self._page_events = None;
+    }
+
+    /// The rendered markdown as a page, made if it isn't, once the file is
+    /// read.
+    fn page(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<Entity<PageView>> {
+        if self.page.is_none() && self.base.is_some() {
+            let body = crate::markdown::to_html(&self.editor.read(cx).value());
+            let written = cx.update_default_global(|pages: &mut crate::markdown::Pages, _| {
+                pages.write(&self.path, self.folder.as_deref(), &body)
+            });
+            match written {
+                Ok(url) => {
+                    let page = cx.new(|cx| PageView::new(&self.engine, url, window, cx));
+                    self._page_events = Some(cx.subscribe(&page, |_, _, event, cx| {
+                        if let PageEvent::NewWindow(url) = event {
+                            cx.emit(OpenLink(url.clone()));
+                        }
+                    }));
+                    self.page = Some(page);
+                }
+                Err(e) => self.message = Some(format!("Can't show it rendered: {e}")),
+            }
+        }
+        self.page.clone()
+    }
+
+    /// Shows the buffer in the rendered page, in place, so its scroll
+    /// position is kept; and in its file, for when it loads again.
+    fn update_page(&mut self, cx: &mut Context<Self>) {
+        let Some(page) = &self.page else { return };
+        let body = crate::markdown::to_html(&self.editor.read(cx).value());
+        page.read(cx)
+            .run_script(&crate::markdown::update_script(&body));
+        let _ = cx.update_default_global(|pages: &mut crate::markdown::Pages, _| {
+            pages.write(&self.path, self.folder.as_deref(), &body)
+        });
     }
 
     /// The buffer has edits not saved.
@@ -258,6 +324,7 @@ impl FileView {
         self.clean = self.editor.read(cx).text().clone();
         self.dirty = false;
         self.forget_unsaved();
+        self.update_page(cx);
     }
 
     fn save(&mut self, _: &Save, _: &mut Window, cx: &mut Context<Self>) {
@@ -397,7 +464,11 @@ impl Focusable for FileView {
 }
 
 impl Render for FileView {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let page = match (self.rendered, &self.diff) {
+            (Some(true), None) => self.page(window, cx),
+            _ => None,
+        };
         let t = Theme::get(cx);
         let name = self.path.rsplit('/').next().unwrap_or("").to_string();
         let link = |id: &'static str| {
@@ -455,6 +526,9 @@ impl Render for FileView {
                         .text_color(t.muted)
                         .on_click(cx.listener(|v, _, _, cx| {
                             v.rendered = v.rendered.map(|r| !r);
+                            if v.rendered == Some(false) {
+                                v.discard_page();
+                            }
                             cx.notify();
                         }))
                         .child(if rendered { "Source" } else { "Rendered" }),
@@ -517,29 +591,7 @@ impl Render for FileView {
                     )
                     .into_any_element()
             }
-            (None, Some(true)) => div()
-                .id("markdown")
-                .flex_1()
-                .min_h_0()
-                .overflow_y_scroll()
-                .flex()
-                .justify_center()
-                .child(
-                    div()
-                        .w_full()
-                        .max_w(px(860.))
-                        .px(px(32.))
-                        .py(px(24.))
-                        .text_color(t.text)
-                        .child(
-                            TextView::markdown(
-                                SharedString::from(format!("md-{}", self.path)),
-                                self.editor.read(cx).value(),
-                            )
-                            .selectable(true),
-                        ),
-                )
-                .into_any_element(),
+            (None, Some(true)) => div().flex_1().min_h_0().children(page).into_any_element(),
             _ => Editor::new(&self.editor)
                 .bordered(false)
                 .readonly(!editable)

@@ -28,3 +28,5 @@ rodio = { version = "0.23.0", default-features = false, features = ["playback"] 
 notify-rust = "4.19.0"
 # The id an agent's conversation starts under, to resume it by.
 uuid = { version = "1", features = ["v4"] }
+pulldown-cmark = { version = "0.13.6", default-features = false, features = ["html"] }
+ammonia = "4.2.6"

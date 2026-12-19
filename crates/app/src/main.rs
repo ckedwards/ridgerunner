@@ -12,6 +12,7 @@ mod changes;
 mod file;
 mod host;
 mod link;
+mod markdown;
 mod state;
 mod theme;
 mod window;

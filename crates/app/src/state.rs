@@ -139,6 +139,20 @@ fn file() -> Option<PathBuf> {
     Some(dir()?.join("state.json"))
 }
 
+/// Where the app keeps what it can make again: `$XDG_CACHE_HOME/ridgerunner`,
+/// or under `~/.cache`; on macOS, `~/Library/Caches/Ridgerunner`.
+pub fn cache_dir() -> Option<PathBuf> {
+    let home = std::env::var_os("HOME").map(PathBuf::from);
+    if cfg!(target_os = "macos") {
+        return Some(home?.join("Library/Caches/Ridgerunner"));
+    }
+    let cache = std::env::var_os("XDG_CACHE_HOME")
+        .map(PathBuf::from)
+        .filter(|p| p.is_absolute())
+        .or_else(|| home.map(|h| h.join(".cache")))?;
+    Some(cache.join("ridgerunner"))
+}
+
 /// Where the browser keeps its profile: cookies and storage, so a sign-in
 /// survives a restart. `$XDG_DATA_HOME/ridgerunner/browser`, or under
 /// `~/.local/share`; on macOS, beside the state.

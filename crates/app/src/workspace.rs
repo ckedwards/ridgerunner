@@ -424,7 +424,13 @@ impl Workspace {
 
     /// Shows a file of the active run in a tab: the one open, or a new one
     /// at the end.
-    pub fn open_file(&mut self, file: String, window: &mut gpui::Window, cx: &mut App) {
+    pub fn open_file(
+        &mut self,
+        file: String,
+        engine: &Entity<browser::Engine>,
+        window: &mut gpui::Window,
+        cx: &mut App,
+    ) {
         let host = self.host.clone();
         let Some(run) = self.runs.get_mut(self.active_run) else {
             return;
@@ -437,7 +443,8 @@ impl Workspace {
             Some(index) => index,
             None => {
                 let (root, full) = (run.path.clone(), format!("{}/{file}", run.path));
-                let view = cx.new(|cx| FileView::new(host, root, full, window, cx));
+                let engine = engine.clone();
+                let view = cx.new(|cx| FileView::new(host, engine, root, full, window, cx));
                 run.tabs.push(Tab::File {
                     path: file,
                     view: Some(view),
@@ -486,7 +493,8 @@ impl Workspace {
                 view: view @ None,
             }) => {
                 let (root, full) = (run.path.clone(), format!("{}/{path}", run.path));
-                *view = Some(cx.new(|cx| FileView::new(host, root, full, window, cx)));
+                let engine = engine.clone();
+                *view = Some(cx.new(|cx| FileView::new(host, engine, root, full, window, cx)));
             }
             Some(Tab::Page {
                 url,
@@ -501,15 +509,21 @@ impl Workspace {
 
     /// Drops the views of browser pages not on screen, keeping their URLs;
     /// `shown` is whether the workspace is.
-    pub fn discard_pages(&mut self, shown: bool, cx: &App) {
+    pub fn discard_pages(&mut self, shown: bool, cx: &mut App) {
         let active = self.active_run;
         for (r, run) in self.runs.iter_mut().enumerate() {
             let on = shown && r == active && !run.showing_changes;
             for (i, tab) in run.tabs.iter_mut().enumerate() {
-                if let Tab::Page { url, view } = tab {
-                    if view.is_some() && !(on && i == run.active_tab) {
+                let hidden = !(on && i == run.active_tab);
+                match tab {
+                    Tab::Page { url, view } if hidden && view.is_some() => {
                         *url = view.take().unwrap().read(cx).url().to_string();
                     }
+                    // A markdown file's rendered page, likewise.
+                    Tab::File { view: Some(v), .. } if hidden => {
+                        v.update(cx, |v, _| v.discard_page());
+                    }
+                    _ => {}
                 }
             }
         }
