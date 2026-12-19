@@ -419,6 +419,23 @@ to check a page it is building, or read one it needs.
 - **Remote workspaces:** a page served inside one is out of the browser's reach until port
   forwarding, which comes after 1.0.
 
+How it's built:
+
+- **The MCP server is `ridged mcp`,** which the agent starts over stdio in its session
+  (`--mcp-config`, as the server `ridgerunner`). Each call goes to the `ridged` server, which
+  hands it to the app attached to the session and routes the answer back. So the tools work
+  for agents on this machine, over SSH and in containers alike, while the browser stays with the
+  app.
+- **The tools:** `open` a URL and wait for it, `read` the page's text or an element's,
+  `screenshot`, `click` and `type` by CSS selector, and `console`, what the page logged since
+  the last read. Claude Code asks before each, as for any MCP tool, unless allowed.
+- **WebDriver is in the Ladybird install,** built with the host, and beside it the shim
+  WebDriver starts as its browser (`engine/host/shim.cpp`). The app starts WebDriver with the
+  first call, and a session for each run that calls.
+- **The agent's page is a tab of its run,** titled "agent · " and its title. It appears without
+  taking the screen, stays alive while hidden, since WebDriver needs its window, and isn't
+  restored after a restart. Closing it ends the session; the next call starts another.
+
 ## Terminals
 
 Each terminal is libghostty-vt drawn by GPUI, as the first spike built it. Beyond what any
@@ -588,7 +605,8 @@ each usable: the window, with workspace tabs, the run strip, the agent sidebar a
 then adding workspaces and starting runs, with run states and the overview; then the changes
 view, files and markdown; then getting your attention, and restoring after a restart. After
 editing and settings, the browser comes into the app in slices: page tabs and the run's pull
-request; then markdown through Ladybird; then the agent's browser tools.
+request; then markdown through Ladybird; then the agent's browser tools, which complete the
+browser.
 
 After 1.0:
 
@@ -922,6 +940,9 @@ one 908-byte version from January 2021, a library only, with no command and no r
 | 2026-12-19 | Pages are told light or dark through Ladybird's own appearance setting, by a message added to the host |
 | 2026-12-19 | Branch mode compares with the base of the run's open pull request when there is one, else the default branch |
 | 2026-12-19 | Markdown renders in Ladybird: pulldown-cmark to HTML, cleaned by ammonia, with mermaid and highlight.js bundled; relative images only on this machine for now |
+| 2026-12-19 | The agent's browser tools are an MCP server in `ridged` (`ridged mcp`), relayed through the server to the app, so agents on any host get them. Rejected: an MCP server in the app on localhost, out of reach of remote and container runs until port forwarding |
+| 2026-12-19 | WebDriver and its shim are built into the Ladybird install with the host; the shim is a small C++ program, not the spike's Python |
+| 2026-12-19 | The agent's page is a tab of its run, kept while hidden and not restored; closing it ends its WebDriver session |
 | 2026-12-19 | Containers share one Claude Code sign-in, in a volume, not the host's: copying its credentials is discouraged, and macOS keeps them in the Keychain. Rejected: a `setup-token` token kept by the app |
 
 ## References

@@ -87,3 +87,17 @@ place of the click on the pull request.
       view's Branch mode shows only its own commits.
 - [ ] **A narrow window:** a long page title ends in "…", the pull request's words go before
       "+ run" and "close run", and nothing hides under the agent sidebar.
+
+## The agent's browser
+
+Tested by running `ridged mcp` by hand in a run's agent session, against a page served on this
+machine, with a test trigger in place of closing the tab.
+
+- [ ] **A real agent:** ask Claude in a run to open a page and take a screenshot. Claude Code
+      asks to use `mcp__ridgerunner__open`; the agent's tab appears in the run, and the
+      screenshot is what the tab shows.
+- [ ] **An agent over SSH and in a container** uses the tools the same way, with the page on
+      this machine.
+- [ ] **Clicking and typing in the agent's tab yourself,** beside the agent.
+- [ ] **Closing the agent's tab** (middle click) ends its session; the agent's next call opens
+      a new tab.
