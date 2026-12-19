@@ -66,6 +66,13 @@ list(REMOVE_ITEM zgx_lagom_libraries ladybird)
 install(TARGETS ${zgx_lagom_libraries} ${zgx_vcpkg_dependencies}
     LIBRARY DESTINATION ${CMAKE_INSTALL_LIBDIR} COMPONENT zgx_ladybird NAMELINK_SKIP
     ARCHIVE DESTINATION ${CMAKE_INSTALL_LIBDIR} COMPONENT zgx_ladybird_development EXCLUDE_FROM_ALL)
+# Since 2026.49 or so, LibMediaCodecs loads the bundled FFmpeg at runtime on Linux, so no binary names it and the set
+# above misses it: added here as Ladybird's own UI/cmake/InstallRules.cmake does, with what it depends on.
+if (zgx_vcpkg_dependencies AND TARGET BundledFFmpeg::AVCODEC)
+    install(IMPORTED_RUNTIME_ARTIFACTS BundledFFmpeg::AVCODEC BundledFFmpeg::LIBSWRESAMPLE
+        RUNTIME_DEPENDENCY_SET zgx_ladybird_vcpkg_libraries
+        LIBRARY DESTINATION ${CMAKE_INSTALL_LIBDIR} COMPONENT zgx_ladybird)
+endif()
 if (zgx_vcpkg_dependencies)
     ladybird_install_vcpkg_libraries(zgx_ladybird_vcpkg_libraries DESTINATION ${CMAKE_INSTALL_LIBDIR} COMPONENT zgx_ladybird)
 endif()

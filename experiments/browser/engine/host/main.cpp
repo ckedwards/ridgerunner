@@ -123,7 +123,7 @@ public:
     {
         auto view = adopt_own(*new View(id, move(theme), size));
         view->m_device_pixel_ratio = device_pixel_ratio;
-        view->initialize_tab(Web::HTML::VisibilityState::Visible);
+        MUST(view->initialize_tab(Web::HTML::VisibilityState::Visible));
 #if !defined(AK_OS_MACOS)
         // Frames in shared memory, which the app maps and uploads what changed of: a GPU's buffers would need
         // importing into the app's device, which comes later.
@@ -152,7 +152,7 @@ public:
             selected_text()->when_resolved(to_clipboard);
             break;
         case 1:
-            cut_selected_text()->when_resolved(to_clipboard);
+            cut_selection();
             break;
         case 2:
             paste_from_clipboard(Web::Clipboard::PasteMode::AllMimeTypes);
@@ -180,7 +180,7 @@ public:
             return;
         }
         m_snapshot_request = request;
-        page().async_take_document_screenshot();
+        request_screenshot_of_page();
     }
 
     // The app is done reading the frame it was last sent, up to `bitmap_id`'s: every backing store Ladybird let go
@@ -253,7 +253,45 @@ private:
             s_connection->send(writer);
         };
         // The page's icon, its pixels inline (icons are small); none when it has none.
-        on_favicon_change = [this](Optional<Gfx::Bitmap const&> favicon) {
+        // Ladybird's passkey prompts, drawn by the app (added for Ridgerunner's browser spike). Each question has a
+        // request id that its answer names; a dismissal takes away the questions that are open, unanswered.
+        on_request_passkey_choice = [this](WebView::PasskeyChoiceKind kind, String const& rp_id, Vector<Utf16String> const& options, WebView::PasskeyChoiceCallback callback) {
+            auto request = ++m_next_passkey_request;
+            m_passkey_choices.set(request, move(callback));
+            Writer writer { ToZgx::PasskeyChoice };
+            writer.u64_(m_id).u64_(request).u8_(static_cast<u8>(kind)).str(rp_id).u32_(options.size());
+            for (auto const& option : options)
+                writer.str(option.to_utf8());
+            s_connection->send(writer);
+        };
+        on_request_pin = [this](WebView::PinPromptReason reason, String const& rp_id, Function<void(Optional<String>)> on_pin) {
+            auto request = ++m_next_passkey_request;
+            m_pin_requests.set(request, move(on_pin));
+            Writer writer { ToZgx::Pin };
+            writer.u64_(m_id).u64_(request).u8_(static_cast<u8>(reason)).str(rp_id);
+            s_connection->send(writer);
+        };
+        on_request_security_key_prompt = [this](WebView::SecurityKeyPromptKind kind, String const& rp_id, ReadonlyBytes, Function<void()> on_cancel) {
+            auto request = ++m_next_passkey_request;
+            m_security_key_cancels.set(request, move(on_cancel));
+            Writer writer { ToZgx::SecurityKeyPrompt };
+            writer.u64_(m_id).u64_(request).u8_(static_cast<u8>(kind)).str(rp_id);
+            s_connection->send(writer);
+        };
+        on_show_passkey_message = [this](WebView::PasskeyMessage message, String const& rp_id) {
+            Writer writer { ToZgx::PasskeyMessage };
+            writer.u64_(m_id).u8_(static_cast<u8>(message)).str(rp_id);
+            s_connection->send(writer);
+        };
+        on_dismiss_passkey_prompt = [this] {
+            m_passkey_choices.clear();
+            m_pin_requests.clear();
+            m_security_key_cancels.clear();
+            Writer writer { ToZgx::PasskeyDismiss };
+            writer.u64_(m_id);
+            s_connection->send(writer);
+        };
+        on_favicon_change = [this](Optional<Gfx::Bitmap const&> favicon, Optional<URL::URL const&>) {
             Writer writer { ToZgx::Favicon };
             writer.u64_(m_id);
             if (!favicon.has_value()) {
@@ -301,7 +339,7 @@ private:
     }
 
     // The host asks for no screenshots of Ladybird's own (they save files), so one it didn't ask for is dropped.
-    virtual void did_receive_screenshot(Badge<WebView::WebContentPage>, Gfx::ShareableBitmap const& screenshot) override
+    virtual void did_receive_screenshot(Badge<WebView::ViewImplementation>, Gfx::ShareableBitmap const& screenshot) override
     {
         if (!m_snapshot_request.has_value())
             return;
@@ -416,6 +454,29 @@ private:
             return;
         m_held_releases.append(bitmap_id);
     }
+
+public:
+    void answer_passkey_choice(u64 request, i32 index)
+    {
+        if (auto callback = m_passkey_choices.take(request); callback.has_value())
+            (*callback)(index < 0 ? Optional<u32> {} : Optional<u32> { static_cast<u32>(index) });
+    }
+    void answer_pin(u64 request, Optional<String> pin)
+    {
+        if (auto callback = m_pin_requests.take(request); callback.has_value())
+            (*callback)(move(pin));
+    }
+    void cancel_security_key(u64 request)
+    {
+        if (auto callback = m_security_key_cancels.take(request); callback.has_value())
+            (*callback)();
+    }
+
+private:
+    u64 m_next_passkey_request { 0 };
+    HashMap<u64, WebView::PasskeyChoiceCallback> m_passkey_choices;
+    HashMap<u64, Function<void(Optional<String>)>> m_pin_requests;
+    HashMap<u64, Function<void()>> m_security_key_cancels;
 
     u64 m_id { 0 };
     HashMap<i32, void const*> m_sent_buffers;
@@ -569,7 +630,7 @@ private:
         case ToHost::LoadUrl: {
             auto text = reader.str();
             if (auto url = URL::Parser::basic_parse(text); url.has_value())
-                target->load(*url);
+                target->load_from_browser_ui(*url);
             break;
         }
         case ToHost::LoadHtml:
@@ -669,6 +730,27 @@ private:
         case ToHost::Visible:
             target->set_system_visibility_state(reader.u8_() ? Web::HTML::VisibilityState::Visible : Web::HTML::VisibilityState::Hidden);
             break;
+        case ToHost::PasskeyChoice: {
+            auto request = reader.u64_();
+            auto index = reader.i32_();
+            if (!reader.failed())
+                target->answer_passkey_choice(request, index);
+            break;
+        }
+        case ToHost::Pin: {
+            auto request = reader.u64_();
+            auto given = reader.u8_();
+            auto pin = reader.str();
+            if (!reader.failed())
+                target->answer_pin(request, given ? Optional<String> { MUST(String::from_byte_string(pin)) } : Optional<String> {});
+            break;
+        }
+        case ToHost::SecurityKeyCancel: {
+            auto request = reader.u64_();
+            if (!reader.failed())
+                target->cancel_security_key(request);
+            break;
+        }
         default:
             break;
         }

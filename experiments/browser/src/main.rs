@@ -19,6 +19,7 @@
 
 mod host;
 mod keys;
+mod passkey;
 mod protocol;
 
 use std::{
@@ -34,8 +35,8 @@ use futures::{StreamExt, channel::mpsc};
 use gpui::{
     App, Bounds, ClipboardItem, Context, Corners, FocusHandle, Focusable, KeyDownEvent, KeyUpEvent,
     MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, RenderImage, ScrollDelta,
-    ScrollEvent, SharedString, Task, Window, WindowBounds, WindowOptions, canvas, div, prelude::*,
-    px, rgb, size,
+    ScrollEvent, SharedString, Task, Window, WindowBounds, WindowOptions, canvas, div,
+    prelude::FluentBuilder, prelude::*, px, rgb, size,
 };
 use gpui_platform::application;
 use host::{Delivery, Frame, Host};
@@ -243,6 +244,8 @@ struct Page {
     scale: Rc<Cell<f32>>,
     focus: FocusHandle,
     buttons: u8,
+    /// A passkey prompt Ladybird asked the app to show.
+    prompt: Option<passkey::Prompt>,
     stats: Stats,
     _task: Task<()>,
 }
@@ -307,6 +310,7 @@ impl Page {
             scale: Rc::new(Cell::new(1.)),
             focus,
             buttons: 0,
+            prompt: None,
             stats: Stats {
                 print: std::env::var_os("SPIKE_STATS").is_some(),
                 ..Default::default()
@@ -358,6 +362,34 @@ impl Page {
                 FromHost::Crashed { reason, .. } => {
                     self.title = format!("the page's process ended ({reason})").into();
                     cx.notify();
+                }
+                FromHost::PasskeyChoice {
+                    request,
+                    kind,
+                    rp_id,
+                    options,
+                    ..
+                } => self.show_prompt(passkey::Prompt::choice(request, kind, &rp_id, options), cx),
+                FromHost::Pin {
+                    request,
+                    reason,
+                    rp_id,
+                    ..
+                } => self.show_prompt(passkey::Prompt::pin(request, reason, &rp_id), cx),
+                FromHost::SecurityKeyPrompt {
+                    request,
+                    kind,
+                    rp_id,
+                    ..
+                } => self.show_prompt(passkey::Prompt::security_key(request, kind, &rp_id), cx),
+                FromHost::PasskeyMessage { message, rp_id, .. } => {
+                    self.show_prompt(passkey::Prompt::message(message, &rp_id), cx)
+                }
+                FromHost::PasskeyDismiss { .. } => {
+                    if self.prompt.as_ref().is_some_and(|p| p.is_question()) {
+                        self.prompt = None;
+                        cx.notify();
+                    }
                 }
                 _ => {}
             },
@@ -472,8 +504,135 @@ impl Page {
         self.stats.input_sent.get_or_insert_with(Instant::now);
     }
 
+    fn show_prompt(&mut self, prompt: passkey::Prompt, cx: &mut Context<Self>) {
+        self.prompt = Some(prompt);
+        cx.notify();
+    }
+
+    fn prompt_outcome(&mut self, outcome: passkey::Outcome, cx: &mut Context<Self>) {
+        if let passkey::Outcome::Close(answer) = outcome {
+            self.prompt = None;
+            if let Some(answer) = answer {
+                self.send(answer);
+            }
+        }
+        cx.notify();
+    }
+
+    fn render_prompt(&self, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
+        let prompt = self.prompt.as_ref()?;
+        let button = |label: &'static str| {
+            div()
+                .px_3()
+                .py_1()
+                .rounded_md()
+                .bg(rgb(0x3a3d41))
+                .cursor_pointer()
+                .child(label)
+        };
+        let mut card = div()
+            .w(px(420.))
+            .p_4()
+            .flex()
+            .flex_col()
+            .gap_3()
+            .rounded_lg()
+            .bg(rgb(0x252526))
+            .border_1()
+            .border_color(rgb(0x454545))
+            .child(
+                div()
+                    .text_color(rgb(0xeeeeee))
+                    .child(prompt.title().to_string()),
+            );
+        match prompt {
+            passkey::Prompt::Choice {
+                options, selected, ..
+            } => {
+                for (index, option) in options.iter().enumerate() {
+                    card = card.child(
+                        div()
+                            .px_2()
+                            .py_1()
+                            .rounded_md()
+                            .cursor_pointer()
+                            .when(index == *selected, |d| d.bg(rgb(0x094771)))
+                            .child(option.clone())
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(move |this, _, _, cx| {
+                                    if let Some(prompt) = &this.prompt {
+                                        let outcome = prompt.choose(Some(index));
+                                        this.prompt_outcome(outcome, cx);
+                                    }
+                                }),
+                            ),
+                    );
+                }
+            }
+            passkey::Prompt::Pin { pin, .. } => {
+                card = card.child(
+                    div()
+                        .px_2()
+                        .py_1()
+                        .rounded_md()
+                        .bg(rgb(0x1e1e1e))
+                        .border_1()
+                        .border_color(rgb(0x007acc))
+                        .child(format!("{}▏", "•".repeat(pin.chars().count()))),
+                );
+            }
+            _ => {}
+        }
+        let ok = button(if prompt.is_question() { "OK" } else { "Close" }).on_mouse_down(
+            MouseButton::Left,
+            cx.listener(|this, _, _, cx| {
+                if let Some(prompt) = &this.prompt {
+                    let outcome = prompt.confirm();
+                    this.prompt_outcome(outcome, cx);
+                }
+            }),
+        );
+        let cancel = button("Cancel").on_mouse_down(
+            MouseButton::Left,
+            cx.listener(|this, _, _, cx| {
+                if let Some(prompt) = &this.prompt {
+                    let outcome = prompt.cancel();
+                    this.prompt_outcome(outcome, cx);
+                }
+            }),
+        );
+        let buttons = div().flex().justify_end().gap_2();
+        let buttons = match prompt {
+            passkey::Prompt::Message { .. } => buttons.child(ok),
+            passkey::Prompt::SecurityKey { .. } => buttons.child(cancel),
+            _ => buttons.child(cancel).child(ok),
+        };
+        Some(
+            div()
+                .absolute()
+                .top_0()
+                .left_0()
+                .size_full()
+                .flex()
+                .justify_center()
+                .items_start()
+                .pt_10()
+                .bg(gpui::rgba(0x00000080))
+                .occlude()
+                .child(card.child(buttons))
+                .into_any_element(),
+        )
+    }
+
     fn key_down(&mut self, event: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
         let keystroke = &event.keystroke;
+        // An open passkey prompt takes the keys.
+        if let Some(prompt) = &mut self.prompt {
+            let outcome = prompt.key(&keystroke.key, keystroke.key_char.as_deref());
+            self.prompt_outcome(outcome, cx);
+            return cx.stop_propagation();
+        }
         let m = &keystroke.modifiers;
         // The spike's own keys.
         match (keystroke.key.as_str(), m.alt, m.control) {
@@ -596,6 +755,7 @@ impl Render for Page {
             .child(
                 div()
                     .id("page")
+                    .relative()
                     .flex_1()
                     .track_focus(&self.focus)
                     .on_any_mouse_down(cx.listener(Self::mouse_down))
@@ -654,7 +814,8 @@ impl Render for Page {
                             },
                         )
                         .size_full(),
-                    ),
+                    )
+                    .children(self.render_prompt(cx)),
             )
     }
 }

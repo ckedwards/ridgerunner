@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""WebDriver's "Ladybird": installed beside Ladybird's WebDriver under that name.
+"""WebDriver's "ladybird": installed under that name beside Ladybird's WebDriver
+(ladybird-driver), which starts it as its browser.
 
 WebDriver starts a browser for each session, with the arguments that connect
 it back to WebDriver. This starts the spike's Ladybird host with those

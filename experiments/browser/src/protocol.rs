@@ -36,6 +36,10 @@ pub(crate) enum ToHost {
     ReloadIgnoringCache = 21,
     Edit = 22,
     ClipboardData = 23,
+    /// Added for the spike: answers to Ladybird's passkey prompts.
+    PasskeyChoice = 24,
+    Pin = 25,
+    SecurityKeyCancel = 26,
 }
 
 /// A message to the host, written field by field.
@@ -156,6 +160,39 @@ pub(crate) enum FromHost {
     /// (`ToHost::ClipboardData`).
     ClipboardRead {
         request: u64,
+    },
+    /// Added for the spike, from here: Ladybird's passkey prompts. Choose one
+    /// of `options` for `rp_id`, answered by `ToHost::PasskeyChoice`.
+    PasskeyChoice {
+        view: u64,
+        request: u64,
+        kind: u8,
+        rp_id: String,
+        options: Vec<String>,
+    },
+    /// A PIN, answered by `ToHost::Pin`.
+    Pin {
+        view: u64,
+        request: u64,
+        reason: u8,
+        rp_id: String,
+    },
+    /// Touch a security key or use a phone, until dismissed; the answer is
+    /// only a cancel, `ToHost::SecurityKeyCancel`.
+    SecurityKeyPrompt {
+        view: u64,
+        request: u64,
+        kind: u8,
+        rp_id: String,
+    },
+    PasskeyMessage {
+        view: u64,
+        message: u8,
+        rp_id: String,
+    },
+    /// Take away the open prompt, unanswered.
+    PasskeyDismiss {
+        view: u64,
     },
     Editing {
         view: u64,
@@ -297,6 +334,36 @@ pub(crate) fn parse(kind: u8, fields: &[u8]) -> Option<FromHost> {
             html: f.str()?,
         },
         117 => FromHost::ClipboardRead { request: f.u64()? },
+        119 => {
+            let (request, kind, rp_id) = (f.u64()?, f.u8()?, f.str()?);
+            let count = f.u32()?;
+            let options = (0..count).map(|_| f.str()).collect::<Option<_>>()?;
+            FromHost::PasskeyChoice {
+                view,
+                request,
+                kind,
+                rp_id,
+                options,
+            }
+        }
+        120 => FromHost::Pin {
+            view,
+            request: f.u64()?,
+            reason: f.u8()?,
+            rp_id: f.str()?,
+        },
+        121 => FromHost::SecurityKeyPrompt {
+            view,
+            request: f.u64()?,
+            kind: f.u8()?,
+            rp_id: f.str()?,
+        },
+        122 => FromHost::PasskeyMessage {
+            view,
+            message: f.u8()?,
+            rp_id: f.str()?,
+        },
+        123 => FromHost::PasskeyDismiss { view },
         118 => FromHost::Favicon {
             view,
             image: if f.u8()? != 0 {

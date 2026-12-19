@@ -4,8 +4,9 @@ The third spike in [the design](../../docs/design.md#risks-and-the-order-of-work
 request, signed in, as a Ladybird page in a GPUI window, and the agent driving a page through
 Ladybird's WebDriver. Throwaway code: the aim is an answer, not code to keep.
 
-Status: on Linux, the spike works. You can sign in to GitHub, the session survives a restart,
-and the agent can drive a page of its own. macOS is skipped for now, to be tried later on a Mac.
+Status: on Linux, the spike works, on Ladybird's latest release, 2026.51.1. You can sign in to
+GitHub, with an authenticator code or a passkey, the session survives a restart, and the agent
+can drive a page of its own. macOS is skipped for now, to be tried later on a Mac.
 
 ## Running it
 
@@ -21,6 +22,8 @@ cargo run --release -- [<url>]
   `~/.local/share/ridgerunner-browser-spike/profile`, so a sign-in survives a restart.
 - **Keys:** Alt+Left and Alt+Right go back and forward, F5 reloads, Ctrl+L prints the URL. The
   rest go to the page.
+- **Passkey prompts:** drawn over the page when Ladybird asks (`src/passkey.rs`). The arrows and
+  Enter or a click choose, Escape cancels.
 - **The agent:** `engine/webdriver.sh` builds Ladybird's WebDriver, which zgx's script leaves out,
   and prints where it put it. Then
   `LADYBIRD_WEBDRIVER=<that> cargo run --release -- --webdriver 4444` serves WebDriver on port
@@ -34,16 +37,18 @@ cargo run --release -- [<url>]
 
 | Piece | Choice |
 |---|---|
-| Engine | Ladybird at release 2026.47.8, built unmodified by zgx's script, with zgx's host process in place of Ladybird's Qt browser. Copied from zgx with three small changes to its build script, listed in `engine/README.md` |
+| Engine | Ladybird at its latest release, 2026.51.1, built unmodified by zgx's script, with zgx's host process in place of Ladybird's Qt browser. Copied from zgx, with the changes listed in `engine/README.md` |
 | Window and drawing | GPUI 0.3.0, as in the other spikes |
 | Talking to the host | zgx's protocol, `src/protocol.rs` copied from zgx: one Unix socket, frames in shared memory passed as file descriptors |
 | The client | `src/host.rs`, adapted from zgx's client: a reader thread that maps the frames and hands the rest to the UI |
-| The agent | Ladybird's own WebDriver, unmodified, with `webdriver-shim.py` in place of the browser it starts |
+| The agent | Ladybird's own WebDriver (`ladybird-driver`), unmodified, with `webdriver-shim.py` in place of the browser it starts |
+| Passkey prompts | Added to zgx's protocol and host for the spike: the host forwards Ladybird's prompts, and the app draws them |
 
 ## Findings
 
 Measured on 2026-12-18, on Linux, under Hyprland on Wayland, at 1.25 scale, with a 22-thread
-CPU.
+CPU. The spike started on Ladybird 2026.47.8, the release zgx pins, and moved to 2026.51.1, the
+latest; the measurements below are from 2026.47.8 unless they say otherwise.
 
 ### The page works
 
@@ -67,7 +72,8 @@ CPU.
 | One of your own pull requests, signed in, on Files changed | 710 MiB | 6.7–8.8% |
 
 A blank page is the app (77 MiB, GPUI included) and Ladybird's processes: the host (30), the
-Compositor (55), a spare WebContent (37), RequestServer and ImageDecoder. The pull request adds
+Compositor (55), a spare WebContent (37), RequestServer and ImageDecoder. In 2026.51.1 the same
+processes are named `ladybird-gpu`, `ladybird-render`, `ladybird-net` and so on. The pull request adds
 about 340 MiB, nearly all in its WebContent.
 
 - **A signed-in page is busier:** on your own pull request, the page's WebContent stays at 5.3%
@@ -91,13 +97,15 @@ Ladybird's WebDriver works with the embedding unchanged: every view a host makes
 window, as Ladybird's `ViewImplementation` announces it to WebDriver itself.
 
 - **How it's wired:** WebDriver starts a browser for each session, an executable named
-  `Ladybird` beside it. Here that is `webdriver-shim.py`, which connects to the app over a Unix
+  `ladybird` beside it (`Ladybird` before 2026.51.1). Here that is `webdriver-shim.py`, which connects to the app over a Unix
   socket and starts the host with WebDriver's arguments on that socket. The app opens a window
   for it and makes the view; WebDriver sees a browser start and a window appear.
 - **What works,** all in `checks/webdriver.py`, each step in milliseconds: a new session (70 ms),
   loading a page (44 ms), its title, finding elements, reading their text, typing into a field,
   clicking a button, reading what the page's script did, running a script, a screenshot (23 ms),
-  and loading a real site (264 ms).
+  and loading a real site (264 ms). On 2026.51.1 all of it still passes, but some steps are
+  slower: a new session 290 ms, typing 244 ms against 3, a click 126 ms against 11. Not looked
+  into.
 - **The console:** classic WebDriver can't read it, but WebDriver BiDi can, and Ladybird's
   WebDriver has it. `checks/console.py` subscribes to `log.entryAdded` and gets `console.log`,
   `console.warn` and an uncaught exception, with their levels. So every tool the design lists
@@ -113,10 +121,15 @@ window, as Ladybird's `ViewImplementation` announces it to WebDriver itself.
 - **About an hour the first time,** most of it vcpkg building Ladybird's dependencies, then about
   20 minutes for Ladybird itself on 22 threads. The install is 353 MiB: 270 of libraries, 47 of
   helper processes.
-- **Three fixes to zgx's script** were needed on this machine (`engine/README.md`): a system
-  cpptrace broke vcpkg's zstd, and a newer Rust than Ladybird pins failed its `-Dwarnings` build.
-  A download from GitHub also failed mid-build and had to be fetched by hand. The build is
-  fragile to the machine it runs on, which matters for building it in CI.
+- **Fixes to zgx's script** were needed on this machine (`engine/README.md`): a system cpptrace
+  broke vcpkg's zstd, and a newer Rust than Ladybird pins failed its `-Dwarnings` build. A
+  download from GitHub also failed mid-build and had to be fetched by hand. The build is fragile
+  to the machine it runs on, which matters for building it in CI.
+- **Moving to a new release costs something each time.** From 2026.47.8 to 2026.51.1: a new
+  vcpkg baseline rebuilt all 71 dependencies (about 50 minutes), Ladybird's own `-Dwarnings`
+  failed on a lint in its Rust code, six LibWebView calls the host uses had changed, FFmpeg had
+  become a library loaded at runtime that the host's install missed, and the helper processes
+  and WebDriver were renamed. Each was small; with the builds, the move took about two hours.
 - **The licence caveat holds:** FFmpeg comes as LGPL shared libraries, with its licence in the
   install's `LICENSES.txt`.
 
@@ -124,11 +137,19 @@ window, as Ladybird's `ViewImplementation` announces it to WebDriver itself.
 
 - **Signing in works,** by hand in the spike's window, with the mouse and keys, and a code from
   an authenticator app as the second factor.
-- **Passkeys need a newer Ladybird:** 2026.47.8, the release zgx's script pins, has no WebAuthn
-  (no `PublicKeyCredential` anywhere in its source), so in the spike GitHub can only offer a
-  password with an authenticator code or a text message. WebAuthn arrived by 2026.49.1: in that
-  release's own browser, installed here, adding a passkey to GitHub and using it worked. Not yet
-  tried in the embedding, which means moving the spike to 2026.49.1 or later.
+- **Passkeys work, on 2026.51.1:** you signed out and signed in to GitHub with a passkey in the
+  spike's window. 2026.47.8 has no WebAuthn at all (no `PublicKeyCredential` in its source); it
+  arrived by 2026.49.1.
+- **The embedder draws the passkey prompts.** Ladybird keeps passkeys in the Secret Service
+  keyring, each private key encrypted under a PIN of Ladybird's own, as Linux has no way to
+  verify the user for a program. But choosing an account, entering that PIN, touching a security
+  key and its messages are callbacks on the view (`on_request_passkey_choice`, `on_request_pin`,
+  `on_request_security_key_prompt`, `on_show_passkey_message`, `on_dismiss_passkey_prompt`),
+  which zgx's host didn't implement. The spike adds them to the protocol and the host, and draws
+  a plain prompt over the page. The passkey made in Ladybird's own browser worked in the spike,
+  as both read the same keyring.
+- **Not drawn:** the QR code for signing in with a phone, and the phone's progress. A security key
+  prompt shows its words and a Cancel button.
 - **The session survives a restart:** reopened, the window went straight to your pull request
   inbox, signed in, from the profile in `~/.local/share/ridgerunner-browser-spike`.
 - **Your pull requests work:** the inbox, and a pull request's Files changed page with its diff

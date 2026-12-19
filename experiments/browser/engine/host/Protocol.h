@@ -42,6 +42,11 @@ enum class ToHost : u8 {
     ReloadIgnoringCache = 21,
     Edit = 22,
     ClipboardData = 23,
+    // Added for Ridgerunner's browser spike: the answers to Ladybird's passkey prompts (`ToZgx::PasskeyChoice`, `Pin`,
+    // `SecurityKeyPrompt`).
+    PasskeyChoice = 24,
+    Pin = 25,
+    SecurityKeyCancel = 26,
 };
 
 enum class ToZgx : u8 {
@@ -63,6 +68,12 @@ enum class ToZgx : u8 {
     ClipboardWrite = 116,
     ClipboardRead = 117,
     Favicon = 118,
+    // Added for Ridgerunner's browser spike: Ladybird's passkey prompts, which the embedder draws.
+    PasskeyChoice = 119,
+    Pin = 120,
+    SecurityKeyPrompt = 121,
+    PasskeyMessage = 122,
+    PasskeyDismiss = 123,
 };
 
 class Writer {

@@ -29,8 +29,8 @@ CRATE = HERE.parent
 sys.path.insert(0, str(HERE))
 import prepare  # noqa: E402
 
-RELEASE = "2026.47.8"
-COMMIT = "0be55a57cc07ed258362c631a13a10bb4f6d707a"
+RELEASE = "2026.51.1"
+COMMIT = "e73588885f7352287e4211c1596f8a8283cd9472"
 REPOSITORY = "https://github.com/LadybirdBrowser/ladybird.git"
 VCPKG_REPOSITORY = "https://github.com/microsoft/vcpkg.git"
 
@@ -134,6 +134,8 @@ def main():
     # wouldn't find the pin there, and a newer Rust's new warnings fail it.
     pin = (source / "rust-toolchain.toml").read_text()
     env["RUSTUP_TOOLCHAIN"] = pin.split('channel = "', 1)[1].split('"', 1)[0]
+    # Ladybird's -Dwarnings is for its own development: a lint mustn't fail a release's build.
+    env["RUSTC_WRAPPER"] = str(HERE / "rustc-cap-lints.sh")
 
     # Refuse before building anything if a left-out port is still planned.
     plan = subprocess.run(
