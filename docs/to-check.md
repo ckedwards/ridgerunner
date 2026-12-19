@@ -22,7 +22,10 @@ was wrong, if anything.
 Opened by a test hack; the keys and clicks are untried.
 
 - [ ] **Ctrl+,** and the gear open the dialog; ↑↓ move, ←→ and Space change, Esc closes.
-- [ ] **Theme:** Light and Dark apply at once; System follows the desktop again.
+- [ ] **Theme:** each pair applies at once, by click and by ←→, and Appearance's note names
+      its two themes.
+- [ ] **Appearance:** Light and Dark apply at once; System follows the desktop again, within
+      the pair chosen.
 - [ ] **Scrollback:** a new shell after a change keeps that many lines.
 - [ ] **New containers get:** the new-run dialog's second page starts from them.
 
@@ -101,3 +104,19 @@ machine, with a test trigger in place of closing the tab.
 - [ ] **Clicking and typing in the agent's tab yourself,** beside the agent.
 - [ ] **Closing the agent's tab** (middle click) ends its session; the agent's next call opens
       a new tab.
+
+## The identity in the window
+
+Seen in the house, warm, green, bloom, wool and high-contrast themes from state files and a
+test trigger that stepped the pair; the desktop's own light and dark weren't switched.
+
+- [ ] **Reading all day** in the theme you'd pick: the interface in Atkinson Hyperlegible
+      Next, terminals and code in JetBrains Mono.
+- [ ] **Your prompt's icons:** the terminal's font is the bundled JetBrains Mono now, and a
+      Nerd Font's icons come from the system's fonts. If they show as boxes, `RIDGE_FONT`
+      names the Nerd Font again.
+- [ ] **Mermaid diagrams in a light theme** and in high contrast; only the dark ones were seen.
+- [ ] **A passkey prompt in a page** is drawn in the theme, with the blaze cursor in its PIN
+      field.
+- [ ] **When the app is packaged:** the fonts' licenses (`identity/fonts/OFL-*.txt`) go with
+      it, as the OFL asks of a program that bundles them.

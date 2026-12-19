@@ -131,8 +131,13 @@ within its pair, and switches when it changes; a setting picks light or dark ins
 - **What a theme covers:** the window, the terminals' palette, code and diff highlighting, and
   markdown. Browser pages are told which one is in use (`prefers-color-scheme`), and a page that
   supports it follows.
-- **Not built yet:** the app has one light theme and one dark one, from before these. Which
-  pair is a setting too, and how the dialog offers it isn't designed.
+- **The setting:** the pair is one setting, and System, Light or Dark another, so the app can
+  keep following the system whichever pair is chosen.
+- **How it's built:** the twelve are copied into `crates/app/src/theme.rs`, where a test checks
+  them against `themes.js`, and the colors `themes.js` works out (the changes view's, the selected
+  row) are worked out there by the same rule. Code is highlighted in the theme's terminal colors,
+  in the editor and in markdown alike. A markdown page gets the theme as CSS variables, and an
+  open one changes in place.
 
 The mockups the first light and dark themes came from, with the variants not chosen, are on the
 `test/mockups` branch.
@@ -149,10 +154,12 @@ on one page (`identity/index.html`), with the files.
 - **Wordmark:** `ridgerunner` in lower case, ending in a blaze-orange cursor.
 - **Type:** National Park for headings, Atkinson Hyperlegible Next for the interface, JetBrains
   Mono for terminals and code. All are under the SIL Open Font License 1.1, which allows
-  bundling them with the app. The app doesn't bundle them yet.
-- **In the window:** run states stay small still dots; the cursor in the app's own prompts is
-  blaze orange, and a terminal's is the theme's; an empty view shows layered ridges; a theme
-  has one accent, for where you are and what you'd press.
+  bundling them with the app, and it bundles them from `identity/fonts/`. Code is drawn with
+  JetBrains Mono's ligatures off. National Park is for the app's own headings: dialog titles and
+  the overview's groups. Markdown is the user's own writing, so its headings are in Atkinson.
+- **In the window:** the title bar starts with the two R's; run states stay small still dots;
+  the cursor in the app's own prompts is blaze orange, and a terminal's is the theme's; an empty
+  view shows layered ridges; a theme has one accent, for where you are and what you'd press.
 
 ### Settings
 
@@ -160,7 +167,8 @@ One dialog, opened with Ctrl+, or the gear at the end of the title bar, with eve
 design names and no others. A change applies at once and is kept in the state file. ↑ and ↓
 move between them; ← and → or Space change one; Esc closes.
 
-- **Theme:** System, Light or Dark.
+- **Theme:** House, Warm, Green, Bloom, Wool or Contrast: the pair of themes.
+- **Appearance:** System, Light or Dark: which of the pair.
 - **Sounds:** on or off.
 - **Scrollback:** 5,000, 10,000, 50,000 or 100,000 lines, for terminals opened after.
 - **New containers get:** the shared Claude Code sign-in, the SSH agent, `gh`'s sign-in; the
@@ -981,6 +989,8 @@ one 908-byte version from January 2021, a library only, with no command and no r
 | 2026-12-19 | Themes come in pairs of a dark and a light one, named for the mountains of North Carolina, with a high-contrast pair: twelve in all, in place of one light and one dark |
 | 2026-12-19 | The app's look is in `identity/`: two R's back to back on the Blue Ridge's morning ridges for the icon, the same in a trail shield for the badge, a wordmark ending in a blaze-orange cursor |
 | 2026-12-19 | National Park for headings, Atkinson Hyperlegible Next for the interface, JetBrains Mono for terminals and code |
+| 2026-12-19 | The settings offer the themes as a pair, beside System, Light or Dark. Rejected: one list of the twelve, which would end following the system |
+| 2026-12-19 | The fonts are bundled with the app, so it looks the same with nothing installed. Rejected: using them only where they are installed |
 
 ## References
 

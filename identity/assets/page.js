@@ -152,14 +152,16 @@
   const asked = new URLSearchParams(location.search).get("theme");
   let current = THEMES.find((t) => t.id === asked) || THEMES.find((t) => t.id === (matchMedia("(prefers-color-scheme: light)").matches ? "light" : "dark"));
 
+  // The theme as an entry of `DEFS` in crates/app/src/theme.rs, which works
+  // out the rest by the same rule as the end of themes.js.
   function rust(t) {
     const h = (c) => `0x${c.slice(1)}`;
-    const rows = [t.ansi.slice(0, 8), t.ansi.slice(8)].map((r) => "                    " + r.map(h).join(", ") + ",").join("\n");
     return (
-      `    /// ${t.name}: ${t.from.toLowerCase()}.\n    pub fn ${t.id.replace(/-/g, "_")}() -> Self {\n        Self {\n            dark: ${t.dark},\n` +
-      [...FIELDS, ...CHANGES.slice(0, 5)].map((k) => `            ${k}: c(${h(t[k])}),`).join("\n") +
-      `\n            added_bg: c(${h(t.added)}).opacity(${t.tint}),\n            deleted_bg: c(${h(t.deleted)}).opacity(${t.tint}),\n            select: c(${h(t.select)}),` +
-      `\n            terminal: Colors {\n                foreground: rgb8(${h(t.text)}),\n                background: rgb8(${h(t.bg)}),\n                cursor: rgb8(${h(t.text)}),\n                ansi: ansi([\n${rows}\n                ]),\n                dark: ${t.dark},\n            },\n        }\n    }\n`
+      `    Def {\n        name: ${JSON.stringify(t.name)},\n        dark: ${t.dark},\n        high: ${!!t.high},\n` +
+      FIELDS.map((k) => `        ${k}: ${h(t[k])},\n`).join("") +
+      `        ansi: [\n` +
+      [t.ansi.slice(0, 8), t.ansi.slice(8)].map((r) => `            ${r.map(h).join(", ")},\n`).join("") +
+      `        ],\n    },\n`
     );
   }
 

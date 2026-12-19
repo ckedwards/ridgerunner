@@ -7,9 +7,10 @@ semi-professional without being corporate: a tool for developers, by one.
 Open `index.html` in a browser. It works from the folder, with no server and no
 network, and `?theme=roan` opens it in that theme.
 
-None of this is in the app yet. The themes are here to be implemented from: each has
-the fields of `Theme` in `crates/app/src/theme.rs`, by the same names, and the
-page's "Copy as Rust" button writes one out as a `Theme`.
+The app draws with all of it: the themes, the type, the mark in its title bar, the
+blaze cursor and the ridges. Each theme has the fields of `Theme` in
+`crates/app/src/theme.rs`, by the same names, and the page's "Copy as Rust" button
+writes one out as an entry of the app's table.
 
 ## What was chosen
 
@@ -44,8 +45,6 @@ page's "Copy as Rust" button writes one out as a `Theme`.
 ## Not decided
 
 - A second line for the app, for the shield's bottom band.
-- How the app's setting offers the themes. It is System, Light or Dark today.
-- Bundling the fonts with the app.
 
 ## What's here
 
@@ -82,7 +81,9 @@ background's color, with lines to mark them off, and its rules are stricter:
 ## Changing it
 
 - **A color:** edit `assets/themes.js`, then run `node scripts/contrast.cjs`. It
-  fails if a color drops below its contrast ratio.
+  fails if a color drops below its contrast ratio. Then change it in
+  `crates/app/src/theme.rs` too, by hand or with "Copy as Rust": the app's tests
+  fail while the two differ.
 - **A mark:** edit `assets/marks.js`, reload the page, then run
   `node scripts/export.cjs` to rewrite `logos/` (PNGs need `rsvg-convert`).
 - **The lettering:** edit `scripts/outline.py` and run it (it needs `fonttools`),
@@ -91,7 +92,8 @@ background's color, with lines to mark them off, and its rules are stricter:
 ## Fonts
 
 All four are under the SIL Open Font License 1.1, which allows bundling them
-with the app; the licenses are in `fonts/OFL-*.txt`. They are Fontsource's builds
+with the app, and the app bundles these files; the licenses are in
+`fonts/OFL-*.txt`. They are Fontsource's builds
 of the Google Fonts releases. Zilla Slab is only the lettering round the shield,
 which is outlines in every file, so the app doesn't need it.
 
