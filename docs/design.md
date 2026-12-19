@@ -186,7 +186,20 @@ One small static binary runs wherever a trail lives. The app never touches a tra
   image regardless of its C library.
 - **Uses the system `ssh`:** so `~/.ssh/config`, jump hosts and ControlMaster just work.
 - **Keeps sessions alive:** terminals and agents survive the app closing or the link dropping.
-- **Deploys itself:** on first connect the app copies the matching binary to the host.
+  `ridged` runs as a server, one per user and build, in a session of its own, with its socket in
+  `/tmp/ridgerunner-<uid>` rather than `XDG_RUNTIME_DIR`, which logind deletes when the user's
+  last session on the host ends. What the app runs over `ssh` or `docker exec` only connects
+  its stdio to that server, and starts it if it isn't running.
+- **Attaching again:** a terminal session keeps its recent output and sends it on attach, to
+  draw the screen again from. The app's terminal is fed it without answering the queries in it:
+  answered again, the answers would reach the program as typing.
+- **Notices a dead link itself:** the app pings every second, and replaces a link that hasn't
+  answered for 3 s; ssh's keepalives take about 10.
+- **Deploys itself:** on first connect the app copies the matching binary to the host. Each
+  build is named by a hash of its bytes, so the app only ever talks to its own build.
+- **Watches what git doesn't ignore:** each folder git doesn't ignore, without recursion, and
+  the git directory. Watching a whole worktree takes an inotify watch per folder, and build
+  output is most of them: 15,491 folders in this repository, against 29.
 
 ### Containers
 
@@ -283,7 +296,8 @@ One toggle, three comparisons:
 - **Untracked files:** count as added.
 - **Changed only:** a filter on the same tree, not a separate panel.
 - **Base branch:** detected from the remote's default branch, overridable per repository.
-- **Freshness:** the daemon watches the worktree and the git directory and pushes updates.
+- **Freshness:** the daemon watches what git doesn't ignore in the worktree, and the git
+  directory, and pushes updates.
 
 ## Pull requests
 
@@ -504,6 +518,27 @@ Linux only; macOS is skipped, to be tried later on a Mac.
 - **Still open:** macOS, uploading only the changed part of a frame, and why a signed-in GitHub
   page stays busy.
 
+### The fourth spike
+
+`ridged` over SSH and container stdio, with a file tree, git status and one terminal in a GPUI
+window. It is in `experiments/remote/`, and its README has the measurements. On 2026-12-18, on
+Linux, over SSH to this machine, directly and through a proxy adding a 50 ms round trip, and in
+Alpine containers under Docker and Podman, directly and behind SSH.
+
+- **It feels local:** typing in the terminal at a 50 ms round trip felt fine, with a shell and
+  Claude Code. The tree and git status follow changes made anywhere.
+- **Every request costs one round trip:** a key's echo, a listing and git status each took the
+  round trip plus the work, 52 ms at 50 ms; under a millisecond locally and in containers.
+- **Connecting costs the SSH handshake:** about 500 ms at a 50 ms round trip, ten round trips.
+  A container hop adds about 100 ms. Copying the 1 MB static binary costs one more connection.
+- **A dropped link loses nothing:** cut, it was noticed at once; stalled, in 3 s by the app's
+  ping. Either way the app was back in about 550 ms once the network was, with the same server,
+  the same shell, and nothing it printed meanwhile lost. Claude Code kept running through it.
+- **Containers just work:** the musl binary ran unchanged in Alpine, and the server outlives
+  each `docker exec` or `podman exec`, ending only with the container.
+- **Still open:** drawing a session's screen on attach from more than its last 1 MiB of output,
+  and what an upgrade does to the old build's server and its terminals.
+
 ## Open questions
 
 1. **Ladybird on macOS too, or the system webview there?** Ladybird is the engine on Linux,
@@ -547,6 +582,16 @@ one 908-byte version from January 2021, a library only, with no command and no r
 - Why a signed-in GitHub page keeps Ladybird's WebContent at about 5% of a core when idle, and
   whether Ladybird slows the timers of a page that isn't shown.
 - Whether libghostty's snapshots can save a terminal's scrollback and restore it after a restart.
+- How `ridged` should give a session's screen on attach. It replays the last 1 MiB of output,
+  which loses a full-screen program's setup from before that. A libghostty terminal in `ridged`
+  could send the screen's state instead; libghostty's snapshots are the same question.
+- What happens to terminals when the app is upgraded: each build of `ridged` runs its own server,
+  so a new build starts without the old one's terminals, and the old server keeps running.
+- Whether `ridged` survives the SSH session on a host with logind's `KillUserProcesses=yes`, and
+  if not, whether `systemd-run --user` or lingering is the way round it.
+- Whether the app should keep an SSH ControlMaster of its own. It halved reconnects in the
+  spike when only the client end died, but a stale master after a network change hangs new
+  connections until its keepalives give up.
 
 ## Decisions so far
 
@@ -585,6 +630,9 @@ one 908-byte version from January 2021, a library only, with no command and no r
 | 2026-12-18 | The agent drives its browser tabs through Ladybird's own WebDriver, in a host of its own that a shim hands to the app |
 | 2026-12-18 | The app builds against Ladybird's latest release, and moves to each new one |
 | 2026-12-18 | The app draws Ladybird's passkey prompts; Ladybird keeps the passkeys |
+| 2026-12-18 | `ridged` is a server, one per user and build, that outlives connections; the app's command only bridges stdio to it |
+| 2026-12-18 | `ridged` watches only what git doesn't ignore, and the git directory |
+| 2026-12-18 | The app notices a dead link by its own ping: every second, given up after 3 s |
 
 ## References
 
