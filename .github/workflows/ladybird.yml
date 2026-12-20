@@ -1,0 +1,110 @@
+# Builds the Ladybird install the app's browser runs (crates/browser/engine)
+# for each platform the app is released for, and keeps it as an artifact,
+# ladybird-<platform>. A build takes an hour or more, so each install is
+# cached by its name, which changes with Ladybird's release and the host's
+# source, and vcpkg's built ports are cached by platform, so a change to the
+# host rebuilds only Ladybird. Run on pull requests that change the engine,
+# and by the release.
+name: Ladybird
+
+on:
+  pull_request:
+    paths:
+      - crates/browser/engine/**
+      - .github/workflows/ladybird.yml
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Ladybird (${{ matrix.platform }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: linux-x86_64
+            os: ubuntu-24.04
+          - platform: linux-aarch64
+            os: ubuntu-24.04-arm
+          # Ladybird needs Xcode 26
+          - platform: macos-aarch64
+            os: macos-26
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 330
+    env:
+      ZGX_LADYBIRD_CACHE: ${{ github.workspace }}/../ladybird
+      VCPKG_DEFAULT_BINARY_CACHE: ${{ github.workspace }}/../vcpkg-archives
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - name: Name the install
+        id: install
+        run: echo "name=$(python3 crates/browser/engine/ladybird/build.py --print-install-name)" >>"$GITHUB_OUTPUT"
+      - name: Restore the install
+        id: cached
+        uses: actions/cache/restore@v6.1.0
+        with:
+          path: ${{ env.ZGX_LADYBIRD_CACHE }}/${{ steps.install.outputs.name }}
+          key: ladybird-${{ matrix.platform }}-${{ steps.install.outputs.name }}
+
+      # Ladybird's build needs room the Linux runners don't leave free
+      - name: Make room
+        if: steps.cached.outputs.cache-hit != 'true' && runner.os == 'Linux'
+        run: sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /usr/local/.ghcup /opt/hostedtoolcache/CodeQL
+      # As Ladybird's build instructions list them, less Qt, with clang 22
+      # from LLVM's repository for C++23
+      - name: Install build tools (Linux)
+        if: steps.cached.outputs.cache-hit != 'true' && runner.os == 'Linux'
+        run: |
+          sudo wget -qO /usr/share/keyrings/llvm-snapshot.gpg.key https://apt.llvm.org/llvm-snapshot.gpg.key
+          echo "deb [signed-by=/usr/share/keyrings/llvm-snapshot.gpg.key] https://apt.llvm.org/noble/ llvm-toolchain-noble-22 main" \
+            | sudo tee /etc/apt/sources.list.d/llvm.list
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            autoconf autoconf-archive automake build-essential clang-22 lld-22 curl \
+            glslang-tools libdrm-dev libgl1-mesa-dev libncurses-dev libpipewire-0.3-dev \
+            libpulse-dev libtool libwayland-dev libxcb-icccm4-dev nasm ninja-build \
+            pkg-config python3-venv tar unzip zip
+          echo "CC=clang-22" >>"$GITHUB_ENV"
+          echo "CXX=clang++-22" >>"$GITHUB_ENV"
+      - name: Install build tools (macOS)
+        if: steps.cached.outputs.cache-hit != 'true' && runner.os == 'macOS'
+        run: |
+          brew install autoconf autoconf-archive automake libtool nasm ninja pkg-config
+          xcodebuild -version
+      - name: Restore vcpkg's ports
+        if: steps.cached.outputs.cache-hit != 'true'
+        uses: actions/cache/restore@v6.1.0
+        with:
+          path: ${{ env.VCPKG_DEFAULT_BINARY_CACHE }}
+          key: vcpkg-${{ matrix.platform }}-${{ github.sha }}
+          restore-keys: vcpkg-${{ matrix.platform }}-
+      - name: Build
+        if: steps.cached.outputs.cache-hit != 'true'
+        run: |
+          mkdir -p "$VCPKG_DEFAULT_BINARY_CACHE"
+          python3 crates/browser/engine/ladybird/build.py
+      # kept even when the build fails, as the ports are most of its time
+      - name: Keep vcpkg's ports
+        if: always() && steps.cached.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v6.1.0
+        with:
+          path: ${{ env.VCPKG_DEFAULT_BINARY_CACHE }}
+          key: vcpkg-${{ matrix.platform }}-${{ github.sha }}
+      - name: Keep the install
+        if: steps.cached.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v6.1.0
+        with:
+          path: ${{ env.ZGX_LADYBIRD_CACHE }}/${{ steps.install.outputs.name }}
+          key: ladybird-${{ matrix.platform }}-${{ steps.install.outputs.name }}
+
+      # a tarball keeps the install's symlinks and modes, which an artifact doesn't
+      - name: Pack the install
+        run: tar -C "$ZGX_LADYBIRD_CACHE" -czf "ladybird-${{ matrix.platform }}.tar.gz" "${{ steps.install.outputs.name }}"
+      - uses: actions/upload-artifact@v7.0.2
+        with:
+          name: ladybird-${{ matrix.platform }}
+          path: ladybird-${{ matrix.platform }}.tar.gz
+          retention-days: 7
+          compression-level: 0
