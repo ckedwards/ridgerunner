@@ -439,7 +439,8 @@ One small static binary runs wherever a workspace lives. The app never touches a
 - **Transports:** a local socket, `ssh` stdio, and `docker exec` / `podman exec` stdio. They
   chain, so a container on an SSH host is `ssh` then `docker exec`.
 - **Builds:** static binaries for x86-64 and ARM64 Linux, so one build runs in any container
-  image regardless of its C library.
+  image regardless of its C library, and one for macOS on Apple silicon. The app carries all
+  three, whichever platform it runs on, so a Mac reaches a Linux host and a Linux machine a Mac.
 - **Uses the system `ssh`:** so `~/.ssh/config`, jump hosts and ControlMaster just work.
 - **Keeps sessions alive:** terminals and agents survive the app closing or the link dropping.
   `ridged` runs as a server, one per user and build, in a session of its own, with its socket in
@@ -451,8 +452,10 @@ One small static binary runs wherever a workspace lives. The app never touches a
   answered again, the answers would reach the program as typing.
 - **Notices a dead link itself:** the app pings every second, and replaces a link that hasn't
   answered for 3 s; ssh's keepalives take about 10.
-- **Deploys itself:** on first connect the app copies the matching binary to the host. Each
-  build is named by a hash of its bytes, so the app only ever talks to its own build.
+- **Deploys itself:** on first connect the app copies the matching binary to the host. The
+  command that connects picks the build by `uname -sm` there, so choosing costs no round trip,
+  and says which build is missing when it isn't there. Each build is named by a hash of its
+  bytes, so the app only ever talks to its own builds.
 - **Watches what git doesn't ignore:** each folder git doesn't ignore, without recursion, and
   the git directory. Watching a whole worktree takes an inotify watch per folder, and build
   output is most of them: 15,491 folders in this repository, against 29.
@@ -765,7 +768,8 @@ terminal does:
     on a remote host or in a container it opens as its source.
   - **A web address** opens in a page tab of the run.
   - **A relative path** is from the folder the shell last reported (OSC 7); else from the
-    folder of the program in front in the terminal, which `ridged` reads from `/proc`, as bash
+    folder of the program in front in the terminal, which `ridged` reads from `/proc` (on macOS,
+    `proc_pidinfo`), as bash
     reports none unless set up to; else the folder the run's terminals start in. In a
     container, that folder is the worktree's, and `/proc` isn't read.
 
@@ -1523,6 +1527,7 @@ one 908-byte version from January 2021, a library only, with no command and no r
 | 2026-12-20 | What the agent may do to its workspace's runs is a setting, "Runs by the agent": Off, Start, or Start and close, the default. Rejected: a box for each action |
 | 2026-12-20 | A run can start on a branch that exists, a local one or a remote's, or in a worktree that exists and no run has open, from the new-run dialog and `start_run`, beside a new branch and the checkout as it is |
 | 2026-12-20 | An added file, untracked ones among them, is always shown as itself in the editor, in Changes as in All files, with no "Diff" switch, as a deleted one is always its diff: an added file's diff is all additions, and the file itself has syntax highlighting. The gutter marks its lines added. In place of an added file being its diff in Changes, as a modified one is |
+| 2026-12-20 | Releases are built for Linux x86_64, Linux aarch64 and macOS arm64; Windows stays maybe later. The user's decision |
 
 ## References
 

@@ -53,7 +53,7 @@ Actions used in `.github/workflows/` are pinned in `.github/workflows/actions.lo
 - The hooks: `scripts/setup.sh` turns them on, once per clone. Worktrees of a clone share them.
 - The hooks' own tests: `scripts/commit-lint.test.sh`.
 - Spikes: each is a project of its own in `experiments/<name>/`, committed as `test:` with no scope.
-- The app: Rust and Zig are pinned (`rust-toolchain.toml`, `mise.toml`; Zig builds libghostty). Build `ridged` with `cargo build --release -p daemon --target x86_64-unknown-linux-musl`, then run `mise exec -- cargo run --release -p ridgerunner -- [place…]`: a place is a folder, or `<target>:<folder>` such as `ssh:devbox:/srv/api`.
+- The app: Rust and Zig are pinned (`rust-toolchain.toml`, `mise.toml`; Zig builds libghostty). Build `ridged` for each platform the app carries with `cargo build --release -p daemon --target <target>`, for `x86_64-unknown-linux-musl` and `aarch64-unknown-linux-musl` (a Mac adds `aarch64-apple-darwin`), then run `mise exec -- cargo run --release -p ridgerunner -- [place…]`. `scripts/ridged.sh <folder>` builds the lot into a folder, the layout `RIDGED_DIR` points the app at: a place is a folder, or `<target>:<folder>` such as `ssh:devbox:/srv/api`.
 - The app beside another Ridgerunner, such as the installed one or another worktree's: `scripts/dev.sh [place…]` builds and runs this checkout's with its own state, browser profile and `ridged` server, in `target/dev/`, so it touches none of the other's workspaces or terminals.
 - Tests: `cargo test --workspace`.
 - Everyday use: `scripts/install.sh` installs the checkout's build in `~/.local`, with its own `ridged` and Ladybird, so building the repository doesn't change it; run it again to update.

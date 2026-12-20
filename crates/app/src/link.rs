@@ -176,30 +176,101 @@ fn quote(word: &str) -> String {
     format!("'{}'", word.replace('\'', r"'\''"))
 }
 
-/// The app's build of `ridged`, to put on targets.
-pub struct Daemon {
+/// A system `ridged` is built for, by the name its build has in an install
+/// (`ridged-<name>`), its Rust target, and what `uname -sm` says there.
+pub struct Platform {
+    pub name: &'static str,
+    pub target: &'static str,
+    uname: &'static [&'static str],
+}
+
+/// The systems the app carries a `ridged` for. Linux's builds are static, so
+/// one runs in any container image.
+pub const PLATFORMS: &[Platform] = &[
+    Platform {
+        name: "linux-x86_64",
+        target: "x86_64-unknown-linux-musl",
+        uname: &["Linux x86_64"],
+    },
+    Platform {
+        name: "linux-aarch64",
+        target: "aarch64-unknown-linux-musl",
+        uname: &["Linux aarch64", "Linux arm64"],
+    },
+    Platform {
+        name: "macos-aarch64",
+        target: "aarch64-apple-darwin",
+        uname: &["Darwin arm64"],
+    },
+];
+
+/// One build of `ridged`, for one platform.
+pub struct Build {
+    pub platform: &'static Platform,
     pub bytes: Arc<Vec<u8>>,
     pub build: String,
 }
 
+/// The app's builds of `ridged`, one for each platform it has, to put on
+/// targets. Each target's shell picks one by `uname -sm` as it connects.
+pub struct Daemon {
+    pub builds: Vec<Build>,
+}
+
 impl Daemon {
-    pub fn load(path: &str) -> io::Result<Self> {
-        let bytes = std::fs::read(path)?;
-        let build = proto::build_id(&bytes);
-        Ok(Self {
-            bytes: Arc::new(bytes),
-            build,
-        })
+    /// The builds at the paths `path` gives for each platform, those that
+    /// are there; an error if none is.
+    pub fn load(path: impl Fn(&Platform) -> std::path::PathBuf) -> io::Result<Self> {
+        let mut builds = Vec::new();
+        for platform in PLATFORMS {
+            match std::fs::read(path(platform)) {
+                Ok(bytes) => builds.push(Build {
+                    platform,
+                    build: proto::build_id(&bytes),
+                    bytes: Arc::new(bytes),
+                }),
+                Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+                Err(e) => return Err(e),
+            }
+        }
+        if builds.is_empty() {
+            return Err(io::Error::new(
+                io::ErrorKind::NotFound,
+                "no build of ridged",
+            ));
+        }
+        Ok(Self { builds })
     }
 
-    /// The shell lines that name this build's path on a target.
+    fn build(&self, id: &str) -> Option<&Build> {
+        self.builds.iter().find(|b| b.build == id)
+    }
+
+    /// The shell lines that pick the build for the target's system, as `$b`,
+    /// and name its path there, as `$f`; exiting with [`UNSUPPORTED`], and
+    /// `uname -sm` on stderr, for a system the app has no build for.
     fn path_script(&self) -> String {
+        let cases: String = (self.builds.iter())
+            .map(|b| {
+                let patterns: Vec<String> =
+                    b.platform.uname.iter().map(|u| format!("'{u}'")).collect();
+                format!(" {}) b={};;", patterns.join("|"), b.build)
+            })
+            .collect();
         format!(
-            r#"d="${{XDG_CACHE_HOME:-${{HOME:-/tmp}}/.cache}}/ridgerunner"; f="$d/ridged-{}""#,
-            self.build
+            r#"case "$(uname -sm)" in{cases} *) uname -sm >&2; exit {UNSUPPORTED};; esac; {}"#,
+            file_script("$b")
         )
     }
 }
+
+/// The shell line that names build `build`'s path on a target, as `$f`.
+fn file_script(build: &str) -> String {
+    format!(r#"d="${{XDG_CACHE_HOME:-${{HOME:-/tmp}}/.cache}}/ridgerunner"; f="$d/ridged-{build}""#)
+}
+
+/// The exit status meaning the app has no build for the target's system.
+const UNSUPPORTED: i32 = 114;
 
 /// The exit status meaning the target has no copy of this build.
 const MISSING: i32 = 113;
@@ -239,9 +310,9 @@ impl Link {
         let mut timings = Timings::default();
         let started = Instant::now();
         match Self::start(target, daemon, started, &mut timings, deliver) {
-            Err(Missing(deliver)) => {
+            Err(Missing(build, deliver)) => {
                 let copying = Instant::now();
-                deploy(target, daemon)?;
+                deploy(target, build)?;
                 timings.deploy = Some(copying.elapsed());
                 let started = Instant::now();
                 Self::start(target, daemon, started, &mut timings, deliver)
@@ -251,15 +322,15 @@ impl Link {
         }
     }
 
-    fn start<D: Fn(Delivery) + Send + 'static>(
+    fn start<'d, D: Fn(Delivery) + Send + 'static>(
         target: &Target,
-        daemon: &Daemon,
+        daemon: &'d Daemon,
         started: Instant,
         timings: &mut Timings,
         deliver: D,
-    ) -> Result<io::Result<Self>, Missing<D>> {
+    ) -> Result<io::Result<Self>, Missing<'d, D>> {
         let script = format!(
-            r#"{}; [ -x "$f" ] || exit {MISSING}; exec "$f" connect"#,
+            r#"{}; [ -x "$f" ] || {{ echo "ridged-$b missing" >&2; exit {MISSING}; }}; exec "$f" connect"#,
             daemon.path_script()
         );
         let spawned = target
@@ -277,27 +348,37 @@ impl Link {
         let stderr = child.stderr.take().unwrap();
         let stderr = std::thread::spawn(move || read_all(stderr));
 
-        let hello = write_frame(
-            &mut stdin,
-            &Request::Hello {
-                build: daemon.build.clone(),
-            },
-        )
-        .and_then(|_| read_frame::<Event>(&mut stdout));
+        let hello =
+            write_frame(&mut stdin, &Request::Hello).and_then(|_| read_frame::<Event>(&mut stdout));
         let server_pid = match hello {
-            Ok(Some(Event::Hello { build, server_pid })) if build == daemon.build => server_pid,
+            Ok(Some(Event::Hello { build, server_pid })) if daemon.build(&build).is_some() => {
+                server_pid
+            }
             Ok(Some(Event::Hello { build, .. })) => {
                 let _ = child.kill();
                 return Ok(Err(io::Error::other(format!(
-                    "ridged on the target is build {build}, not {}",
-                    daemon.build
+                    "ridged on the target is build {build}, not one of this app's"
                 ))));
             }
             other => {
                 let status = child.wait().ok().and_then(|s| s.code());
                 let said = stderr.join().unwrap_or_default();
-                if status == Some(MISSING) {
-                    return Err(Missing(deliver));
+                // ssh may say more on stderr: the build is the word the
+                // script wrote
+                let missing = (said.split_whitespace())
+                    .filter_map(|word| word.strip_prefix("ridged-"))
+                    .find_map(|id| daemon.build(id));
+                match (status, missing) {
+                    (Some(MISSING), Some(build)) => return Err(Missing(build, deliver)),
+                    (Some(UNSUPPORTED), _) => {
+                        let names: Vec<_> = daemon.builds.iter().map(|b| b.platform.name).collect();
+                        return Ok(Err(io::Error::other(format!(
+                            "this app has no ridged for {}; it has {}",
+                            said.lines().last().unwrap_or("its system").trim(),
+                            names.join(", ")
+                        ))));
+                    }
+                    _ => {}
                 }
                 return Ok(Err(io::Error::other(format!(
                     "no hello from ridged ({}): {}",
@@ -367,7 +448,8 @@ impl Drop for Link {
     }
 }
 
-struct Missing<D>(D);
+/// The target lacks this build, which it picked for its system.
+struct Missing<'d, D>(&'d Build, D);
 
 /// Sends requests on a link; never blocks.
 #[derive(Clone)]
@@ -395,12 +477,12 @@ fn write_all(stdin: ChildStdin, requests: mpsc::Receiver<Request>) {
     }
 }
 
-/// Copies this build of `ridged` to the target: to a temporary name, then
+/// Copies a build of `ridged` to the target: to a temporary name, then
 /// renamed, so a copy cut short is never run.
-pub fn deploy(target: &Target, daemon: &Daemon) -> io::Result<()> {
+pub fn deploy(target: &Target, build: &Build) -> io::Result<()> {
     let script = format!(
         r#"set -e; {}; mkdir -p "$d"; t="$f.$$"; cat > "$t"; chmod 755 "$t"; mv "$t" "$f""#,
-        daemon.path_script()
+        file_script(&build.build)
     );
     let mut child = target
         .command(&["sh", "-c", &script])
@@ -409,7 +491,7 @@ pub fn deploy(target: &Target, daemon: &Daemon) -> io::Result<()> {
         .stderr(Stdio::piped())
         .spawn()?;
     let mut stdin = child.stdin.take().unwrap();
-    let bytes = daemon.bytes.clone();
+    let bytes = build.bytes.clone();
     let writing = std::thread::spawn(move || stdin.write_all(&bytes));
     let stderr = read_all(child.stderr.take().unwrap());
     let status = child.wait()?;
@@ -479,5 +561,85 @@ mod tests {
             chained.last().unwrap(),
             r#"podman exec -i web sh -c 'echo '\''hi'\'''"#
         );
+    }
+
+    /// A daemon with a made-up build for each platform.
+    fn daemon() -> Daemon {
+        let builds = PLATFORMS
+            .iter()
+            .map(|platform| {
+                let bytes = Arc::new(platform.name.as_bytes().to_vec());
+                Build {
+                    platform,
+                    build: proto::build_id(&bytes),
+                    bytes,
+                }
+            })
+            .collect();
+        Daemon { builds }
+    }
+
+    /// Runs `script` with a `uname` that answers `-sm` with `system`.
+    fn with_uname(system: &str, script: &str) -> std::process::Output {
+        let dir = std::env::temp_dir().join(format!(
+            "ridge-uname-{}-{}",
+            std::process::id(),
+            system.replace(' ', "-")
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let uname = dir.join("uname");
+        std::fs::write(&uname, format!("#!/bin/sh\necho '{system}'\n")).unwrap();
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&uname, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let path = format!("{}:{}", dir.display(), std::env::var("PATH").unwrap());
+        let output = Command::new("sh")
+            .args(["-c", script])
+            .env("PATH", path)
+            .env("HOME", "/home/me")
+            .env_remove("XDG_CACHE_HOME")
+            .output()
+            .unwrap();
+        std::fs::remove_dir_all(&dir).unwrap();
+        output
+    }
+
+    #[test]
+    fn each_system_gets_its_build() {
+        let daemon = daemon();
+        let script = format!(r#"{}; echo "$f""#, daemon.path_script());
+        for (system, platform) in [
+            ("Linux x86_64", "linux-x86_64"),
+            ("Linux aarch64", "linux-aarch64"),
+            ("Linux arm64", "linux-aarch64"),
+            ("Darwin arm64", "macos-aarch64"),
+        ] {
+            let build = daemon.builds.iter().find(|b| b.platform.name == platform);
+            let output = with_uname(system, &script);
+            assert!(output.status.success(), "{system}");
+            assert_eq!(
+                String::from_utf8_lossy(&output.stdout).trim(),
+                format!(
+                    "/home/me/.cache/ridgerunner/ridged-{}",
+                    build.unwrap().build
+                ),
+                "{system}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_system_without_a_build_says_which() {
+        let mut daemon = daemon();
+        daemon.builds.retain(|b| b.platform.name != "macos-aarch64");
+        let output = with_uname(
+            "Darwin arm64",
+            &format!("{}; echo $b", daemon.path_script()),
+        );
+        assert_eq!(output.status.code(), Some(UNSUPPORTED));
+        assert_eq!(
+            String::from_utf8_lossy(&output.stderr).trim(),
+            "Darwin arm64"
+        );
+        assert!(output.stdout.is_empty());
     }
 }

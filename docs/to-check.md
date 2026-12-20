@@ -539,3 +539,12 @@ are from GitHub's docs, untried.
       run there. In a devcontainer workspace, both setups go to the credentials page.
 - [ ] **`start_run` with `existing_branch` and `worktree`,** and its refusals: a worktree open
       in a run, a path that isn't one of the repository's worktrees, and the setting at Off.
+
+## A `ridged` for each platform
+
+- [ ] **A Linux aarch64 host** over SSH, such as a Raspberry Pi or an ARM cloud machine: the
+      app copies `ridged-linux-aarch64` there (`~/.cache/ridgerunner/ridged-<build>` is an
+      aarch64 ELF) and its files, terminals and git work.
+- [ ] **An x86_64 host and an aarch64 one open at once,** each with its own build.
+- [ ] **A host the app has no build for,** such as an Intel Mac over SSH: the workspace says
+      "this app has no ridged for Darwin x86_64" and names the builds it has.

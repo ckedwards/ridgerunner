@@ -400,7 +400,7 @@ fn handle(
         let _ = tx.send(event);
     };
     match request {
-        Request::Hello { .. } => send(Event::Hello {
+        Request::Hello => send(Event::Hello {
             build: server.build.clone(),
             server_pid: std::process::id(),
         }),

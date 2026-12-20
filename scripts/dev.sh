@@ -6,10 +6,10 @@
 # Each checkout gets, in target/dev/:
 #   state/   its own state file, so its workspaces and settings aren't yours
 #   data/    its own browser profile
-#   ridged   a copy of its ridged with the checkout's path added at the end,
-#            which gives it a build of its own, so it starts its own server
-#            rather than attaching to the terminals of an app on the same
-#            build
+#   ridged/  copies of its ridged builds with the checkout's path added at
+#            the end, which gives them builds of their own, so they start
+#            their own servers rather than attaching to the terminals of an
+#            app on the same build
 #
 # It runs with the checkout's own Ladybird install, built if its host changed,
 # rather than a LADYBIRD_DIR it was started with: the installed app sets one
@@ -28,7 +28,7 @@ dev=$PWD/target/dev
 # Zig, which builds libghostty, comes from mise.
 run() { if command -v mise >/dev/null; then mise exec -- "$@"; else "$@"; fi; }
 
-run cargo build --release -p daemon --target x86_64-unknown-linux-musl
+scripts/ridged.sh target/dev/built
 run cargo build --release -p ridgerunner
 ladybird=$(python3 crates/browser/engine/ladybird/build.py --print-install-dir | tail -n 1)
 [ -f "$ladybird/.complete" ] || { echo "dev.sh: no Ladybird install at $ladybird" >&2; exit 1; }
@@ -38,11 +38,17 @@ gh_data=${XDG_DATA_HOME:-$HOME/.local/share}/gh
 if [ -d "$gh_data" ] && [ ! -e "$dev/data/gh" ]; then
     ln -s "$gh_data" "$dev/data/gh"
 fi
-cp target/x86_64-unknown-linux-musl/release/ridged "$dev/ridged.new"
-printf '\nridgerunner dev build: %s\n' "$PWD" >>"$dev/ridged.new"
-mv -f "$dev/ridged.new" "$dev/ridged"
+# ridged was one file before it had a build for each platform
+[ -f "$dev/ridged" ] && rm -f "$dev/ridged"
+mkdir -p "$dev/ridged"
+for built in "$dev"/built/ridged-*; do
+    name=$(basename "$built")
+    cp "$built" "$dev/ridged/$name.new"
+    printf '\nridgerunner dev build: %s\n' "$PWD" >>"$dev/ridged/$name.new"
+    mv -f "$dev/ridged/$name.new" "$dev/ridged/$name"
+done
 
 # A relative folder is from where this was run, not the checkout.
 cd "$OLDPWD"
-XDG_STATE_HOME="$dev/state" XDG_DATA_HOME="$dev/data" RIDGED="$dev/ridged" \
+XDG_STATE_HOME="$dev/state" XDG_DATA_HOME="$dev/data" RIDGED_DIR="$dev/ridged" \
     LADYBIRD_DIR="$ladybird" exec "$dev/../release/ridge" "$@"
