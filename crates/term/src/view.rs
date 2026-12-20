@@ -1911,6 +1911,11 @@ impl gpui::EntityInputHandler for TerminalView {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The key that makes a path a link: Ctrl, or Cmd on macOS.
+    fn link_key(cx: &mut VisualTestContext) -> Modifiers {
+        cx.update(|_, cx| Modifiers::secondary_key(cx))
+    }
     use gpui::{Entity, TestAppContext, VisualTestContext};
     use std::sync::Mutex;
 
@@ -1997,8 +2002,9 @@ mod tests {
     #[gpui::test]
     fn a_link_held_with_ctrl_is_checked_then_opens(cx: &mut TestAppContext) {
         let (view, typed, events, cx) = terminal("see src/lib.rs:4 now", cx);
+        let key = link_key(cx);
         let at = cell(&view, 6, 0, cx);
-        let ctrl = Modifiers::control();
+        let ctrl = key;
 
         // Without Ctrl, nothing is a link.
         cx.simulate_mouse_move(at, None, Modifiers::none());
@@ -2032,10 +2038,11 @@ mod tests {
     #[gpui::test]
     fn a_link_opens_over_a_program_with_the_mouse(cx: &mut TestAppContext) {
         let (view, typed, events, cx) = terminal("\x1b[?1000hsee src/lib.rs:4 now", cx);
+        let key = link_key(cx);
         let at = cell(&view, 6, 0, cx);
-        cx.simulate_mouse_move(at, None, Modifiers::control());
+        cx.simulate_mouse_move(at, None, key);
         view.update(cx, |v, cx| v.link_checked(&src_lib(), true, cx));
-        cx.simulate_click(at, Modifiers::control());
+        cx.simulate_click(at, key);
         assert_eq!(events.borrow().last(), Some(&(true, src_lib())));
         assert!(typed.0.lock().unwrap().is_empty());
 
@@ -2049,8 +2056,9 @@ mod tests {
     fn a_programs_hyperlink(cx: &mut TestAppContext) {
         let text = "go \x1b]8;;https://example.com/x\x1b\\click here\x1b]8;;\x1b\\ ok";
         let (view, _, events, cx) = terminal(text, cx);
+        let key = link_key(cx);
         let at = cell(&view, 5, 0, cx);
-        cx.simulate_mouse_move(at, None, Modifiers::control());
+        cx.simulate_mouse_move(at, None, key);
         let url = Link {
             found: Found::Url("https://example.com/x".into()),
             pwd: None,
@@ -2066,10 +2074,11 @@ mod tests {
     #[gpui::test]
     fn a_missing_file_is_said_by_the_pointer(cx: &mut TestAppContext) {
         let (view, typed, events, cx) = terminal("see src/lib.rs:4 now", cx);
+        let key = link_key(cx);
         let at = cell(&view, 6, 0, cx);
-        cx.simulate_mouse_move(at, None, Modifiers::control());
+        cx.simulate_mouse_move(at, None, key);
         view.update(cx, |v, cx| v.link_checked(&src_lib(), false, cx));
-        cx.simulate_click(at, Modifiers::control());
+        cx.simulate_click(at, key);
         assert_eq!(events.borrow().last(), Some(&(true, src_lib())));
         assert!(typed.0.lock().unwrap().is_empty());
 
@@ -2091,10 +2100,11 @@ mod tests {
     #[gpui::test]
     fn a_note_keeps_to_its_row(cx: &mut TestAppContext) {
         let (view, _, _, cx) = terminal("one\r\ntwo\r\nsee src/lib.rs:4 now\r\nfour", cx);
+        let key = link_key(cx);
         let at = cell(&view, 6, 2, cx);
-        cx.simulate_mouse_move(at, None, Modifiers::control());
+        cx.simulate_mouse_move(at, None, key);
         view.update(cx, |v, cx| v.link_checked(&src_lib(), false, cx));
-        cx.simulate_click(at, Modifiers::control());
+        cx.simulate_click(at, key);
         view.update(cx, |v, cx| v.link_failed(&src_lib(), "No file at", "x", cx));
         let note_at = |cx: &mut VisualTestContext| {
             view.read_with(cx, |v, _| {
@@ -2157,9 +2167,10 @@ mod tests {
     #[gpui::test]
     fn a_note_goes_when_the_pointer_goes_away(cx: &mut TestAppContext) {
         let (view, _, _, cx) = terminal("see src/lib.rs:4 now", cx);
+        let key = link_key(cx);
         let at = cell(&view, 6, 0, cx);
-        cx.simulate_mouse_move(at, None, Modifiers::control());
-        cx.simulate_click(at, Modifiers::control());
+        cx.simulate_mouse_move(at, None, key);
+        cx.simulate_click(at, key);
         view.update(cx, |v, cx| v.link_failed(&src_lib(), "No file at", "x", cx));
 
         // Nearby: it stays.
