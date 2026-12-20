@@ -111,6 +111,8 @@ pub struct Root {
     /// Each run's files tab, listened to for what it asks and watched for
     /// changes to save, and its pages and files listened to.
     listening: std::collections::HashMap<gpui::EntityId, Vec<gpui::Subscription>>,
+    /// Each page's tab, its bar over it, by the page's entity.
+    page_tabs: std::collections::HashMap<gpui::EntityId, Entity<crate::page_tab::PageTab>>,
     /// A tab of the active run being renamed, by index, with the field its
     /// name is typed in.
     renaming: Option<(usize, Entity<InputState>)>,
@@ -295,6 +297,7 @@ impl Root {
             in_front: window.is_window_active(),
             notice,
             listening: std::collections::HashMap::new(),
+            page_tabs: std::collections::HashMap::new(),
             discard: None,
             renaming: None,
             naming_branch: None,
@@ -535,6 +538,7 @@ impl Root {
                     .map(move |r| (r.changes.entity_id(), ws.id, r.id, r.changes.clone()))
             })
             .collect();
+        self.make_page_tabs(window, cx);
         let pages: Vec<(gpui::EntityId, u64, u32, Entity<PageView>)> = (self.workspaces.iter())
             .flat_map(|ws| {
                 ws.runs.iter().flat_map(move |r| {
@@ -588,7 +592,7 @@ impl Root {
             }
             let subscription = cx.subscribe(&page, move |root, _, event: &PageEvent, cx| {
                 match event {
-                    PageEvent::Title => {}
+                    PageEvent::Title | PageEvent::Changed => {}
                     // A link that asks for a new window: another tab in the run.
                     PageEvent::NewWindow(url) => root.open_page(ws, run, url.clone(), cx),
                 }
@@ -617,6 +621,26 @@ impl Root {
             // The files open, the one shown and the tree's mode are kept.
             let changes = cx.observe(&view, |root, _, cx| root.save_soon(cx));
             self.listening.insert(id, vec![subscription, changes]);
+        }
+    }
+
+    /// A tab, its bar over it, for each page and agent page that hasn't one,
+    /// and none for a page gone.
+    fn make_page_tabs(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let views: Vec<Entity<PageView>> = (self.workspaces.iter())
+            .flat_map(|ws| ws.runs.iter())
+            .flat_map(|r| r.tabs.iter())
+            .filter_map(|t| match t {
+                Tab::Page { view: Some(v), .. } | Tab::Agent { view: v, .. } => Some(v.clone()),
+                _ => None,
+            })
+            .collect();
+        self.page_tabs
+            .retain(|id, _| views.iter().any(|v| v.entity_id() == *id));
+        for view in views {
+            self.page_tabs.entry(view.entity_id()).or_insert_with(|| {
+                cx.new(|cx| crate::page_tab::PageTab::new(view.clone(), window, cx))
+            });
         }
     }
 
@@ -2454,8 +2478,13 @@ impl Root {
             (true, _) => div().size_full().child(run.changes.clone()),
             (false, Some(Tab::Terminal(tab))) => div().size_full().child(tab.view.clone()),
             (false, Some(Tab::File { view, .. })) => div().size_full().children(view.clone()),
-            (false, Some(Tab::Page { view, .. })) => div().size_full().children(view.clone()),
-            (false, Some(Tab::Agent { view, .. })) => div().size_full().child(view.clone()),
+            (false, Some(Tab::Page { view: Some(v), .. } | Tab::Agent { view: v, .. })) => {
+                match self.page_tabs.get(&v.entity_id()) {
+                    Some(tab) => div().size_full().child(tab.clone()),
+                    None => div().size_full().child(v.clone()),
+                }
+            }
+            (false, Some(Tab::Page { view: None, .. })) => div().size_full(),
             (false, None) => div()
                 .size_full()
                 .flex()

@@ -1,0 +1,569 @@
+//! A page tab: a browser page with its bar over it, after VS Code's
+//! integrated browser. Back, forward, reload or stop, the address, the zoom
+//! while it isn't 100%, and a ⋯ menu; see "Pages" in `docs/design.md`. What
+//! the page is, its address, history and zoom, is the page's (`PageView`):
+//! this only shows it and asks for changes.
+
+use crate::field;
+use crate::theme::Theme;
+use browser::{PageEvent, PageView};
+use gpui::{
+    AnyElement, App, ClipboardItem, Context, Div, Entity, FocusHandle, Focusable, Hsla,
+    KeyDownEvent, MouseButton, Stateful, Subscription, Window, div, img, prelude::*, px, svg,
+};
+use gpui_kit::component::input::{Input, InputEvent, InputState};
+use gpui_kit::component::tooltip::Tooltip;
+
+/// The bar's height.
+const BAR: f32 = 36.;
+
+/// The menu open over the page.
+#[derive(Clone, Copy, PartialEq)]
+enum Menu {
+    More,
+}
+
+pub struct PageTab {
+    page: Entity<PageView>,
+    address: Entity<InputState>,
+    /// The page's address as the field last had it, to follow the page's
+    /// changes without overwriting what's being typed.
+    shown: String,
+    /// The page's new address, for the field at the next frame.
+    pending_address: Option<String>,
+    menu: Option<Menu>,
+    _subscriptions: Vec<Subscription>,
+}
+
+impl PageTab {
+    pub fn new(page: Entity<PageView>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let url = shown_address(page.read(cx).url());
+        let address = field::state(&url, "Type an address", window, cx);
+        let subscriptions = vec![
+            cx.subscribe(&page, |this, _, event: &PageEvent, cx| {
+                if matches!(event, PageEvent::Changed | PageEvent::Title) {
+                    this.follow_page(cx);
+                }
+            }),
+            cx.subscribe_in(
+                &address,
+                window,
+                |this, _, event: &InputEvent, window, cx| {
+                    if let InputEvent::PressEnter { .. } = event {
+                        this.go(window, cx);
+                    }
+                },
+            ),
+        ];
+        Self {
+            page,
+            address,
+            shown: url,
+            pending_address: None,
+            menu: None,
+            _subscriptions: subscriptions,
+        }
+    }
+
+    /// Puts the page's address in the field, unless something's being typed
+    /// there.
+    fn follow_page(&mut self, cx: &mut Context<Self>) {
+        let url = shown_address(self.page.read(cx).url());
+        if url != self.shown {
+            let typing = field::value(&self.address, cx) != self.shown;
+            self.shown = url.clone();
+            if !typing {
+                self.pending_address = Some(url);
+            }
+        }
+        cx.notify();
+    }
+
+    /// Loads what's typed in the address field, and gives the page the keys.
+    fn go(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(url) = address_url(&field::value(&self.address, cx)) else {
+            return;
+        };
+        self.page.read(cx).load(&url);
+        let focus = self.page.read(cx).focus_handle(cx);
+        window.focus(&focus, cx);
+        cx.notify();
+    }
+
+    /// Ctrl+L: the address field, its text selected.
+    fn edit_address(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.address.update(cx, |s, cx| {
+            s.focus(window, cx);
+            s.select_all(window, cx);
+        });
+    }
+
+    /// Esc in the address field: the page's address back, and the keys to
+    /// the page.
+    fn drop_address(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let url = self.shown.clone();
+        self.address
+            .update(cx, |s, cx| s.set_value(url, window, cx));
+        let focus = self.page.read(cx).focus_handle(cx);
+        window.focus(&focus, cx);
+    }
+
+    /// The bar's keys, taken before the page's: Ctrl+L, the zoom, and Esc in
+    /// the address field.
+    fn capture_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let k = &event.keystroke;
+        let m = k.modifiers;
+        let in_address = self.address.read(cx).focus_handle(cx).is_focused(window);
+        let handled = match (k.key.as_str(), m.control, m.alt) {
+            ("escape", false, false) if in_address => {
+                self.drop_address(window, cx);
+                true
+            }
+            ("escape", false, false) if self.menu.is_some() => {
+                self.menu = None;
+                cx.notify();
+                true
+            }
+            ("l", true, false) if !m.shift => {
+                self.edit_address(window, cx);
+                true
+            }
+            ("=" | "+", true, false) => {
+                self.page.update(cx, |p, cx| p.step_zoom(1, cx));
+                true
+            }
+            ("-", true, false) => {
+                self.page.update(cx, |p, cx| p.step_zoom(-1, cx));
+                true
+            }
+            ("0", true, false) => {
+                self.page.update(cx, |p, cx| p.set_zoom(1., cx));
+                true
+            }
+            _ => false,
+        };
+        if handled {
+            cx.stop_propagation();
+        }
+    }
+
+    fn toggle_menu(&mut self, menu: Menu, cx: &mut Context<Self>) {
+        self.menu = (self.menu != Some(menu)).then_some(menu);
+        cx.notify();
+    }
+
+    fn render_bar(&self, t: &Theme, window: &mut Window, cx: &mut Context<Self>) -> Div {
+        let page = self.page.read(cx);
+        let (back, forward, loading, zoom) = (
+            page.can_go_back(),
+            page.can_go_forward(),
+            page.loading(),
+            page.zoom(),
+        );
+        let favicon = page.favicon();
+        let focused = self.address.read(cx).focus_handle(cx).is_focused(window);
+        let address = div()
+            .flex_1()
+            .min_w_0()
+            .h(px(26.))
+            .mx(px(6.))
+            .px(px(8.))
+            .flex()
+            .items_center()
+            .gap(px(7.))
+            .bg(t.chrome)
+            .border_1()
+            .border_color(if focused { t.accent } else { t.border })
+            .rounded(px(6.))
+            .text_color(t.text)
+            .child(match favicon {
+                Some(icon) => img(icon).size(px(14.)).flex_none().into_any_element(),
+                None => icon("icons/globe.svg", t.faint).into_any_element(),
+            })
+            .child(
+                Input::new(&self.address)
+                    .appearance(false)
+                    .px_0()
+                    .flex_1()
+                    .min_w_0(),
+            );
+        div()
+            .relative()
+            .h(px(BAR))
+            .flex_none()
+            .flex()
+            .items_center()
+            .gap(px(2.))
+            .px(px(6.))
+            .bg(t.bg)
+            .border_b_1()
+            .border_color(t.border)
+            .child(
+                button(
+                    t,
+                    "page-back",
+                    "icons/chevron-left.svg",
+                    "Back  Alt+←",
+                    back,
+                )
+                .on_click(cx.listener(|this, _, _, cx| this.page.read(cx).back())),
+            )
+            .child(
+                button(
+                    t,
+                    "page-forward",
+                    "icons/chevron-right.svg",
+                    "Forward  Alt+→",
+                    forward,
+                )
+                .on_click(cx.listener(|this, _, _, cx| this.page.read(cx).forward())),
+            )
+            .child(if loading {
+                button(t, "page-stop", "icons/close.svg", "Stop", true)
+                    .on_click(cx.listener(|this, _, _, cx| this.page.read(cx).stop()))
+            } else {
+                button(
+                    t,
+                    "page-reload",
+                    "icons/rotate-cw.svg",
+                    "Reload  F5 · Shift: skip the cache",
+                    true,
+                )
+                .on_click(cx.listener(|this, event: &gpui::ClickEvent, _, cx| {
+                    let page = this.page.read(cx);
+                    if event.modifiers().shift {
+                        page.reload_without_cache();
+                    } else {
+                        page.reload();
+                    }
+                }))
+            })
+            .child(address)
+            .when(zoom != 1., |bar| {
+                bar.child(
+                    chip(t, "page-zoom", format!("{}%", (zoom * 100.).round()))
+                        .tooltip(|window, cx| {
+                            Tooltip::new("Reset the zoom  Ctrl+0").build(window, cx)
+                        })
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.page.update(cx, |p, cx| p.set_zoom(1., cx))
+                        })),
+                )
+            })
+            .child(
+                button(t, "page-more", "icons/ellipsis.svg", "More", true)
+                    .when(self.menu == Some(Menu::More), |b| b.bg(t.hover))
+                    .on_click(cx.listener(|this, _, _, cx| this.toggle_menu(Menu::More, cx))),
+            )
+            .child(
+                // The line under the bar while the page loads.
+                div()
+                    .absolute()
+                    .left_0()
+                    .right_0()
+                    .bottom(px(-1.))
+                    .h(px(2.))
+                    .when(loading, |d| d.child(loading_line(t))),
+            )
+    }
+
+    fn render_menu(&self, t: &Theme, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let Menu::More = self.menu?;
+        let zoom = self.page.read(cx).zoom();
+        let item = |id: &'static str, label: &'static str, key: Option<&'static str>| {
+            div()
+                .id(id)
+                .flex()
+                .justify_between()
+                .gap(px(18.))
+                .px(px(10.))
+                .py(px(5.))
+                .rounded(px(5.))
+                .cursor_pointer()
+                .text_color(t.text)
+                .hover(|s| s.bg(t.hover).text_color(t.bright))
+                .child(label)
+                .children(key.map(|k| div().text_size(px(11.)).text_color(t.faint).child(k)))
+        };
+        let zoom_row = div()
+            .flex()
+            .items_center()
+            .justify_between()
+            .pl(px(10.))
+            .pr(px(4.))
+            .py(px(2.))
+            .text_color(t.text)
+            .child("Zoom")
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .child(
+                        button(
+                            t,
+                            "page-zoom-out",
+                            "icons/minus.svg",
+                            "Zoom out  Ctrl+-",
+                            true,
+                        )
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.page.update(cx, |p, cx| p.step_zoom(-1, cx))
+                        })),
+                    )
+                    .child(
+                        div()
+                            .w(px(46.))
+                            .text_center()
+                            .text_color(t.bright)
+                            .child(format!("{}%", (zoom * 100.).round())),
+                    )
+                    .child(
+                        button(t, "page-zoom-in", "icons/plus.svg", "Zoom in  Ctrl+=", true)
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.page.update(cx, |p, cx| p.step_zoom(1, cx))
+                            })),
+                    ),
+            );
+        let menu = div()
+            .absolute()
+            .top(px(BAR - 2.))
+            .right(px(6.))
+            .w(px(270.))
+            .p(px(4.))
+            .flex()
+            .flex_col()
+            .bg(t.raised)
+            .border_1()
+            .border_color(t.border)
+            .rounded(px(8.))
+            .shadow_lg()
+            .text_size(px(12.5))
+            .occlude()
+            .on_mouse_down_out(cx.listener(|this, _, _, cx| {
+                this.menu = None;
+                cx.notify();
+            }))
+            .child(zoom_row)
+            .child(rule(t))
+            .child(
+                item(
+                    "page-hard-reload",
+                    "Reload, skipping the cache",
+                    Some("Ctrl+Shift+R"),
+                )
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.menu = None;
+                    this.page.read(cx).reload_without_cache();
+                    cx.notify();
+                })),
+            )
+            .child(
+                item("page-copy", "Copy address", None).on_click(cx.listener(|this, _, _, cx| {
+                    this.menu = None;
+                    let url = this.page.read(cx).url().to_string();
+                    cx.write_to_clipboard(ClipboardItem::new_string(url));
+                    cx.notify();
+                })),
+            )
+            .child(
+                item("page-external", "Open in your browser", None).on_click(cx.listener(
+                    |this, _, _, cx| {
+                        this.menu = None;
+                        let url = this.page.read(cx).url().to_string();
+                        cx.open_url(&url);
+                        cx.notify();
+                    },
+                )),
+            );
+        Some(menu.into_any_element())
+    }
+}
+
+impl Focusable for PageTab {
+    fn focus_handle(&self, cx: &App) -> FocusHandle {
+        self.page.read(cx).focus_handle(cx)
+    }
+}
+
+impl Render for PageTab {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if let Some(url) = self.pending_address.take() {
+            self.address
+                .update(cx, |s, cx| s.set_value(url, window, cx));
+        }
+        let t = Theme::get(cx);
+        div()
+            .relative()
+            .size_full()
+            .flex()
+            .flex_col()
+            .capture_key_down(cx.listener(Self::capture_key))
+            .child(self.render_bar(&t, window, cx))
+            .child(div().flex_1().min_h_0().child(self.page.clone()))
+            .children(self.render_menu(&t, cx))
+    }
+}
+
+/// An icon from gpui-kit's set, in `color`.
+fn icon(path: &'static str, color: Hsla) -> gpui::Svg {
+    svg().path(path).size(px(16.)).flex_none().text_color(color)
+}
+
+/// One of the bar's buttons: an icon, grayed when it can't be pressed, and
+/// its tooltip.
+fn button(
+    t: &Theme,
+    id: &'static str,
+    path: &'static str,
+    tip: &'static str,
+    enabled: bool,
+) -> Stateful<Div> {
+    div()
+        .id(id)
+        .w(px(28.))
+        .h(px(26.))
+        .flex_none()
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded(px(5.))
+        .child(icon(path, if enabled { t.text } else { t.faint }))
+        .when(enabled, |b| {
+            b.cursor_pointer()
+                .hover(|s| s.bg(t.hover))
+                .tooltip(move |window, cx| Tooltip::new(tip).build(window, cx))
+        })
+}
+
+/// A small chip on the bar, for something not at its default.
+fn chip(t: &Theme, id: &'static str, label: String) -> Stateful<Div> {
+    div()
+        .id(id)
+        .flex_none()
+        .mr(px(2.))
+        .px(px(6.))
+        .py(px(1.))
+        .border_1()
+        .border_color(t.border)
+        .rounded(px(4.))
+        .text_size(px(12.))
+        .text_color(t.muted)
+        .cursor_pointer()
+        .hover(|s| s.bg(t.hover).text_color(t.bright))
+        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+        .child(label)
+}
+
+fn rule(t: &Theme) -> Div {
+    div().h(px(1.)).my(px(4.)).bg(t.border)
+}
+
+/// A short accent bar running along under the bar while the page loads.
+fn loading_line(t: &Theme) -> impl IntoElement {
+    use gpui::{Animation, AnimationExt, relative};
+    div()
+        .absolute()
+        .top_0()
+        .h_full()
+        .w(relative(0.3))
+        .bg(t.accent)
+        .with_animation(
+            "page-loading",
+            Animation::new(std::time::Duration::from_millis(1000)).repeat(),
+            |line, delta| line.left(relative(-0.3 + 1.3 * delta)),
+        )
+}
+
+/// The page's address as the field shows it: none for a blank page.
+fn shown_address(url: &str) -> String {
+    if url == "about:blank" {
+        String::new()
+    } else {
+        url.to_string()
+    }
+}
+
+/// What's typed in the address field as a URL to load: as it is with a
+/// scheme, else `http://` for this machine and `https://` for anywhere else.
+/// No searching: none for text that isn't an address.
+fn address_url(typed: &str) -> Option<String> {
+    let typed = typed.trim();
+    if typed.is_empty() || typed.contains(char::is_whitespace) {
+        return None;
+    }
+    if typed.contains("://")
+        || ["about:", "data:", "file:"]
+            .iter()
+            .any(|s| typed.starts_with(s))
+    {
+        return Some(typed.to_string());
+    }
+    let host = typed
+        .split(['/', '?', '#'])
+        .next()
+        .unwrap_or(typed)
+        .to_ascii_lowercase();
+    let host = match host.strip_prefix('[') {
+        Some(v6) => format!("[{}", v6),
+        None => host.rsplit_once(':').map_or(host.clone(), |(h, port)| {
+            if port.chars().all(|c| c.is_ascii_digit()) {
+                h.to_string()
+            } else {
+                host.clone()
+            }
+        }),
+    };
+    let local = host == "localhost"
+        || host.ends_with(".localhost")
+        || host.starts_with("127.")
+        || host.starts_with("[::1]")
+        || host == "0.0.0.0";
+    Some(format!(
+        "{}://{typed}",
+        if local { "http" } else { "https" }
+    ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_address_gets_a_scheme_by_where_it_is() {
+        let url = |t: &str| address_url(t);
+        assert_eq!(url("localhost:5173"), Some("http://localhost:5173".into()));
+        assert_eq!(url("localhost"), Some("http://localhost".into()));
+        assert_eq!(
+            url("app.localhost:3000/x"),
+            Some("http://app.localhost:3000/x".into())
+        );
+        assert_eq!(
+            url("127.0.0.1:8080/a?b"),
+            Some("http://127.0.0.1:8080/a?b".into())
+        );
+        assert_eq!(url("[::1]:8000"), Some("http://[::1]:8000".into()));
+        assert_eq!(url("0.0.0.0:4000"), Some("http://0.0.0.0:4000".into()));
+        assert_eq!(url("github.com/a/b"), Some("https://github.com/a/b".into()));
+        assert_eq!(
+            url("example.com:8443"),
+            Some("https://example.com:8443".into())
+        );
+        assert_eq!(url("  docs.rs  "), Some("https://docs.rs".into()));
+    }
+
+    #[test]
+    fn an_address_with_a_scheme_is_kept_and_words_are_not_searched() {
+        let url = |t: &str| address_url(t);
+        assert_eq!(url("http://example.com"), Some("http://example.com".into()));
+        assert_eq!(url("file:///tmp/a.html"), Some("file:///tmp/a.html".into()));
+        assert_eq!(url("about:blank"), Some("about:blank".into()));
+        assert_eq!(url(""), None);
+        assert_eq!(url("how to rust"), None);
+    }
+
+    #[test]
+    fn a_blank_page_shows_no_address() {
+        assert_eq!(shown_address("about:blank"), "");
+        assert_eq!(shown_address("https://a.b/"), "https://a.b/");
+    }
+}

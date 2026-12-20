@@ -180,6 +180,9 @@ fn color_scheme(dark: bool) -> Message {
 pub enum PageEvent {
     /// Its title changed.
     Title,
+    /// What a bar shows of it changed: its address, whether it's loading,
+    /// whether it can go back or forward, or its icon.
+    Changed,
     /// It asked for a new window: a page for this URL.
     NewWindow(String),
 }
@@ -212,7 +215,21 @@ pub struct PageView {
     /// Evaluations asked of the host and not answered yet, by request.
     evaluations: HashMap<u64, oneshot::Sender<Result<String, String>>>,
     next_evaluation: u64,
+    /// Whether its history has a page before and after this one.
+    back: bool,
+    forward: bool,
+    loading: bool,
+    favicon: Option<Arc<RenderImage>>,
+    /// The link under the pointer, shown in the page's corner.
+    hovered: SharedString,
+    /// Ladybird's zoom: 1 is 100%.
+    zoom: f64,
 }
+
+/// The zooms Ctrl+= and Ctrl+- step through, as browsers have them.
+const ZOOMS: [f64; 15] = [
+    0.25, 0.33, 0.5, 0.67, 0.75, 0.8, 0.9, 1., 1.1, 1.25, 1.5, 1.75, 2., 2.5, 3.,
+];
 
 impl EventEmitter<PageEvent> for PageView {}
 
@@ -281,6 +298,79 @@ impl PageView {
             typed: false,
             evaluations: HashMap::new(),
             next_evaluation: 1,
+            back: false,
+            forward: false,
+            loading: false,
+            favicon: None,
+            hovered: SharedString::default(),
+            zoom: 1.,
+        }
+    }
+
+    /// Whether its history has a page before this one.
+    pub fn can_go_back(&self) -> bool {
+        self.back
+    }
+
+    /// Whether its history has a page after this one.
+    pub fn can_go_forward(&self) -> bool {
+        self.forward
+    }
+
+    pub fn loading(&self) -> bool {
+        self.loading
+    }
+
+    /// The page's icon, once it has one.
+    pub fn favicon(&self) -> Option<Arc<RenderImage>> {
+        self.favicon.clone()
+    }
+
+    pub fn back(&self) {
+        self.send(Message::new(ToHost::Traverse, self.id).i32(-1));
+    }
+
+    pub fn forward(&self) {
+        self.send(Message::new(ToHost::Traverse, self.id).i32(1));
+    }
+
+    pub fn reload(&self) {
+        self.send(Message::new(ToHost::Reload, self.id));
+    }
+
+    /// Reloads it, fetching everything again rather than from the cache.
+    pub fn reload_without_cache(&self) {
+        self.send(Message::new(ToHost::ReloadIgnoringCache, self.id));
+    }
+
+    pub fn stop(&self) {
+        self.send(Message::new(ToHost::Stop, self.id));
+    }
+
+    /// The zoom: 1 is 100%.
+    pub fn zoom(&self) -> f64 {
+        self.zoom
+    }
+
+    pub fn set_zoom(&mut self, zoom: f64, cx: &mut Context<Self>) {
+        let zoom = zoom.clamp(ZOOMS[0], ZOOMS[ZOOMS.len() - 1]);
+        if zoom != self.zoom {
+            self.zoom = zoom;
+            self.send(Message::new(ToHost::Zoom, self.id).f64(zoom));
+            cx.emit(PageEvent::Changed);
+            cx.notify();
+        }
+    }
+
+    /// The next zoom in or out from this one; `steps` is 1 or -1.
+    pub fn step_zoom(&mut self, steps: i32, cx: &mut Context<Self>) {
+        let next = if steps > 0 {
+            ZOOMS.iter().find(|z| **z > self.zoom + 0.001)
+        } else {
+            ZOOMS.iter().rev().find(|z| **z < self.zoom - 0.001)
+        };
+        if let Some(zoom) = next {
+            self.set_zoom(*zoom, cx);
         }
     }
 
@@ -366,6 +456,31 @@ impl PageView {
             }
             FromHost::Url { url, .. } => {
                 self.url = url.into();
+                cx.emit(PageEvent::Changed);
+                cx.notify();
+            }
+            FromHost::Loading { loading, .. } => {
+                self.loading = loading;
+                cx.emit(PageEvent::Changed);
+                cx.notify();
+            }
+            FromHost::History { back, forward, .. } => {
+                (self.back, self.forward) = (back, forward);
+                cx.emit(PageEvent::Changed);
+                cx.notify();
+            }
+            FromHost::Favicon { image, .. } => {
+                let image = image.map(|(width, height, pitch, format, _, bytes)| {
+                    Arc::new(bgra(width, height, pitch, format, &bytes))
+                });
+                if let Some(old) = std::mem::replace(&mut self.favicon, image) {
+                    self.stale.borrow_mut().push(old);
+                }
+                cx.emit(PageEvent::Changed);
+                cx.notify();
+            }
+            FromHost::LinkHovered { url, .. } => {
+                self.hovered = url.into();
                 cx.notify();
             }
             FromHost::Evaluated {
@@ -378,6 +493,11 @@ impl PageView {
             FromHost::LoadFinished { url, .. } => {
                 self.url = url.into();
                 self.typed = false;
+                // Ladybird can take a zoom kept for the site in its place.
+                if self.zoom != 1. {
+                    self.send(Message::new(ToHost::Zoom, self.id).f64(self.zoom));
+                }
+                cx.emit(PageEvent::Changed);
                 cx.notify();
             }
             FromHost::NewWindow { url, .. } => cx.emit(PageEvent::NewWindow(url)),
@@ -530,6 +650,36 @@ impl PageView {
         cx.notify();
     }
 
+    /// The link under the pointer, in the page's bottom-left corner, as
+    /// browsers show it.
+    fn render_hovered(&self, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
+        if self.hovered.is_empty() {
+            return None;
+        }
+        let p = Palette::get(cx);
+        Some(
+            div()
+                .absolute()
+                .left_0()
+                .bottom_0()
+                .max_w(gpui::relative(0.6))
+                .px_2()
+                .py(px(2.))
+                .bg(p.raised)
+                .border_t_1()
+                .border_r_1()
+                .border_color(p.border)
+                .rounded_tr_md()
+                .text_size(px(12.))
+                .text_color(p.text)
+                .overflow_hidden()
+                .whitespace_nowrap()
+                .text_ellipsis()
+                .child(self.hovered.clone())
+                .into_any_element(),
+        )
+    }
+
     fn render_prompt(&self, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
         let prompt = self.prompt.as_ref()?;
         let p = Palette::get(cx);
@@ -656,7 +806,9 @@ impl PageView {
             ("right", true, false) => {
                 return self.send(Message::new(ToHost::Traverse, self.id).i32(1));
             }
-            ("f5", false, false) => return self.send(Message::new(ToHost::Reload, self.id)),
+            ("f5", false, false) if m.shift => return self.reload_without_cache(),
+            ("f5", false, false) => return self.reload(),
+            ("r", false, true) if m.shift => return self.reload_without_cache(),
             _ => {}
         }
         let (code, character) = keys::code(keystroke);
@@ -705,18 +857,24 @@ fn button_bit(button: MouseButton) -> u8 {
     }
 }
 
-/// A store's pixels as the BGRA image GPUI draws: Ladybird's BGR stores
-/// copied, its RGB ones swapped, and those without alpha made opaque.
+/// A store's pixels as the BGRA image GPUI draws.
 fn bgra_image(store: &host::Mapping) -> RenderImage {
-    let (width, height, pitch) = (
-        store.width as usize,
-        store.height as usize,
-        store.pitch as usize,
-    );
-    let bytes = store.bytes();
+    bgra(
+        store.width,
+        store.height,
+        store.pitch,
+        store.format,
+        store.bytes(),
+    )
+}
+
+/// Ladybird's pixels as the BGRA image GPUI draws: its BGR ones copied, its
+/// RGB ones swapped, and those without alpha made opaque.
+fn bgra(width: u32, height: u32, pitch: u32, format: u8, bytes: &[u8]) -> RenderImage {
+    let (width, height, pitch) = (width as usize, height as usize, pitch as usize);
     let mut out = vec![0u8; width * height * 4];
-    let swap = matches!(store.format, 3 | 4);
-    let opaque = matches!(store.format, 1 | 3);
+    let swap = matches!(format, 3 | 4);
+    let opaque = matches!(format, 1 | 3);
     for row in 0..height {
         let from = &bytes[row * pitch..row * pitch + width * 4];
         let to = &mut out[row * width * 4..(row + 1) * width * 4];
@@ -854,6 +1012,7 @@ impl Render for PageView {
                 )
                 .size_full(),
             )
+            .children(self.render_hovered(cx))
             .children(self.render_prompt(cx))
             .into_any_element()
     }

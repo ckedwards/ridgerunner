@@ -330,3 +330,23 @@ worktree and back, also across a restart. The rest needs clicks, GitHub or a rea
 - [ ] **A workspace that doesn't read:** with the app closed, rename `path` in one saved
       workspace; the others open, the app says one was left closed, and after a quit that
       workspace is still in `state.json` as edited.
+
+## The page bar
+
+Built and drawn in the app; a keyboard test couldn't put the focus in the page, so the clicks
+and keys are untried.
+
+- [ ] **Back, forward and reload:** gray when there's nowhere to go; reload turns into Stop,
+      with a moving line under the bar, while a page loads. Shift-click reloads without the
+      cache, as Ctrl+Shift+R does.
+- [ ] **The address:** shows the page's address and favicon, and follows links clicked in the
+      page. Ctrl+L selects it, Enter loads what's typed (`localhost:5173` gets `http://`,
+      `github.com` gets `https://`), Esc puts the address back. Words with spaces load nothing.
+- [ ] **Zoom:** Ctrl+=, Ctrl+- and Ctrl+0, and the ⋯ menu's − and +. The chip shows the zoom
+      while it isn't 100%, and clicking it resets. The zoom holds when following a link to
+      another site.
+- [ ] **The ⋯ menu:** reload without the cache, Copy address, and Open in your browser, which
+      opens the system's browser. A click outside closes it, as Esc does.
+- [ ] **The link under the pointer** shows in the page's bottom-left corner, and goes when the
+      pointer leaves it.
+- [ ] **The agent's page** has the bar too.
