@@ -131,7 +131,7 @@ impl PageTab {
     }
 
     /// Ctrl+L: the address field, its text selected.
-    fn edit_address(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub fn edit_address(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.address.update(cx, |s, cx| {
             s.focus(window, cx);
             s.select_all(window, cx);

@@ -812,6 +812,21 @@ impl Workspace {
         }
     }
 
+    /// A blank page tab at the end of the active run, shown.
+    pub fn add_page(&mut self, _: &App) {
+        let Some(run) = self.runs.get_mut(self.active_run) else {
+            return;
+        };
+        run.tabs.push(Tab::Page {
+            url: "about:blank".into(),
+            kept: Kept::default(),
+            view: None,
+            name: None,
+        });
+        run.active_tab = run.tabs.len() - 1;
+        run.showing_changes = false;
+    }
+
     /// Shows a page in the active run: its tab if one has the URL, else a
     /// new one at the end.
     pub fn open_page(&mut self, page: String, cx: &App) {

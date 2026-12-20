@@ -132,6 +132,11 @@ pub struct Root {
     stack_pulls: std::collections::HashMap<String, Vec<(String, Option<proto::PullRequest>)>>,
     /// A tab's menu, by index in the active run, where the right click was.
     tab_menu: Option<(usize, Point<Pixels>)>,
+    /// The "+" menu, Shell or Page, where it was clicked.
+    new_menu: Option<Point<Pixels>>,
+    /// A page tab just opened from it, whose address field gets the keys
+    /// once its bar is made.
+    edit_new_page: bool,
     /// The active run's tabs, scrolled sideways when they don't fit.
     tab_scroll: ScrollHandle,
     /// The tab last brought into view, and what the row's width was then.
@@ -308,6 +313,8 @@ impl Root {
             closed_at: None,
             stack_pulls: std::collections::HashMap::new(),
             tab_menu: None,
+            new_menu: None,
+            edit_new_page: false,
             tab_scroll: ScrollHandle::new(),
             tab_in_view: Cell::new(None),
             tab_drag_speed: 0.,
@@ -1086,6 +1093,91 @@ impl Root {
         }
     }
 
+    /// A blank page tab at the end of the run, its address field ready.
+    fn new_page(&mut self, cx: &mut Context<Self>) {
+        self.new_menu = None;
+        self.agent_wide = false;
+        if let Some(ws) = self.workspaces.get_mut(self.active) {
+            ws.add_page(cx);
+            self.edit_new_page = true;
+            self.save(cx);
+            cx.notify();
+        }
+    }
+
+    /// Puts the keys in the address field of the page tab just opened, once
+    /// its page and bar are made, which takes a frame or two.
+    fn edit_new_page_address(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.edit_new_page {
+            return;
+        }
+        let view = (self.workspace().and_then(|ws| ws.run())).and_then(|run| match run.active() {
+            Some(Tab::Page { view, .. }) => Some(view.clone()),
+            _ => None,
+        });
+        match view {
+            Some(Some(view)) => match self.page_tabs.get(&view.entity_id()).cloned() {
+                Some(tab) => {
+                    self.edit_new_page = false;
+                    tab.update(cx, |tab, cx| tab.edit_address(window, cx));
+                }
+                None => cx.notify(),
+            },
+            Some(None) => cx.notify(),
+            // Something else was shown meanwhile.
+            None => self.edit_new_page = false,
+        }
+    }
+
+    /// The "+" menu: a shell or a page.
+    fn new_menu(&self, t: &Theme, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let at = self.new_menu?;
+        let item = |id: &'static str, label: &'static str, key: &'static str| {
+            div()
+                .id(id)
+                .flex()
+                .justify_between()
+                .gap(px(18.))
+                .px(px(10.))
+                .py(px(5.))
+                .rounded(px(5.))
+                .cursor_pointer()
+                .text_color(t.text)
+                .hover(|s| s.bg(t.hover).text_color(t.bright))
+                .child(label)
+                .child(div().text_size(px(11.)).text_color(t.faint).child(key))
+        };
+        let menu = div()
+            .min_w(px(190.))
+            .p(px(4.))
+            .flex()
+            .flex_col()
+            .bg(t.raised)
+            .border_1()
+            .border_color(t.border)
+            .rounded(px(8.))
+            .shadow_lg()
+            .text_size(px(12.5))
+            .occlude()
+            .on_mouse_down_out(cx.listener(|this, _, _, cx| {
+                this.new_menu = None;
+                cx.notify();
+            }))
+            .child(
+                item("new-menu-shell", "Shell", "Ctrl+Shift+T").on_click(cx.listener(
+                    |this, _, window, cx| {
+                        this.new_menu = None;
+                        this.new_shell(window, cx);
+                    },
+                )),
+            )
+            .child(
+                item("new-menu-page", "Page", "Ctrl+Shift+B")
+                    .on_click(cx.listener(|this, _, _, cx| this.new_page(cx))),
+            );
+        Some(deferred(anchored().position(at).child(menu)).into_any_element())
+    }
+
     fn close_tab(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
         let dirty = (self.workspace().and_then(|ws| ws.run()))
             .and_then(|run| run.tabs.get(index))
@@ -1740,6 +1832,12 @@ impl Root {
             cx.stop_propagation();
             return;
         }
+        if self.new_menu.is_some() && ev.keystroke.key == "escape" {
+            self.new_menu = None;
+            cx.notify();
+            cx.stop_propagation();
+            return;
+        }
         if self.tab_menu.is_some() && ev.keystroke.key == "escape" {
             self.tab_menu = None;
             cx.notify();
@@ -1805,6 +1903,7 @@ impl Root {
         let at = if changes { 0 } else { current + 1 };
         match (m.shift, key) {
             (true, "t") => self.new_shell(window, cx),
+            (true, "b") => self.new_page(cx),
             (true, "w") if tabs > 0 && !changes => self.close_tab(current, window, cx),
             (true, "a") => self.toggle_agent(window, cx),
             (true, "n") => self.open_new_run(window, cx),
@@ -2222,15 +2321,25 @@ impl Root {
             .child(self.tab_strip(row, t, window, cx))
             .child(
                 div()
-                    .id("new-shell")
+                    .id("new-tab")
                     .flex_none()
                     .px(px(12.))
                     .flex()
                     .items_center()
-                    .text_color(t.muted)
+                    .text_color(if self.new_menu.is_some() {
+                        t.bright
+                    } else {
+                        t.muted
+                    })
                     .cursor_pointer()
                     .hover(|s| s.text_color(t.bright))
-                    .on_click(cx.listener(|this, _, window, cx| this.new_shell(window, cx)))
+                    .on_click(cx.listener(|this, ev: &gpui::ClickEvent, _, cx| {
+                        this.new_menu = match this.new_menu {
+                            Some(_) => None,
+                            None => Some(ev.position()),
+                        };
+                        cx.notify();
+                    }))
                     .child("+"),
             )
             .child(div().flex_1())
@@ -2387,6 +2496,7 @@ impl Render for Root {
             .children(self.discard_dialog(&t, cx))
             .children(self.settings_dialog(&t, window, cx))
             .children(self.tab_menu(&t, cx))
+            .children(self.new_menu(&t, cx))
             .children(self.chip_panel_card(&t, cx))
             .children(self.run_menu_card(&t, cx))
     }
@@ -2408,6 +2518,7 @@ impl Root {
                 ws.show_active(&self.engine, window, cx);
             }
             self.load_agent_page(cx);
+            self.edit_new_page_address(window, cx);
         }
         // Pages not on screen stay loaded, told they're hidden; rendered
         // markdown not on screen is dropped.
