@@ -1,14 +1,27 @@
 # Builds the Ladybird install the app's browser runs (crates/browser/engine)
 # for each platform the app is released for, and keeps it as an artifact,
-# ladybird-<platform>. A build takes an hour or more, so each install is
-# cached by its name, which changes with Ladybird's release and the host's
-# source, and vcpkg's built ports are cached by platform, so a change to the
-# host rebuilds only Ladybird. Run on pull requests that change the engine,
-# and by the release.
+# ladybird-<platform>. A build takes an hour or more, so it's cached in three
+# layers, each kept by platform:
+#
+#   the install   by its name, which changes with Ladybird's release and the
+#                 host's source: a hit skips everything below
+#   vcpkg's ports by Ladybird's release: a change to the host rebuilds none
+#   ccache        Ladybird's C++ (it uses ccache when it's there), so a change
+#                 to the host recompiles only what it touches
+#
+# The last two are saved even when the build fails, and restored from the
+# newest entry when there's no exact one. A pull request or a tag can only
+# restore what master or its own branch saved, so this runs on master too
+# when the engine changes, for the release and later branches to start from.
 name: Ladybird
 
 on:
   pull_request:
+    paths:
+      - crates/browser/engine/**
+      - .github/workflows/ladybird.yml
+  push:
+    branches: [master]
     paths:
       - crates/browser/engine/**
       - .github/workflows/ladybird.yml
@@ -34,13 +47,20 @@ jobs:
     runs-on: ${{ matrix.os }}
     timeout-minutes: 330
     env:
-      ZGX_LADYBIRD_CACHE: ${{ github.workspace }}/../ladybird
-      VCPKG_DEFAULT_BINARY_CACHE: ${{ github.workspace }}/../vcpkg-archives
+      ZGX_LADYBIRD_CACHE: ${{ github.workspace }}-ladybird
+      VCPKG_DEFAULT_BINARY_CACHE: ${{ github.workspace }}-vcpkg
+      CCACHE_DIR: ${{ github.workspace }}-ccache
+      # each platform's entry stays within the repository's 10 GB of caches
+      CCACHE_MAXSIZE: 2500M
     steps:
       - uses: actions/checkout@v7.0.1
       - name: Name the install
         id: install
-        run: echo "name=$(python3 crates/browser/engine/ladybird/build.py --print-install-name)" >>"$GITHUB_OUTPUT"
+        run: |
+          name=$(python3 crates/browser/engine/ladybird/build.py --print-install-name)
+          echo "name=$name" >>"$GITHUB_OUTPUT"
+          # the release, for the caches that outlive a change to the host
+          echo "release=${name#install-}" | sed 's/-[0-9a-f]*$//' >>"$GITHUB_OUTPUT"
       - name: Restore the install
         id: cached
         uses: actions/cache/restore@v6.1.0
@@ -62,7 +82,7 @@ jobs:
             | sudo tee /etc/apt/sources.list.d/llvm.list
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            autoconf autoconf-archive automake build-essential clang-22 lld-22 curl \
+            autoconf autoconf-archive automake build-essential ccache clang-22 lld-22 curl \
             glslang-tools libdrm-dev libgl1-mesa-dev libncurses-dev libpipewire-0.3-dev \
             libpulse-dev libtool libwayland-dev libxcb-icccm4-dev nasm ninja-build \
             pkg-config python3-venv tar unzip zip
@@ -71,27 +91,50 @@ jobs:
       - name: Install build tools (macOS)
         if: steps.cached.outputs.cache-hit != 'true' && runner.os == 'macOS'
         run: |
-          brew install autoconf autoconf-archive automake libtool nasm ninja pkg-config
+          brew install autoconf autoconf-archive automake ccache libtool nasm ninja pkg-config
           xcodebuild -version
       - name: Restore vcpkg's ports
         if: steps.cached.outputs.cache-hit != 'true'
         uses: actions/cache/restore@v6.1.0
         with:
           path: ${{ env.VCPKG_DEFAULT_BINARY_CACHE }}
-          key: vcpkg-${{ matrix.platform }}-${{ github.sha }}
-          restore-keys: vcpkg-${{ matrix.platform }}-
+          key: vcpkg-${{ matrix.platform }}-${{ steps.install.outputs.release }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: |
+            vcpkg-${{ matrix.platform }}-${{ steps.install.outputs.release }}-
+            vcpkg-${{ matrix.platform }}-
+      - name: Restore ccache
+        if: steps.cached.outputs.cache-hit != 'true'
+        uses: actions/cache/restore@v6.1.0
+        with:
+          path: ${{ env.CCACHE_DIR }}
+          key: ccache-${{ matrix.platform }}-${{ steps.install.outputs.release }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: |
+            ccache-${{ matrix.platform }}-${{ steps.install.outputs.release }}-
+            ccache-${{ matrix.platform }}-
       - name: Build
         if: steps.cached.outputs.cache-hit != 'true'
         run: |
           mkdir -p "$VCPKG_DEFAULT_BINARY_CACHE"
+          ccache --zero-stats
           python3 crates/browser/engine/ladybird/build.py
-      # kept even when the build fails, as the ports are most of its time
+      - name: ccache's hits
+        if: always() && steps.cached.outputs.cache-hit != 'true'
+        run: ccache --show-stats
+      # kept even when the build fails, as the ports are much of its time;
+      # an entry can't be overwritten, so each run that built saves its own,
+      # and the oldest go first when the repository's caches are full
       - name: Keep vcpkg's ports
         if: always() && steps.cached.outputs.cache-hit != 'true'
         uses: actions/cache/save@v6.1.0
         with:
           path: ${{ env.VCPKG_DEFAULT_BINARY_CACHE }}
-          key: vcpkg-${{ matrix.platform }}-${{ github.sha }}
+          key: vcpkg-${{ matrix.platform }}-${{ steps.install.outputs.release }}-${{ github.run_id }}-${{ github.run_attempt }}
+      - name: Keep ccache
+        if: always() && steps.cached.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v6.1.0
+        with:
+          path: ${{ env.CCACHE_DIR }}
+          key: ccache-${{ matrix.platform }}-${{ steps.install.outputs.release }}-${{ github.run_id }}-${{ github.run_attempt }}
       - name: Keep the install
         if: steps.cached.outputs.cache-hit != 'true'
         uses: actions/cache/save@v6.1.0
