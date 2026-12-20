@@ -16,6 +16,12 @@ beside it the shim it starts as its browser (`bin/ladybird`, from `host/shim.cpp
 python3 crates/browser/engine/ladybird/build.py --print-install-dir
 ```
 
+CI builds the install for each release platform and publishes it to GitHub's container
+registry, as `ghcr.io/ckedwards/ridgerunner-ladybird:<platform>-<install name>`
+(`.github/workflows/ladybird.yml`). The name changes with the release and the host's source, so
+when `build.py` finds the one its checkout names there, it downloads that, checks its digest,
+and builds nothing; `--build` builds anyway.
+
 ## Changes from zgx
 
 In `ladybird/build.py`:
@@ -23,6 +29,9 @@ In `ladybird/build.py`:
 - **The release:** Ladybird's latest, 2026.51.1, where zgx pins 2026.47.8. To move to a newer
   one, change `RELEASE` and `COMMIT` (the commit the release's tag points to).
 - **The cache:** in `~/.cache/ridgerunner-ladybird` rather than `~/.cache/zgx-ladybird`.
+- **CI's install:** it downloads the install CI published for its name before building one.
+- **A baseline CPU:** it passes `-DLADYBIRD_BASELINE_CPU_TARGET=ON`, so an install built on one
+  machine runs on another of its architecture, not only on CPUs like the builder's.
 - **No cpptrace:** it passes `-DCMAKE_DISABLE_FIND_PACKAGE_cpptrace=ON`. Ladybird looks for
   cpptrace even with it off, and a cpptrace installed on the system (Arch's, here) brings a
   `Findzstd.cmake` that defines `zstd::libzstd_shared`, which stops vcpkg's zstd config loading.
