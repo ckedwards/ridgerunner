@@ -1,18 +1,24 @@
 # Builds the Ladybird install the app's browser runs (crates/browser/engine)
 # for each platform the app is released for, and keeps it as an artifact,
-# ladybird-<platform>. A build takes an hour or more, so it's cached in three
-# layers, each kept by platform:
+# ladybird-<platform>. A build takes an hour or more, so the finished install
+# is published as an OCI artifact in GitHub's container registry,
 #
-#   the install   by its name, which changes with Ladybird's release and the
-#                 host's source: a hit skips everything below
+#   ghcr.io/<owner>/ridgerunner-ladybird:<platform>-<install name>
+#
+# named, as build.py names the install, by Ladybird's release and a hash of
+# the host's source. Any branch, tag or checkout pulls it, and it doesn't
+# expire, so a run whose install is there pulls it and builds nothing; a fork's
+# pull request pulls but can't push. When there's none to pull, two caches
+# speed the build, each kept by platform:
+#
 #   vcpkg's ports by Ladybird's release: a change to the host rebuilds none
 #   ccache        Ladybird's C++ (it uses ccache when it's there), so a change
 #                 to the host recompiles only what it touches
 #
-# The last two are saved even when the build fails, and restored from the
-# newest entry when there's no exact one. A pull request or a tag can only
-# restore what master or its own branch saved, so this runs on master too
-# when the engine changes, for the release and later branches to start from.
+# They're saved even when the build fails, and restored from the newest entry
+# when there's no exact one. Each pushed install is attested, so
+# `gh attestation verify ladybird-<platform>.tar.gz -R <owner>/ridgerunner`
+# says which run built it.
 name: Ladybird
 
 on:
@@ -46,6 +52,11 @@ jobs:
             os: macos-26
     runs-on: ${{ matrix.os }}
     timeout-minutes: 330
+    permissions:
+      contents: read
+      packages: write
+      id-token: write
+      attestations: write
     env:
       ZGX_LADYBIRD_CACHE: ${{ github.workspace }}-ladybird
       VCPKG_DEFAULT_BINARY_CACHE: ${{ github.workspace }}-vcpkg
@@ -54,6 +65,7 @@ jobs:
       CCACHE_MAXSIZE: 2500M
     steps:
       - uses: actions/checkout@v7.0.1
+      - uses: oras-project/setup-oras@v2.0.5
       - name: Name the install
         id: install
         run: |
@@ -61,12 +73,24 @@ jobs:
           echo "name=$name" >>"$GITHUB_OUTPUT"
           # the release, for the caches that outlive a change to the host
           echo "release=${name#install-}" | sed 's/-[0-9a-f]*$//' >>"$GITHUB_OUTPUT"
-      - name: Restore the install
+          owner=$(echo "$GITHUB_REPOSITORY_OWNER" | tr '[:upper:]' '[:lower:]')
+          echo "ref=ghcr.io/$owner/ridgerunner-ladybird:${{ matrix.platform }}-$name" >>"$GITHUB_OUTPUT"
+      - name: Sign in to the registry
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: echo "$GH_TOKEN" | oras login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
+      - name: Pull the install
         id: cached
-        uses: actions/cache/restore@v6.1.0
-        with:
-          path: ${{ env.ZGX_LADYBIRD_CACHE }}/${{ steps.install.outputs.name }}
-          key: ladybird-${{ matrix.platform }}-${{ steps.install.outputs.name }}
+        env:
+          REF: ${{ steps.install.outputs.ref }}
+        run: |
+          if oras manifest fetch "$REF" >/dev/null 2>&1; then
+            oras pull --output . "$REF"
+            test -f "ladybird-${{ matrix.platform }}.tar.gz"
+            echo "cache-hit=true" >>"$GITHUB_OUTPUT"
+          else
+            echo "$REF isn't there yet: building it"
+          fi
 
       # Ladybird's build needs room the Linux runners don't leave free
       - name: Make room
@@ -135,16 +159,32 @@ jobs:
         with:
           path: ${{ env.CCACHE_DIR }}
           key: ccache-${{ matrix.platform }}-${{ steps.install.outputs.release }}-${{ github.run_id }}-${{ github.run_attempt }}
-      - name: Keep the install
-        if: steps.cached.outputs.cache-hit != 'true'
-        uses: actions/cache/save@v6.1.0
-        with:
-          path: ${{ env.ZGX_LADYBIRD_CACHE }}/${{ steps.install.outputs.name }}
-          key: ladybird-${{ matrix.platform }}-${{ steps.install.outputs.name }}
 
       # a tarball keeps the install's symlinks and modes, which an artifact doesn't
       - name: Pack the install
+        if: steps.cached.outputs.cache-hit != 'true'
         run: tar -C "$ZGX_LADYBIRD_CACHE" -czf "ladybird-${{ matrix.platform }}.tar.gz" "${{ steps.install.outputs.name }}"
+      # not from a fork's pull request, whose token can't write packages
+      - name: Push the install
+        if: >-
+          steps.cached.outputs.cache-hit != 'true' &&
+          (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
+        env:
+          REF: ${{ steps.install.outputs.ref }}
+        run: |
+          oras push "$REF" \
+            --artifact-type application/vnd.ridgerunner.ladybird.install \
+            --annotation "org.opencontainers.image.source=https://github.com/$GITHUB_REPOSITORY" \
+            --annotation "org.opencontainers.image.revision=$GITHUB_SHA" \
+            --annotation "org.opencontainers.image.description=Ladybird install for Ridgerunner's browser" \
+            "ladybird-${{ matrix.platform }}.tar.gz:application/gzip"
+      - name: Attest the install
+        if: >-
+          steps.cached.outputs.cache-hit != 'true' &&
+          (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
+        uses: actions/attest-build-provenance@v4.2.2
+        with:
+          subject-path: ladybird-${{ matrix.platform }}.tar.gz
       - uses: actions/upload-artifact@v7.0.2
         with:
           name: ladybird-${{ matrix.platform }}
