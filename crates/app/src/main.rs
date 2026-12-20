@@ -36,13 +36,13 @@ use theme::Theme;
 use window::Root;
 
 /// The app's builds of `ridged`, one for each platform it has, as
-/// `ridged-<platform>` in a folder: `RIDGED_DIR`, else the app bundle's
-/// `Contents/Resources/ridged` on macOS. Without either, as when it's run
-/// from the repository, the release builds in its `target/`.
+/// `ridged-<platform>` in a folder: `RIDGED_DIR`, else the release's the app
+/// runs from (`browser::bundled`). Without either, as when it's run from the
+/// repository, the release builds in its `target/`.
 fn daemon() -> Result<Daemon, String> {
     let folder = std::env::var_os("RIDGED_DIR")
         .map(PathBuf::from)
-        .or_else(bundled_daemons);
+        .or_else(|| browser::bundled("ridged"));
     let loaded = match &folder {
         Some(folder) => Daemon::load(|p| folder.join(format!("ridged-{}", p.name))),
         None => Daemon::load(|p| {
@@ -64,16 +64,6 @@ fn daemon() -> Result<Daemon, String> {
                 .join(" or ")
         ),
     })
-}
-
-/// `Contents/Resources/ridged` in the app bundle the app runs from, if any.
-fn bundled_daemons() -> Option<PathBuf> {
-    if !cfg!(target_os = "macos") {
-        return None;
-    }
-    let exe = std::env::current_exe().ok()?;
-    let folder = exe.parent()?.parent()?.join("Resources/ridged");
-    folder.is_dir().then_some(folder)
 }
 
 fn main() {
