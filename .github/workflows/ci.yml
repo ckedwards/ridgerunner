@@ -42,6 +42,22 @@ jobs:
         run: cargo build --workspace --locked
       - name: Test
         run: cargo test --workspace --locked
+      # the static builds the app carries to Linux hosts, both linked here by rust-lld
+      - name: Build ridged for Linux
+        run: scripts/ridged.sh target/ridged
+
+  daemon-macos:
+    name: Build and test ridged (macOS arm64)
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - name: Install Rust
+        run: rustup toolchain install
+      - uses: Swatinem/rust-cache@v2.9.3
+      - name: Build
+        run: cargo build --locked -p daemon
+      - name: Test
+        run: cargo test --locked -p daemon -p proto
 
   secrets:
     name: Secrets
