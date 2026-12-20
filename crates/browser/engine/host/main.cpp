@@ -32,6 +32,7 @@
 
 #include <errno.h>
 #include <sys/socket.h>
+#include <sys/stat.h>
 #include <unistd.h>
 
 namespace ZgxHost {
@@ -418,9 +419,14 @@ private:
         if (!bitmap)
             return;
         auto& buffer = bitmap->anonymous_buffer();
-        // A backing store is sent once, and again when its buffer changes (as a resize makes new ones).
+        // A backing store is sent once, and again when its buffer changes, as a resize or a new WebContent process
+        // makes new ones. Ids start again in a new process, and a new buffer is often mapped where a freed one was, so
+        // a buffer is known by its file, whose inode isn't reused.
+        struct stat file;
+        if (fstat(buffer.fd(), &file) < 0)
+            return;
         auto sent = m_sent_buffers.get(bitmap_id);
-        if (!sent.has_value() || *sent != buffer.data<void>()) {
+        if (!sent.has_value() || *sent != file.st_ino) {
             Writer store { ToZgx::Store };
             store.u64_(m_id)
                 .i32_(bitmap_id)
@@ -431,7 +437,7 @@ private:
                 .u8_(bitmap->alpha_type() == Gfx::AlphaType::Premultiplied ? 1 : 0)
                 .u64_(buffer.size());
             s_connection->send(store, buffer.fd());
-            m_sent_buffers.set(bitmap_id, buffer.data<void>());
+            m_sent_buffers.set(bitmap_id, file.st_ino);
         }
 #endif
 #if defined(AK_OS_MACOS)
@@ -531,7 +537,8 @@ private:
     HashMap<u64, Function<void()>> m_security_key_cancels;
 
     u64 m_id { 0 };
-    HashMap<i32, void const*> m_sent_buffers;
+    // Each backing store's buffer as last sent, by the inode of its file.
+    HashMap<i32, ino_t> m_sent_buffers;
 #if defined(AK_OS_MACOS)
     HashMap<i32, Core::AnonymousBuffer> m_copies;
     HashMap<i32, Gfx::IntRect> m_pending_damage;
