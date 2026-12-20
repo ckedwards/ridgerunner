@@ -4,6 +4,9 @@
 //! elements and read text, the mouse and keys sent to click and type, and
 //! the frame on screen for a screenshot. See "The agent and the browser" in
 //! `docs/design.md`.
+//!
+//! And `size`, in this page or the agent's own: the page's size is the
+//! app's, set as the size button on its bar sets it.
 
 use super::run_tools::{PAGE_SCRIPT, page_text, tab_number};
 use super::*;
@@ -15,6 +18,9 @@ use std::time::Duration;
 /// How long a tool waits for the page to answer a script, or to load.
 const ANSWER_WAIT: Duration = Duration::from_secs(15);
 const LOAD_WAIT: Duration = Duration::from_secs(30);
+/// How long `size` waits for a frame of the new size: Ladybird lays the
+/// page out at once, but draws it smaller only about three seconds later.
+const RESIZE_WAIT: Duration = Duration::from_secs(5);
 /// How long after a click or typing the page is given before saying where
 /// it is, for what the click started.
 const SETTLE: Duration = Duration::from_millis(400);
@@ -242,6 +248,87 @@ async fn evaluate(
     }
 }
 
+/// The `size` tool in `page`: forces the size asked, or fits the tab
+/// again, then answers once a frame of that size has come, so a screenshot
+/// after shows it.
+pub(super) fn size_call(
+    host: Entity<Host>,
+    call: u64,
+    arguments: &Value,
+    page: Entity<PageView>,
+    cx: &mut Context<Root>,
+) {
+    let number = |key: &str| arguments.get(key).and_then(Value::as_u64);
+    let size = match (
+        arguments.get("fit").and_then(Value::as_bool),
+        number("width"),
+        number("height"),
+    ) {
+        (Some(true), _, _) => None,
+        (_, Some(w), Some(h)) => {
+            Some((w.min(u32::MAX as u64) as u32, h.min(u32::MAX as u64) as u32))
+        }
+        _ => {
+            let error = "Give `width` and `height`, or `fit`.".to_string();
+            return host.read(cx).answer_tool(call, Err(error));
+        }
+    };
+    page.update(cx, |p, cx| p.set_forced_size(size, cx));
+    cx.spawn(async move |_, cx| {
+        let started = std::time::Instant::now();
+        while started.elapsed() < RESIZE_WAIT {
+            let ready = page.read_with(cx, |p, _| size.is_none() || p.laid_out().is_some());
+            if ready {
+                break;
+            }
+            cx.background_executor()
+                .timer(Duration::from_millis(50))
+                .await;
+        }
+        let answer = page.read_with(cx, |p, _| {
+            size_answer(p.forced_size(), p.laid_out(), p.drawn_at(), p.zoom())
+        });
+        host.read_with(cx, |host, _| host.answer_tool(call, Ok(answer)));
+    })
+    .detach();
+}
+
+/// What `size` tells the agent: the size the page has now.
+fn size_answer(
+    forced: Option<(u32, u32)>,
+    laid_out: Option<(u32, u32)>,
+    drawn_at: f32,
+    zoom: f64,
+) -> Vec<ToolContent> {
+    let text = match (forced, laid_out) {
+        (None, _) => "The page fits its tab again.".to_string(),
+        (Some((w, h)), laid_out) => {
+            let mut text = format!("The page is laid out at {w} × {h} CSS pixels");
+            if zoom != 1. {
+                let at = |n: u32| (n as f64 / zoom).floor();
+                text.push_str(&format!(
+                    "; at the user's {}% zoom, the page sees {} × {}",
+                    (zoom * 100.).round(),
+                    at(w),
+                    at(h)
+                ));
+            }
+            if drawn_at < 0.995 {
+                text.push_str(&format!(
+                    ". It's drawn at {}% to fit its tab",
+                    (drawn_at * 100.).round()
+                ));
+            }
+            text.push('.');
+            if laid_out.is_none() {
+                text.push_str(" Its tab hasn't drawn it at that size yet, so a screenshot may still show the old one.");
+            }
+            text
+        }
+    };
+    vec![ToolContent::Text(text)]
+}
+
 fn gone() -> String {
     "The page's browser ended.".into()
 }
@@ -260,5 +347,26 @@ mod tests {
         assert_eq!(js_string("#a"), "\"#a\"");
         assert_eq!(js_string("input[name=\"q\"]"), "\"input[name=\\\"q\\\"]\"");
         assert_eq!(js_string("</script>"), "\"</script>\"");
+    }
+
+    #[test]
+    fn size_says_what_the_page_is_laid_out_at() {
+        let text = |c: Vec<ToolContent>| match &c[0] {
+            ToolContent::Text(t) => t.clone(),
+            _ => panic!(),
+        };
+        assert_eq!(
+            text(size_answer(None, None, 1., 1.)),
+            "The page fits its tab again."
+        );
+        assert_eq!(
+            text(size_answer(Some((390, 844)), Some((390, 844)), 0.89, 1.)),
+            "The page is laid out at 390 × 844 CSS pixels. It's drawn at 89% to fit its tab."
+        );
+        assert_eq!(
+            text(size_answer(Some((1280, 800)), Some((1280, 800)), 1., 1.25)),
+            "The page is laid out at 1280 × 800 CSS pixels; at the user's 125% zoom, the page \
+             sees 1024 × 640."
+        );
     }
 }

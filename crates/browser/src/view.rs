@@ -199,8 +199,9 @@ pub struct PageView {
     image: Option<Arc<RenderImage>>,
     stale: Rc<std::cell::RefCell<Vec<Arc<RenderImage>>>>,
     /// Where the page is drawn: its box, or a forced size's place in it;
-    /// and the size and scale last asked of the host.
+    /// its box; and the size and scale last asked of the host.
     bounds: Rc<Cell<Bounds<Pixels>>>,
+    area: Rc<Cell<Bounds<Pixels>>>,
     asked: Rc<Cell<(u32, u32, f32)>>,
     scale: Rc<Cell<f32>>,
     focus: FocusHandle,
@@ -246,6 +247,45 @@ pub const MAX_FORCED: u32 = 4096;
 
 /// The margin around a forced size, in the page's box.
 const FORCED_MARGIN: f32 = 28.;
+
+/// Where the page is drawn in its box, `area`, and the device size and pixel
+/// ratio to ask of the host. A forced size is laid out at its size, and
+/// drawn smaller by asking for fewer device pixels to each CSS pixel: sharp,
+/// and a device pixel to each of the screen's still.
+fn layout(
+    area: Bounds<Pixels>,
+    scale: f32,
+    forced: Option<(u32, u32)>,
+) -> (Bounds<Pixels>, (u32, u32, f32)) {
+    let (bounds, ratio) = match forced {
+        None => (area, scale),
+        Some((w, h)) => {
+            let (corner, shrink) = fit(area.size, (w, h));
+            let shown = size(px(w as f32 * shrink), px(h as f32 * shrink));
+            (Bounds::new(area.origin + corner, shown), scale * shrink)
+        }
+    };
+    // Up for a forced size, which Ladybird would otherwise lay out a pixel
+    // short.
+    let device = |logical: Pixels| {
+        let d = f32::from(logical) * scale;
+        (if forced.is_some() {
+            d.ceil()
+        } else {
+            d.round()
+        })
+        .max(1.) as u32
+    };
+    let ask = (device(bounds.size.width), device(bounds.size.height), ratio);
+    (bounds, ask)
+}
+
+fn resize(id: u64, (width, height, ratio): (u32, u32, f32)) -> Message {
+    Message::new(ToHost::Resize, id)
+        .u32(width)
+        .u32(height)
+        .f64(ratio as f64)
+}
 
 /// Where a forced size goes in a box of `area`: its corner, from the box's,
 /// and the scale it's drawn at, smaller when it doesn't fit, never larger.
@@ -348,6 +388,7 @@ impl PageView {
             image: None,
             stale: Default::default(),
             bounds: Rc::new(Cell::new(Bounds::default())),
+            area: Rc::new(Cell::new(Bounds::default())),
             asked: Rc::new(Cell::new((0, 0, 0.))),
             scale: Rc::new(Cell::new(1.)),
             focus,
@@ -390,8 +431,49 @@ impl PageView {
         });
         if size != self.forced {
             self.forced = size;
+            // At once, from the box it was last drawn in, so a page not on
+            // screen, such as the agent's while another tab is shown, takes
+            // the size too.
+            // A page never drawn, such as the agent's before its tab was
+            // shown, has no box yet: at the size asked, at full scale.
+            let mut area = self.area.get();
+            if let (Some((w, h)), true) = (size, area.size.width <= px(0.)) {
+                let room = 2. * FORCED_MARGIN + 1.;
+                area = Bounds::new(
+                    gpui::point(px(0.), px(0.)),
+                    gpui::size(px(w as f32 + room), px(h as f32 + room)),
+                );
+            }
+            if area.size.width > px(0.) {
+                let (bounds, ask) = layout(area, self.scale.get(), size);
+                self.bounds.set(bounds);
+                if self.asked.get() != ask {
+                    self.asked.set(ask);
+                    self.send(resize(self.id, ask));
+                }
+            }
             cx.emit(PageEvent::Changed);
             cx.notify();
+        }
+    }
+
+    /// The size the page is laid out at, in CSS pixels before its zoom, once
+    /// a frame of that size has come; none before.
+    pub fn laid_out(&self) -> Option<(u32, u32)> {
+        let (width, height, ratio) = self.asked.get();
+        let frame = self.image.as_ref()?.size(0);
+        let fits = frame.width.0 as u32 == width && frame.height.0 as u32 == height;
+        (fits && ratio > 0.).then(|| {
+            let css = |d: u32| (d as f32 / ratio).floor() as u32;
+            (css(width), css(height))
+        })
+    }
+
+    /// The scale a forced size is drawn at in its tab: 1 when it fits.
+    pub fn drawn_at(&self) -> f32 {
+        match self.forced {
+            Some((w, _)) => f32::from(self.bounds.get().size.width) / w as f32,
+            None => 1.,
         }
     }
 
@@ -901,8 +983,7 @@ impl PageView {
     /// A forced size, and the scale it's drawn at when smaller, under it.
     fn render_forced_size(&self, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
         let (w, h) = self.forced?;
-        let shown = self.bounds.get().size.width;
-        let shrink = f32::from(shown) / w as f32;
+        let shrink = self.drawn_at();
         let mut label = format!("{w} × {h}");
         if shrink < 0.995 {
             label.push_str(&format!(" · drawn at {}%", (shrink * 100.).round()));
@@ -1213,8 +1294,9 @@ impl Render for PageView {
         }
         let image = self.image.clone();
         let stale = self.stale.clone();
-        let (bounds_cell, asked, scale_cell, host, id) = (
+        let (bounds_cell, area_cell, asked, scale_cell, host, id) = (
             self.bounds.clone(),
+            self.area.clone(),
             self.asked.clone(),
             self.scale.clone(),
             self.host.clone(),
@@ -1244,41 +1326,13 @@ impl Render for PageView {
                     move |area, window, _| {
                         let scale = window.scale_factor();
                         scale_cell.set(scale);
-                        // A forced size is laid out at its size, and drawn
-                        // smaller by asking for fewer device pixels to each
-                        // CSS pixel: sharp, and a device pixel to each of
-                        // the screen's still.
-                        let (bounds, ratio) = match forced {
-                            None => (area, scale),
-                            Some((w, h)) => {
-                                let (corner, shrink) = fit(area.size, (w, h));
-                                let shown = size(px(w as f32 * shrink), px(h as f32 * shrink));
-                                (Bounds::new(area.origin + corner, shown), scale * shrink)
-                            }
-                        };
+                        area_cell.set(area);
+                        let (bounds, ask) = layout(area, scale, forced);
                         bounds_cell.set(bounds);
-                        // Up for a forced size, which Ladybird would otherwise
-                        // lay out a pixel short.
-                        let device = |logical: Pixels| {
-                            let d = f32::from(logical) * scale;
-                            (if forced.is_some() {
-                                d.ceil()
-                            } else {
-                                d.round()
-                            })
-                            .max(1.) as u32
-                        };
-                        let (width, height) =
-                            (device(bounds.size.width), device(bounds.size.height));
-                        if asked.get() != (width, height, ratio) {
-                            asked.set((width, height, ratio));
+                        if asked.get() != ask {
+                            asked.set(ask);
                             if let Some(host) = &host {
-                                host.send(
-                                    Message::new(ToHost::Resize, id)
-                                        .u32(width)
-                                        .u32(height)
-                                        .f64(ratio as f64),
-                                );
+                                host.send(resize(id, ask));
                             }
                         }
                         bounds

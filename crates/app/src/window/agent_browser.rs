@@ -59,12 +59,28 @@ impl Root {
         } = call;
         // A page of the user's that they handed over, named by its tab.
         let parsed: Value = serde_json::from_str(arguments).unwrap_or_default();
-        match self.browser_target(session, &parsed, cx) {
+        let target = match self.browser_target(session, &parsed, cx) {
             Err(e) => return host.read(cx).answer_tool(*call, Err(e)),
-            Ok(handed_page::Target::Handed(page)) => {
-                return self.handed_call(host, *call, tool, arguments, page, cx);
-            }
-            Ok(handed_page::Target::Own) => {}
+            Ok(target) => target,
+        };
+        // A page's size is the app's to set, in either page, not WebDriver's.
+        if tool == "size" {
+            let page = match target {
+                handed_page::Target::Handed(page) => Some(page),
+                handed_page::Target::Own => {
+                    (self.agent_browser.runs.get(session)).and_then(|p| p.page.as_ref()?.upgrade())
+                }
+            };
+            return match page {
+                Some(page) => handed_page::size_call(host, *call, &parsed, page, cx),
+                None => host.read(cx).answer_tool(
+                    *call,
+                    Err("Your browser page isn't open yet: `open` a page first.".into()),
+                ),
+            };
+        }
+        if let handed_page::Target::Handed(page) = target {
+            return self.handed_call(host, *call, tool, arguments, page, cx);
         }
         let known =
             (self.workspaces.iter()).any(|ws| ws.runs.iter().any(|r| r.agent.session == *session));

@@ -140,6 +140,19 @@ fn tools() -> Value {
             }
         },
         {
+            "name": "size",
+            "description": "Sets the size of your browser page, or of a page handed to you, as the size button on the page's bar does: lays the page out at `width` × `height` CSS pixels, such as 390 × 844 for a phone, 820 × 1180 for a tablet, 1280 × 800 for a laptop or 1920 × 1080 for a desktop, drawn smaller in its tab when it doesn't fit; or with `fit`, back to fitting its tab. Only the size changes: the user agent and touch input stay a desktop browser's. The user sees the size on the page's bar, and can change it.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "width": {"type": "integer", "description": "In CSS pixels, from 200 to 4096."},
+                    "height": {"type": "integer", "description": "In CSS pixels, from 200 to 4096."},
+                    "fit": {"type": "boolean", "description": "Fit the tab again, in place of a size."},
+                    "tab": handed
+                }
+            }
+        },
+        {
             "name": "console",
             "description": "Reads what your browser page logged to its console, and its errors, since the last time you read it. A page handed to you keeps what it logged from when it was handed over or last loaded.",
             "inputSchema": {"type": "object", "properties": {"tab": handed}}
@@ -276,6 +289,7 @@ mod tests {
                 "screenshot",
                 "click",
                 "type",
+                "size",
                 "console"
             ]
         );

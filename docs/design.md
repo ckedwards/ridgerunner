@@ -539,8 +539,10 @@ How it's built:
   for agents on this machine, over SSH and in containers alike, while the browser stays with the
   app.
 - **The tools:** `open` a URL and wait for it, `read` the page's text or an element's,
-  `screenshot`, `click` and `type` by CSS selector, and `console`, what the page logged since
-  the last read. Claude Code asks before each, as for any MCP tool, unless allowed.
+  `screenshot`, `click` and `type` by CSS selector, `size`, which forces the page to a width
+  and height or fits it to its tab again, as the size button on its bar does, and `console`,
+  what the page logged since the last read. Claude Code asks before each, as for any MCP tool,
+  unless allowed.
 - **WebDriver is in the Ladybird install,** built with the host, and beside it the shim
   WebDriver starts as its browser (`engine/host/shim.cpp`). Each run that calls gets a WebDriver
   of its own, started with its first call, and its session: a WebDriver holds one session at a
@@ -733,7 +735,7 @@ one, with no agent toggle, as it's the agent's already.
   with its size and scale under it. Ladybird lays the page out at that size and draws it at the
   smaller scale, so it stays sharp. A chip shows the size while forced, and clicking it goes
   back to fitting. Only the size changes: the user agent and touch input stay a desktop
-  browser's.
+  browser's. The agent sets it too, with its `size` tool, in its own page or one handed to it.
 - **The link under the pointer** shows its address in the page's bottom-left corner.
 - **Let the agent use this page:** a toggle on the bar, per tab, off at first; as in
   [The agent and the browser](#the-agent-and-the-browser). While it's on, the toggle is lit,
@@ -1364,6 +1366,7 @@ one 908-byte version from January 2021, a library only, with no command and no r
 | 2026-12-19 | A handed-over page shows it by the lit toggle, a mark on its tab and an accent edge round the page. Rejected after a mockup: a strip under the bar saying so |
 | 2026-12-19 | The run's "+" opens a menu of Shell and Page, so a page can be opened by its address; Page is Ctrl+Shift+B, as Ctrl+Shift+N starts a run |
 | 2026-12-19 | A page tab keeps its address, scroll, zoom, size and agent toggle across a restart, not its back and forward history |
+| 2026-12-19 | The agent can force a page's size, with a `size` tool, in its own page or one handed to it, as the user's size button does; it had no way to see a page at a phone's or tablet's size |
 
 ## References
 

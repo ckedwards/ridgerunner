@@ -380,6 +380,13 @@ Built; the tools in a handed-over page are untried against a real page.
       100%), `type` types into a field and `submit` presses Enter, `screenshot` is what the tab
       shows, and `console` gives what was logged since it was handed over.
 - [ ] **The tab's mark pulses** while the agent acts there, and stops after.
+- [ ] **The agent's `size`:** asked for a phone size, the agent sets it, the page's bar shows
+      the chip and the lit size button, and a screenshot after is at that size. Checked through
+      `ridged mcp` in a handed-over page and in the agent's own page while hidden; not yet by
+      asking an agent in words.
+- [ ] **Shrinking a page redraws late:** Ladybird lays a page out at a smaller size at once but
+      draws it about three seconds later, so a smaller forced size, or a narrower window, shows
+      the old frame until then. Whether that's bad enough to look into.
 - [ ] **On GitHub,** in the pull request's tab handed over, the agent can write a comment as
       you, and can't once you take the page back.
 
