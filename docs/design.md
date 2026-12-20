@@ -805,10 +805,11 @@ One toggle, three comparisons:
   part's header folds it. The edges between the tree and the shown file, and between the tree
   and the open files, are dragged to resize them. Up and Down go through the changed files; 1, 2
   and 3 switch modes; C switches between Changes and All files.
-- **The shown file:** a changed one is its diff in Changes and the file itself in All files,
-  with its changed lines marked in the editor's gutter: added, changed, and where lines went,
-  in the badges' colors. "Diff" over it switches. A file unchanged is always itself, and a
-  deleted one always its diff.
+- **The shown file:** a modified or renamed one is its diff in Changes and the file itself in
+  All files, with its changed lines marked in the editor's gutter: added, changed, and where
+  lines went, in the badges' colors. "Diff" over it switches. A file unchanged or added is
+  always itself, an added one with every line marked added and no "Diff", and a deleted one
+  always its diff.
 - **Sticky lines,** as in VS Code: as a file scrolls, the first line of each scope the top is
   inside (a function, a block, an element) stays pinned over it, up to five, outermost first,
   from the editor's own fold ranges; a scope opened by a brace on a line of its own is pinned
@@ -1521,6 +1522,7 @@ one 908-byte version from January 2021, a library only, with no command and no r
 | 2026-12-20 | A close that does what the user chose says nothing: the window's notice speaks only of what wasn't done, a branch kept or a worktree or container not removed, in place of a receipt for each branch deleted. A branch gone already when the close deletes it counts as deleted. The agent's `close_run` answer still gives a deleted branch's commit |
 | 2026-12-20 | What the agent may do to its workspace's runs is a setting, "Runs by the agent": Off, Start, or Start and close, the default. Rejected: a box for each action |
 | 2026-12-20 | A run can start on a branch that exists, a local one or a remote's, or in a worktree that exists and no run has open, from the new-run dialog and `start_run`, beside a new branch and the checkout as it is |
+| 2026-12-20 | An added file, untracked ones among them, is always shown as itself in the editor, in Changes as in All files, with no "Diff" switch, as a deleted one is always its diff: an added file's diff is all additions, and the file itself has syntax highlighting. The gutter marks its lines added. In place of an added file being its diff in Changes, as a modified one is |
 
 ## References
 
