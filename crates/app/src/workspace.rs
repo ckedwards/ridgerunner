@@ -23,14 +23,19 @@ use term::{Colors, TerminalView};
 /// its config folder as `projects/<folder>/<id>.jsonl`, written once the
 /// first prompt is sent; `--resume` before then fails, and `--session-id`
 /// after it. The choice is made by `sh`, whatever the user's shell.
-pub fn agent_command(id: &str) -> String {
+///
+/// A new conversation begins with `prompt` when there is one, as the agent's
+/// `start_run` gives it: after `--`, so a prompt that starts with `-` isn't
+/// read as an option. A resume carries on the conversation it began.
+pub fn agent_command(id: &str, prompt: Option<&str>) -> String {
     let settings = format!(
         "--mcp-config {} --settings {}",
         quote(MCP_CONFIG),
         quote(&hooks())
     );
+    let first = prompt.map_or(String::new(), |p| format!(" -- {}", quote(p)));
     let script = format!(
-        r#"if [ -e "${{CLAUDE_CONFIG_DIR:-$HOME/.claude}}"/projects/*/{id}.jsonl ]; then exec claude --resume {id} {settings}; else exec claude --session-id {id} {settings}; fi"#
+        r#"if [ -e "${{CLAUDE_CONFIG_DIR:-$HOME/.claude}}"/projects/*/{id}.jsonl ]; then exec claude --resume {id} {settings}; else exec claude --session-id {id} {settings}{first}; fi"#
     );
     format!("sh -c {}", quote(&script))
 }
@@ -78,6 +83,16 @@ fn hooks() -> String {
         .map(|(event, entry)| format!(r#""{event}":{entry}"#))
         .collect();
     format!(r#"{{"hooks":{{{}}}}}"#, hooks.join(","))
+}
+
+/// How a new run starts: from the new-run dialog, shown, its agent with no
+/// prompt; or from the agent's `start_run`, left unshown, its agent given a
+/// first prompt.
+#[derive(Clone, Default)]
+pub struct Start {
+    pub prompt: Option<String>,
+    /// The run shown before stays shown.
+    pub quiet: bool,
 }
 
 /// The runs a tab in the title bar speaks for, as its badges show them.
@@ -364,24 +379,39 @@ impl Workspace {
     }
 
     /// A new run in `path`, the checkout or a worktree, with its terminals
-    /// at `place`; it becomes the active run.
-    pub fn add_run(&mut self, path: String, place: Place, colors: Colors, cx: &mut App) {
+    /// at `place`; it becomes the active run, unless `start` is quiet.
+    pub fn add_run(
+        &mut self,
+        path: String,
+        place: Place,
+        start: Start,
+        colors: Colors,
+        cx: &mut App,
+    ) {
         let id = (self.runs.iter().map(|r| r.id))
             .chain(self.pending.iter().map(|p| p.id))
             .max()
             .map_or(1, |id| id + 1);
-        self.open_run(id, path, place, None, colors, cx);
+        let shown = self.run().map(|r| r.id);
+        self.open_run(id, path, place, None, start.prompt.as_deref(), colors, cx);
+        if let Some(at) = (shown.filter(|_| start.quiet))
+            .and_then(|shown| self.runs.iter().position(|r| r.id == shown))
+        {
+            self.active_run = at;
+        }
     }
 
     /// A run under the id that names its sessions: a new one, with its agent
     /// and the files tab shown, or a saved one, with its tabs, attaching to
     /// the sessions `ridged` kept. Those it lost start when the run is shown.
+    /// A new run's agent begins with `prompt`, when given.
     pub fn open_run(
         &mut self,
         id: u32,
         path: String,
         place: Place,
         saved: Option<SavedRun>,
+        prompt: Option<&str>,
         colors: Colors,
         cx: &mut App,
     ) {
@@ -398,7 +428,7 @@ impl Workspace {
             &self.path,
             id,
             "agent",
-            Some(agent_command(&conversation)),
+            Some(agent_command(&conversation, prompt)),
             restoring,
             colors,
             cx,
@@ -947,7 +977,7 @@ mod tests {
 
     /// The command through a shell, as a session's login shell runs it,
     /// with a `claude` that prints its arguments.
-    fn run_agent(shell: &str, config: &std::path::Path) -> String {
+    fn run_agent(shell: &str, config: &std::path::Path, prompt: Option<&str>) -> String {
         let bin = config.join("bin");
         std::fs::create_dir_all(&bin).unwrap();
         let fake = bin.join("claude");
@@ -956,7 +986,7 @@ mod tests {
         std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
         let out = std::process::Command::new(shell)
             .arg("-c")
-            .arg(agent_command("1234-abcd"))
+            .arg(agent_command("1234-abcd", prompt))
             .env("PATH", format!("{}:/usr/bin:/bin", bin.display()))
             .env("CLAUDE_CONFIG_DIR", config)
             .output()
@@ -977,10 +1007,18 @@ mod tests {
         });
         for shell in shells {
             let _ = std::fs::remove_dir_all(config.join("projects"));
-            let new = run_agent(shell, &config);
+            let new = run_agent(shell, &config, None);
             assert!(
                 new.starts_with("--session-id\n1234-abcd\n--mcp-config\n{"),
                 "{shell}: {new}"
+            );
+            assert!(!new.contains("\n--\n"), "{shell}: {new}");
+            // A first prompt arrives whole, whatever it holds.
+            let prompt = "-x it's \"$HOME\" `id` \\n\nand a second line";
+            let prompted = run_agent(shell, &config, Some(prompt));
+            assert!(
+                prompted.ends_with(&format!("\n--\n{prompt}\n")),
+                "{shell}: {prompted}"
             );
             // The browser tools' config reaches the agent as valid JSON.
             let mcp: serde_json::Value = serde_json::from_str(new.lines().nth(3).unwrap()).unwrap();
@@ -995,11 +1033,14 @@ mod tests {
             let folder = config.join("projects/-srv-api");
             std::fs::create_dir_all(&folder).unwrap();
             std::fs::write(folder.join("1234-abcd.jsonl"), "{}").unwrap();
-            let resumed = run_agent(shell, &config);
+            let resumed = run_agent(shell, &config, None);
             assert!(
                 resumed.starts_with("--resume\n1234-abcd\n--mcp-config\n{"),
                 "{shell}: {resumed}"
             );
+            // A resume carries on the conversation the prompt began.
+            let resumed = run_agent(shell, &config, Some(prompt));
+            assert!(!resumed.contains("second line"), "{shell}: {resumed}");
         }
         std::fs::remove_dir_all(&config).unwrap();
     }

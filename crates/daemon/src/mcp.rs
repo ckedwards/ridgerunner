@@ -1,5 +1,5 @@
 //! `ridged mcp`: the agent's tools, as an MCP server over stdio: a browser
-//! page of its own, and a view of its run.
+//! page of its own, a view of its run, and starting another run.
 //!
 //! The agent starts it in its session. Each tool call goes to the server,
 //! which hands it to the app attached to the session; the app drives a page
@@ -17,6 +17,8 @@ use std::time::Duration;
 
 /// How long a tool waits for the app before giving up.
 const ANSWER_WAIT: Duration = Duration::from_secs(120);
+/// How long `start_run` waits: a devcontainer's first build takes minutes.
+const START_RUN_WAIT: Duration = Duration::from_secs(15 * 60);
 
 /// What the agent is told when it starts: what the tools are for, and when
 /// to look at the run.
@@ -27,7 +29,9 @@ When the user says \"this\", \"here\", \"that error\" or the like without saying
 they most likely mean what's on their screen: look with `viewing` first, \
 then `terminal` or `page` for the tab it names. \
 `run` gives the run's branch, stack, pull request and tabs. \
-Look only when it helps with what the user asked.";
+Look only when it helps with what the user asked. \
+When you find work that belongs on a branch of its own, such as a bug beside the one you're fixing \
+or a follow-up, `start_run` starts a run for it, with a prompt for its agent.";
 
 /// The tools, as MCP lists them.
 fn tools() -> Value {
@@ -69,6 +73,19 @@ fn tools() -> Value {
                 "type": "object",
                 "properties": {"tab": tab},
                 "required": ["tab"]
+            }
+        },
+        {
+            "name": "start_run",
+            "description": "Starts another run in your workspace, for work that belongs on a branch of its own, such as a bug beside the one you're fixing or a follow-up: a new worktree on a new branch, with its own agent, which begins with `prompt`. The run appears in the workspace's run strip without taking the user's screen. The new agent has none of your conversation, so the prompt has to stand alone: what to do, where, and what you found. Answers once the run has started, with its branch and folder.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "branch": {"type": "string", "description": "The new branch's name, such as `fix/parser-crash`."},
+                    "from": {"type": "string", "description": "The branch to start it from: your run's branch if not given."},
+                    "prompt": {"type": "string", "description": "The new run's agent's first message."}
+                },
+                "required": ["branch", "prompt"]
             }
         },
         {
@@ -198,7 +215,11 @@ fn call(
     let session = session.ok_or("RIDGE_SESSION isn't set: start the agent from Ridgerunner")?;
     let mut stream = UnixStream::connect(socket)
         .map_err(|e| format!("Ridgerunner's server isn't running here: {e}"))?;
-    let _ = stream.set_read_timeout(Some(ANSWER_WAIT));
+    let wait = match tool.as_str() {
+        "start_run" => START_RUN_WAIT,
+        _ => ANSWER_WAIT,
+    };
+    let _ = stream.set_read_timeout(Some(wait));
     let request = Request::ToolCall {
         session: session.to_string(),
         tool,
@@ -242,6 +263,7 @@ mod tests {
                 "viewing",
                 "terminal",
                 "page",
+                "start_run",
                 "open",
                 "read",
                 "screenshot",

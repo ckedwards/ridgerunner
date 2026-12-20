@@ -17,6 +17,7 @@ mod agent_browser;
 mod run_tools;
 mod settings;
 mod stack;
+mod start_run;
 
 use crate::file::{FileView, OpenLink};
 use crate::{
@@ -30,8 +31,8 @@ use crate::{
     state::{self, AgentPane, Appearance, SavedRun, SavedWorkspace, State},
     theme::{self, Theme},
     workspace::{
-        AskedPullRequest, Attention, Credentials, Pending, Place as RunPlace, Run, RunState, Tab,
-        Workspace, agent_command, container_target,
+        AskedPullRequest, Attention, Credentials, Pending, Place as RunPlace, Run, RunState, Start,
+        Tab, Workspace, agent_command, container_target,
     },
 };
 use add_workspace::AddWorkspace;
@@ -305,7 +306,7 @@ impl Root {
                 match run.container {
                     None => {
                         let place = ws.plain(run.cwd.as_deref().unwrap_or(&run.path));
-                        ws.open_run(run.id, run.path.clone(), place, Some(run), colors, cx);
+                        ws.open_run(run.id, run.path.clone(), place, Some(run), None, colors, cx);
                     }
                     Some(credentials) => ws.pending.push(Pending {
                         id: run.id,
@@ -328,6 +329,7 @@ impl Root {
                     Some(id),
                     path,
                     credentials,
+                    Start::default(),
                     cx,
                     move |root, result, _| {
                         if let (Err(e), Some(ws)) = (result, root.workspace_by_id(ws_id)) {
@@ -351,7 +353,7 @@ impl Root {
                     let host = root.host_for(target, cx);
                     let mut ws = Workspace::new(host, path.clone(), false, cx);
                     let place = ws.plain(&path);
-                    ws.add_run(path, place, colors, cx);
+                    ws.add_run(path, place, Start::default(), colors, cx);
                     root.workspaces.push(ws);
                     root.active = root.workspaces.len() - 1;
                 }
@@ -841,7 +843,7 @@ impl Root {
             return;
         }
         run.conversation = ev.conversation.clone();
-        let command = agent_command(&run.conversation);
+        let command = agent_command(&run.conversation, None);
         host.update(cx, |h, _| h.set_command(&ev.session, command));
         self.save(cx);
     }
@@ -1232,18 +1234,20 @@ impl Root {
 
     /// Brings up the container of a run in `path`, the checkout or a
     /// worktree of workspace `ws`, and opens the run in it: under `id` for a
-    /// saved run, else as a new one. `done` hears how it went.
+    /// saved run, else as a new one, started as `start` says. `done` hears
+    /// how it went.
     fn container_run(
         &mut self,
         ws: u64,
         id: Option<u32>,
         path: String,
         credentials: Credentials,
+        start: Start,
         cx: &mut Context<Self>,
         done: impl FnOnce(&mut Self, Result<(), String>, &mut Context<Self>) + 'static,
     ) {
         let Some(host) = self.workspace_by_id(ws).map(|w| w.host.clone()) else {
-            return;
+            return done(self, Err("its workspace has closed".into()), cx);
         };
         let this = cx.entity().downgrade();
         host.update(cx, |h, _| {
@@ -1258,7 +1262,7 @@ impl Root {
                             for note in &container.notes {
                                 eprintln!("ridge: {path}: {note}");
                             }
-                            root.open_in_container(ws, id, path, container, credentials, cx)
+                            root.open_in_container(ws, id, path, container, credentials, start, cx)
                         });
                         done(root, result, cx);
                         root.save(cx);
@@ -1276,6 +1280,7 @@ impl Root {
         path: String,
         container: Container,
         credentials: Credentials,
+        start: Start,
         cx: &mut Context<Self>,
     ) {
         let colors = Theme::get(cx).terminal;
@@ -1301,10 +1306,10 @@ impl Root {
             Some(id) => {
                 let before = ws.run().map(|r| r.id);
                 let saved = (ws.pending.iter().find(|p| p.id == id)).map(|p| p.saved.clone());
-                ws.open_run(id, path, place, saved, colors, cx);
+                ws.open_run(id, path, place, saved, None, colors, cx);
                 ws.settle(before);
             }
-            None => ws.add_run(path, place, colors, cx),
+            None => ws.add_run(path, place, start, colors, cx),
         }
     }
 
@@ -1391,12 +1396,13 @@ impl Root {
                     None,
                     path,
                     defaults,
+                    Start::default(),
                     cx,
                     Self::container_started,
                 );
             }
             let place = ws.plain(&path);
-            ws.add_run(path, place, colors, cx);
+            ws.add_run(path, place, Start::default(), colors, cx);
             self.save(cx);
             self.close_new_run(window, cx);
             return;
@@ -1427,6 +1433,7 @@ impl Root {
                 None,
                 folder,
                 credentials,
+                Start::default(),
                 cx,
                 Self::container_started,
             );
@@ -1450,6 +1457,7 @@ impl Root {
                                     None,
                                     folder,
                                     credentials,
+                                    Start::default(),
                                     cx,
                                     Self::container_started,
                                 );
@@ -1457,7 +1465,7 @@ impl Root {
                             (Ok(folder), None) => {
                                 if let Some(ws) = root.workspace_by_id(ws_id) {
                                     let place = ws.plain(&folder);
-                                    ws.add_run(folder, place, colors, cx);
+                                    ws.add_run(folder, place, Start::default(), colors, cx);
                                 }
                                 root.save(cx);
                                 root.new_run = None;

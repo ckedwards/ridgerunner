@@ -20,13 +20,16 @@ const PAGE_SCRIPT: &str =
 
 impl Root {
     /// Runs an agent's tool and answers it: the run's tools here, the
-    /// browser's in `agent_browser`.
+    /// browser's in `agent_browser`, and `start_run` in `start_run`.
     pub(super) fn tool_call(
         &mut self,
         host: Entity<Host>,
         call: &ToolCall,
         cx: &mut Context<Self>,
     ) {
+        if call.tool == "start_run" {
+            return self.start_run_for_agent(host, call, cx);
+        }
         if !matches!(call.tool.as_str(), "run" | "viewing" | "terminal" | "page") {
             return self.browser_call(host, call, cx);
         }
@@ -46,7 +49,7 @@ impl Root {
     }
 
     /// The workspace and run of the agent in `session`.
-    fn run_of(&self, session: &str) -> Option<(usize, usize)> {
+    pub(super) fn run_of(&self, session: &str) -> Option<(usize, usize)> {
         self.workspaces.iter().enumerate().find_map(|(w, ws)| {
             (ws.runs.iter().position(|r| r.agent.session == session)).map(|r| (w, r))
         })

@@ -119,6 +119,26 @@ machine, with a test trigger in place of closing the tab.
 - [ ] **Closing the agent's tab** (middle click) ends its session; the agent's next call opens
       a new tab.
 
+## The agent starts a run
+
+Tests covered the tool's arguments and refusals, and a stand-in `claude` given the prompt; no real
+agent has called it.
+
+- [ ] **A real agent:** ask Claude in a run to start a run for a follow-up. Claude Code asks to
+      use `mcp__ridgerunner__start_run`, showing the branch, base and prompt; the answer gives
+      the new branch and worktree.
+- [ ] **It doesn't take the screen:** the new run appears in the strip, with the strip showing
+      if the workspace had one run, and the run on screen stays shown, its agent keeping focus.
+      The new run's dot shows it working.
+- [ ] **The prompt arrives:** opening the new run shows its agent working on the prompt as its
+      first message, a long one with quotes and several lines among them. Restarting the app
+      afterwards resumes that conversation, without sending the prompt again.
+- [ ] **In a devcontainer workspace:** the new run gets its container with the settings'
+      defaults, and the answer comes once it's up; a container that fails comes back as the
+      tool's error, naming the worktree made.
+- [ ] **Refusals:** in a plain container's workspace, and with a branch that already exists,
+      the agent gets an error that says why.
+
 ## A new run and Tab
 
 A test pressed Tab and Shift+Tab in a terminal under the editor's root; the real keys, the new
