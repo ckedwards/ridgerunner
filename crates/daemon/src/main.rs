@@ -47,7 +47,7 @@ use std::{
 const REPLAY_BYTES: usize = 1024 * 1024;
 
 fn main() {
-    let build = proto::build_id(&std::fs::read("/proc/self/exe").expect("read own executable"));
+    let build = proto::build_id(&own_executable().expect("read own executable"));
     match std::env::args().nth(1).as_deref() {
         Some("serve") => serve(&build),
         Some("connect") | None => connect(&build),
@@ -65,6 +65,15 @@ fn main() {
 /// `XDG_RUNTIME_DIR`, which logind deletes when the user's last session on
 /// the host ends, taking the socket of a server that outlives it. Refused
 /// unless it is ours and private.
+/// This program's bytes, which name its build. On Linux through
+/// `/proc/self/exe`, which reads even after the file is replaced.
+fn own_executable() -> std::io::Result<Vec<u8>> {
+    #[cfg(target_os = "linux")]
+    return std::fs::read("/proc/self/exe");
+    #[cfg(not(target_os = "linux"))]
+    return std::fs::read(std::env::current_exe()?);
+}
+
 fn runtime_dir() -> PathBuf {
     use std::os::unix::fs::{MetadataExt, PermissionsExt};
     let uid = unsafe { libc::getuid() };
@@ -254,7 +263,10 @@ fn start_server(build: &str) {
         .open(runtime_dir().join(format!("ridged-{build}.log")))
         .map(Stdio::from)
         .unwrap_or_else(|_| Stdio::null());
+    #[cfg(target_os = "linux")]
     let exe = std::env::current_exe().unwrap_or_else(|_| "/proc/self/exe".into());
+    #[cfg(not(target_os = "linux"))]
+    let exe = std::env::current_exe().expect("find own executable");
     let mut command = Command::new(exe);
     command
         .arg("serve")
@@ -799,8 +811,9 @@ fn worktree_of(path: &str) -> Option<(String, String)> {
 /// The worktrees of a shell in `cwd`, started in `started`, beside its
 /// run's in `run`: none when `cwd` isn't in the run's repository.
 ///
-/// A folder removed since, as `/proc` names one, with " (deleted)" after
-/// it, is given as it was, for the app to place by the worktrees it knows.
+/// A folder removed since, as Linux's `/proc` names one, with " (deleted)"
+/// after it, is given as it was, for the app to place by the worktrees it
+/// knows.
 fn shell_worktrees(run: &str, started: &str, cwd: &str) -> Option<proto::ShellWorktrees> {
     let (run, repo) = worktree_of(run)?;
     let gone = |path: &str| !Path::new(path).exists();
@@ -997,24 +1010,61 @@ fn size(cols: u16, rows: u16) -> PtySize {
 
 #[allow(clippy::too_many_arguments)]
 /// The folder of a terminal's foreground process: the shell at its prompt,
-/// or the program it's running, Claude Code among them. Read from `/proc`,
-/// so none off Linux.
+/// or the program it's running, Claude Code among them.
 fn foreground_cwd(master: &dyn MasterPty) -> Option<String> {
-    let pid = master.process_group_leader()?;
-    let cwd = std::fs::read_link(format!("/proc/{pid}/cwd")).ok()?;
-    Some(cwd.to_string_lossy().into_owned())
+    process_cwd(master.process_group_leader()?)
 }
 
 /// The folder of a terminal's shell while it's at its prompt: when it's
 /// the foreground process, so what's typed goes to it. None while it runs a
-/// program, and off Linux.
+/// program.
 fn prompt_cwd(master: &dyn MasterPty, shell: Option<u32>) -> Option<String> {
     let pid = master.process_group_leader()?;
     if Some(pid as u32) != shell {
         return None;
     }
+    process_cwd(pid)
+}
+
+/// A process's current folder, from `/proc`.
+#[cfg(target_os = "linux")]
+fn process_cwd(pid: libc::pid_t) -> Option<String> {
     let cwd = std::fs::read_link(format!("/proc/{pid}/cwd")).ok()?;
     Some(cwd.to_string_lossy().into_owned())
+}
+
+/// A process's current folder, from the kernel's vnode info for it.
+#[cfg(target_os = "macos")]
+fn process_cwd(pid: libc::pid_t) -> Option<String> {
+    let mut info = std::mem::MaybeUninit::<libc::proc_vnodepathinfo>::zeroed();
+    let size = std::mem::size_of::<libc::proc_vnodepathinfo>() as libc::c_int;
+    // SAFETY: the buffer is a proc_vnodepathinfo of the size given.
+    let got = unsafe {
+        libc::proc_pidinfo(
+            pid,
+            libc::PROC_PIDVNODEPATHINFO,
+            0,
+            info.as_mut_ptr().cast(),
+            size,
+        )
+    };
+    if got != size {
+        return None;
+    }
+    // SAFETY: proc_pidinfo filled all of it.
+    let info = unsafe { info.assume_init() };
+    // libc spells MAXPATHLEN's path as 32 rows of 32 for its array limits.
+    let path = info.pvi_cdir.vip_path.as_flattened();
+    // SAFETY: c_char and u8 are the same size.
+    let path: &[u8] = unsafe { std::slice::from_raw_parts(path.as_ptr().cast(), path.len()) };
+    let path = std::ffi::CStr::from_bytes_until_nul(path).ok()?;
+    let path = path.to_str().ok()?;
+    (!path.is_empty()).then(|| path.to_string())
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+fn process_cwd(_pid: libc::pid_t) -> Option<String> {
+    None
 }
 
 /// The first of `folders` there is, else `/`.
