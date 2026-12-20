@@ -290,6 +290,9 @@ struct Session {
     writer: Mutex<Box<dyn Write + Send>>,
     master: Mutex<Box<dyn MasterPty + Send>>,
     killer: Mutex<Box<dyn ChildKiller + Send + Sync>>,
+    /// Its shell's, or the program's it became: the terminal's foreground
+    /// process while the shell is at its prompt.
+    pid: Option<u32>,
     state: Mutex<SessionState>,
 }
 
@@ -459,6 +462,27 @@ fn handle(
             let cwd = (server.sessions.lock().unwrap().get(&session).cloned())
                 .and_then(|s| foreground_cwd(&**s.master.lock().unwrap()));
             send(Event::SessionCwd { session, cwd });
+        }
+        Request::ShellWorktree { session, path } => {
+            let Some(s) = server.sessions.lock().unwrap().get(&session).cloned() else {
+                send(Event::ShellWorktree {
+                    session,
+                    path,
+                    worktrees: None,
+                });
+                return;
+            };
+            let started = s.state.lock().unwrap().cwd.clone();
+            let cwd = prompt_cwd(&**s.master.lock().unwrap(), s.pid);
+            let tx = tx.clone();
+            std::thread::spawn(move || {
+                let worktrees = cwd.and_then(|cwd| shell_worktrees(&path, &started, &cwd));
+                let _ = tx.send(Event::ShellWorktree {
+                    session,
+                    path,
+                    worktrees,
+                });
+            });
         }
         // Gone from the table at once, and no one told of its exit, so a
         // session opened next under the same name, as when the agent is
@@ -714,23 +738,40 @@ fn handle(
 /// repository as `started`: an agent moving into another worktree, or back.
 /// Elsewhere, or outside git, none.
 fn moved_worktree(started: &str, cwd: &str) -> Option<String> {
-    let place = |path: &str| {
-        let out = git(
-            path,
-            &[
-                "rev-parse",
-                "--path-format=absolute",
-                "--show-toplevel",
-                "--git-common-dir",
-            ],
-        )
-        .ok()?;
-        let mut lines = out.lines().map(str::to_string);
-        Some((lines.next()?, lines.next()?))
-    };
-    let (_, repo) = place(started)?;
-    let (top, common) = place(cwd)?;
+    let (_, repo) = worktree_of(started)?;
+    let (top, common) = worktree_of(cwd)?;
     (common == repo).then_some(top)
+}
+
+/// The top of the worktree `path` is in, and its repository's git
+/// directory, which its worktrees share.
+fn worktree_of(path: &str) -> Option<(String, String)> {
+    let out = git(
+        path,
+        &[
+            "rev-parse",
+            "--path-format=absolute",
+            "--show-toplevel",
+            "--git-common-dir",
+        ],
+    )
+    .ok()?;
+    let mut lines = out.lines().map(str::to_string);
+    Some((lines.next()?, lines.next()?))
+}
+
+/// The worktrees of a shell in `cwd`, started in `started`, beside its
+/// run's in `run`: none when `cwd` isn't in the run's repository.
+fn shell_worktrees(run: &str, started: &str, cwd: &str) -> Option<proto::ShellWorktrees> {
+    let (run, repo) = worktree_of(run)?;
+    let (now, common) = worktree_of(cwd)?;
+    if common != repo {
+        return None;
+    }
+    let started = worktree_of(started)
+        .filter(|(_, common)| *common == repo)
+        .map(|(top, _)| top);
+    Some(proto::ShellWorktrees { run, started, now })
 }
 
 /// The stack in `gh stack`'s file, `gh-stack` in the repository's git
@@ -909,6 +950,18 @@ fn foreground_cwd(master: &dyn MasterPty) -> Option<String> {
     Some(cwd.to_string_lossy().into_owned())
 }
 
+/// The folder of a terminal's shell while it's at its prompt: when it's
+/// the foreground process, so what's typed goes to it. None while it runs a
+/// program, and off Linux.
+fn prompt_cwd(master: &dyn MasterPty, shell: Option<u32>) -> Option<String> {
+    let pid = master.process_group_leader()?;
+    if Some(pid as u32) != shell {
+        return None;
+    }
+    let cwd = std::fs::read_link(format!("/proc/{pid}/cwd")).ok()?;
+    Some(cwd.to_string_lossy().into_owned())
+}
+
 fn pty_open(
     server: &Arc<Server>,
     client: u64,
@@ -973,6 +1026,7 @@ fn pty_open(
     let session = Arc::new(Session {
         writer: Mutex::new(pty.master.take_writer()?),
         killer: Mutex::new(child.clone_killer()),
+        pid: child.process_id(),
         master: Mutex::new(pty.master),
         state: Mutex::new(SessionState {
             replay: VecDeque::new(),
@@ -1854,6 +1908,43 @@ mod tests {
         assert_eq!(cwd.as_deref(), Some("/tmp"));
     }
 
+    /// The folder `prompt_cwd` gives for a terminal running `script`,
+    /// waiting until it's `/tmp` or five seconds have gone.
+    fn prompt_cwd_of(script: &str) -> Option<String> {
+        let pty = native_pty_system().openpty(size(80, 24)).unwrap();
+        let mut command = CommandBuilder::new("sh");
+        command.args(["-c", script]);
+        let mut child = pty.slave.spawn_command(command).unwrap();
+        let pid = child.process_id();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let (mut cwd, mut in_front) = (None, None);
+        while Instant::now() < deadline && cwd.as_deref() != Some("/tmp") {
+            std::thread::sleep(Duration::from_millis(20));
+            cwd = prompt_cwd(&*pty.master, pid);
+            // The program in front has moved too, so the test waited long
+            // enough to see it.
+            in_front = foreground_cwd(&*pty.master);
+            if cwd.is_none() && in_front.as_deref() == Some("/tmp") {
+                break;
+            }
+        }
+        let _ = child.kill();
+        assert_eq!(in_front.as_deref(), Some("/tmp"));
+        cwd
+    }
+
+    #[test]
+    fn a_shell_is_at_its_prompt_while_it_is_in_front() {
+        // The shell itself in front, as at its prompt.
+        assert_eq!(
+            prompt_cwd_of("cd /tmp && exec sleep 5").as_deref(),
+            Some("/tmp")
+        );
+        // A program it started in front, in a group of its own, as a shell
+        // with job control runs one.
+        assert_eq!(prompt_cwd_of("cd /tmp; set -m; sleep 5"), None);
+    }
+
     #[test]
     fn worktree_folders_are_one_name() {
         assert_eq!(worktree_folder("feat/cart-total"), "feat-cart-total");
@@ -2096,6 +2187,23 @@ mod tests {
         );
         // Outside git, or another repository: no move.
         assert_eq!(moved_worktree(repo, elsewhere.to_str().unwrap()), None);
+        // A shell started in the checkout, now in the other worktree, with
+        // the run in the checkout.
+        let repo_top = std::fs::canonicalize(repo).unwrap();
+        let repo_top = repo_top.to_str().unwrap();
+        assert_eq!(
+            shell_worktrees(repo, repo, &format!("{other}/src")),
+            Some(proto::ShellWorktrees {
+                run: repo_top.into(),
+                started: Some(repo_top.into()),
+                now: other.into(),
+            })
+        );
+        // A shell outside the run's repository: nothing to say.
+        assert_eq!(
+            shell_worktrees(repo, repo, elsewhere.to_str().unwrap()),
+            None
+        );
         std::fs::remove_dir_all(&root).unwrap();
     }
 

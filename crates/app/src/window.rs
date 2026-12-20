@@ -34,8 +34,8 @@ use crate::{
     terminal_link,
     theme::{self, Theme},
     workspace::{
-        AgentKind, AskedPullRequest, Attention, Credentials, Pending, Place as RunPlace, Run,
-        RunState, Start, Tab, Workspace, container_target,
+        AgentKind, AskedPullRequest, Attention, Behind, Credentials, Pending, Place as RunPlace,
+        Run, RunState, Start, Tab, Workspace, container_target,
     },
 };
 use add_workspace::AddWorkspace;
@@ -279,6 +279,18 @@ impl Root {
                     .timer(Duration::from_secs(10))
                     .await;
                 if this.update(cx, |r, cx| r.drop_idle_pages(cx)).is_err() {
+                    return;
+                }
+            }
+        })
+        .detach();
+        // Whether the shell on screen was left behind by its run.
+        cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor()
+                    .timer(Duration::from_millis(1500))
+                    .await;
+                if this.update(cx, |r, cx| r.ask_shell_behind(cx)).is_err() {
                     return;
                 }
             }
@@ -960,6 +972,51 @@ impl Root {
 
     fn workspace_by_id(&mut self, id: u64) -> Option<&mut Workspace> {
         self.workspaces.iter_mut().find(|ws| ws.id == id)
+    }
+
+    /// The run, of any workspace, with the shell tab `session`.
+    fn run_with_terminal(&mut self, session: &str) -> Option<&mut Run> {
+        (self.workspaces.iter_mut())
+            .flat_map(|ws| ws.runs.iter_mut())
+            .find(|r| r.has_terminal(session))
+    }
+
+    /// Asks where the shell on screen is, for its bar when the run has
+    /// moved on without it. Not for a run in a container, whose folders are
+    /// its own.
+    fn ask_shell_behind(&mut self, cx: &mut Context<Self>) {
+        if self.overview || (self.agent_open && self.agent_wide) {
+            return;
+        }
+        let Some(run) = self.workspaces.get(self.active).and_then(|ws| ws.run()) else {
+            return;
+        };
+        if run.showing_changes || run.place.container.is_some() {
+            return;
+        }
+        let Some(Tab::Terminal(tab)) = run.active() else {
+            return;
+        };
+        let (session, path, host) = (
+            tab.session.clone(),
+            run.path.clone(),
+            run.place.host.clone(),
+        );
+        let root = cx.weak_entity();
+        host.clone().update(cx, |h, _| {
+            h.shell_worktrees(session.clone(), path.clone(), move |worktrees, cx| {
+                let _ = root.update(cx, |this, cx| {
+                    let run = (this.workspaces.iter_mut())
+                        .flat_map(|ws| ws.runs.iter_mut())
+                        .find(|r| r.place.host == host && r.has_terminal(&session));
+                    if let Some(run) = run
+                        && run.shell_answered(&session, &path, worktrees)
+                    {
+                        cx.notify();
+                    }
+                });
+            })
+        });
     }
 
     /// Drops the hidden pages `memory::pages_to_drop` picks.
@@ -2792,7 +2849,15 @@ impl Root {
         };
         let content = match (run.showing_changes, run.active()) {
             (true, _) => div().size_full().child(run.changes.clone()),
-            (false, Some(Tab::Terminal(tab))) => div().size_full().child(tab.view.clone()),
+            (false, Some(Tab::Terminal(tab))) => div()
+                .size_full()
+                .flex()
+                .flex_col()
+                .children(
+                    run.left_behind(tab)
+                        .map(|b| behind_bar(&tab.session, b, &t, cx)),
+                )
+                .child(div().flex_1().min_h_0().child(tab.view.clone())),
             (false, Some(Tab::File { view, .. })) => div().size_full().children(view.clone()),
             (false, Some(Tab::Page { view: Some(v), .. } | Tab::Agent { view: Some(v), .. })) => {
                 match self.page_tabs.get(&v.entity_id()) {
@@ -3805,6 +3870,62 @@ impl Root {
 }
 
 /// A small "×" that closes something, without selecting what it sits on.
+/// Across the top of a shell left behind when its run moved: where it is
+/// and where the run went, with Follow, which takes it there, and × to hide
+/// it until the run moves again.
+fn behind_bar(session: &str, behind: &Behind, t: &Theme, cx: &mut Context<Root>) -> Div {
+    let (follow, hide) = (session.to_string(), session.to_string());
+    div()
+        .h(px(30.))
+        .flex_none()
+        .flex()
+        .items_center()
+        .gap(px(14.))
+        .px(px(12.))
+        .border_b_1()
+        .border_color(t.border)
+        .bg(t.chrome)
+        .text_size(px(12.))
+        .text_color(t.input)
+        .child(format!(
+            "This shell is still in {}; the run moved to {}.",
+            folder_name(&behind.home),
+            folder_name(&behind.run)
+        ))
+        .child(div().flex_1())
+        .child(
+            div()
+                .id("shell-follow")
+                .cursor_pointer()
+                .text_color(t.bright)
+                .hover(|s| s.text_color(t.input))
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    if let Some(run) = this.run_with_terminal(&follow) {
+                        run.follow(&follow, cx);
+                    }
+                    this.focus_active(window, cx);
+                    cx.notify();
+                }))
+                .child("Follow"),
+        )
+        .child(close_x(t, "shell-behind-hide".into()).on_click(cx.listener(
+            move |this, _, _, cx| {
+                if let Some(run) = this.run_with_terminal(&hide) {
+                    run.hide_behind(&hide);
+                }
+                cx.notify();
+            },
+        )))
+}
+
+/// A folder's name, the last part of its path.
+fn folder_name(path: &str) -> &str {
+    path.trim_end_matches('/')
+        .rsplit('/')
+        .next()
+        .unwrap_or(path)
+}
+
 fn close_x(t: &Theme, id: SharedString) -> Stateful<Div> {
     div()
         .id(id)

@@ -151,6 +151,7 @@ fn answer_key(event: &Event) -> Option<String> {
         Event::FileBytes { path, unless, .. } => format!("bytes {path}\0{unless:?}"),
         Event::FileFound { path, .. } => format!("find {path}"),
         Event::SessionCwd { session, .. } => format!("cwd {session}"),
+        Event::ShellWorktree { session, path, .. } => format!("shell worktree {session}\0{path}"),
         Event::FileWritten { path, .. } => format!("write {path}"),
         Event::PullRequest { path, .. } => format!("pr {path}"),
         Event::StackPullRequests { path, .. } => format!("stack prs {path}"),
@@ -579,6 +580,23 @@ impl Host {
         self.ask(key, Request::SessionCwd { session }, move |event, cx| {
             if let Event::SessionCwd { cwd, .. } = event {
                 then(cwd, cx)
+            }
+        });
+    }
+
+    /// The worktrees of the shell in `session` and of its run in `path`,
+    /// while the shell is at its prompt in the run's repository.
+    pub fn shell_worktrees(
+        &mut self,
+        session: String,
+        path: String,
+        then: impl FnOnce(Option<proto::ShellWorktrees>, &mut App) + 'static,
+    ) {
+        let key = format!("shell worktree {session}\0{path}");
+        let request = Request::ShellWorktree { session, path };
+        self.ask(key, request, move |event, cx| {
+            if let Event::ShellWorktree { worktrees, .. } = event {
+                then(worktrees, cx)
             }
         });
     }
@@ -1119,6 +1137,7 @@ impl Host {
             | Event::FileBytes { .. }
             | Event::FileFound { .. }
             | Event::SessionCwd { .. }
+            | Event::ShellWorktree { .. }
             | Event::FileWritten { .. }
             | Event::PullRequest { .. }
             | Event::StackPullRequests { .. }

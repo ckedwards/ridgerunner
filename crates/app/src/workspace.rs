@@ -9,7 +9,7 @@ use crate::link::{Hop, Target};
 use crate::state::{SavedKind, SavedPage, SavedRun, SavedTab, from_epoch, to_epoch};
 use browser::PageView;
 use gpui::{App, AppContext, Entity};
-use proto::{AgentState, Container, PullRequest};
+use proto::{AgentState, Container, PullRequest, ShellWorktrees};
 use serde::{Deserialize, Serialize};
 use std::time::Instant;
 use term::{Colors, TerminalView};
@@ -366,6 +366,41 @@ pub struct Terminal {
     pub view: Entity<TerminalView>,
     /// The name given it, over its title.
     pub name: Option<String>,
+    /// For a shell: the worktree it last followed its run to, by its top.
+    pub followed: Option<String>,
+    /// For a shell: the run's path its left-behind bar was hidden for.
+    pub hidden_for: Option<String>,
+    /// For a shell: left behind when its run moved, as last asked.
+    pub behind: Option<Behind>,
+}
+
+/// A shell left behind in its worktree when its run moved to another.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Behind {
+    /// The top of the worktree the shell is still in.
+    pub home: String,
+    /// The top of the run's worktree.
+    pub run: String,
+    /// The run's path when asked: the bar is for that move only.
+    pub path: String,
+}
+
+/// Whether a shell was left behind: it's at its prompt in the worktree it
+/// belongs to, the one it started in or last followed the run to, and the
+/// run, in `path`, is in another. Not once its bar's hidden for `path`, nor
+/// when the user took it somewhere else.
+fn left_behind(
+    worktrees: &ShellWorktrees,
+    followed: Option<&str>,
+    hidden_for: Option<&str>,
+    path: &str,
+) -> Option<Behind> {
+    let home = followed.or(worktrees.started.as_deref())?;
+    (worktrees.now == home && home != worktrees.run && hidden_for != Some(path)).then(|| Behind {
+        home: home.into(),
+        run: worktrees.run.clone(),
+        path: path.into(),
+    })
 }
 
 /// One of a run's tabs, after its files tab.
@@ -604,6 +639,7 @@ impl Workspace {
         }
         let agent = open(
             &place,
+            &place.cwd,
             &self.path,
             id,
             "agent",
@@ -736,8 +772,8 @@ impl Workspace {
             cx.new(|cx| ChangesView::new(host, path, cx))
         };
         view.update(cx, |v, cx| v.restore(Vec::new(), None, all_files, cx));
-        // Its terminals stay where they began, as the agent's conversation
-        // is kept by that folder, to resume it in.
+        // The agent's terminal stays where it began, as its conversation
+        // is kept by that folder, to resume it in; new shells start here.
         run.changes = view;
         run.path = worktree;
         true
@@ -1067,8 +1103,10 @@ impl Run {
         self.kind = kind;
         self.conversation = new_conversation();
         let command = kind.command(&self.conversation, None);
+        let cwd = self.place.cwd.clone();
         self.agent = open(
             &self.place,
+            &cwd,
             workspace,
             self.id,
             "agent",
@@ -1077,6 +1115,68 @@ impl Run {
             colors,
             cx,
         );
+    }
+
+    /// Where the run's shell `session` is, from [`Host::shell_worktrees`]
+    /// asked with the run's `path`: `true` when its bar changes.
+    pub fn shell_answered(
+        &mut self,
+        session: &str,
+        path: &str,
+        worktrees: Option<ShellWorktrees>,
+    ) -> bool {
+        if path != self.path {
+            return false;
+        }
+        let Some(tab) = self.terminal_mut(session) else {
+            return false;
+        };
+        let behind = worktrees.and_then(|w| {
+            left_behind(&w, tab.followed.as_deref(), tab.hidden_for.as_deref(), path)
+        });
+        let changed = tab.behind != behind;
+        tab.behind = behind;
+        changed
+    }
+
+    /// Takes the shell `session`, left behind, to the run's worktree.
+    pub fn follow(&mut self, session: &str, cx: &mut App) {
+        let path = self.path.clone();
+        let Some(tab) = self.terminal_mut(session) else {
+            return;
+        };
+        let Some(behind) = tab.behind.take() else {
+            return;
+        };
+        tab.followed = Some(behind.run);
+        let line = format!("cd {}", quote(&path));
+        tab.view.update(cx, |v, cx| v.send_message(&line, cx));
+    }
+
+    /// Hides the shell `session`'s left-behind bar until the run moves.
+    pub fn hide_behind(&mut self, session: &str) {
+        let path = self.path.clone();
+        if let Some(tab) = self.terminal_mut(session) {
+            tab.behind = None;
+            tab.hidden_for = Some(path);
+        }
+    }
+
+    fn terminal_mut(&mut self, session: &str) -> Option<&mut Terminal> {
+        self.tabs.iter_mut().find_map(|t| match t {
+            Tab::Terminal(t) if t.session == session => Some(t),
+            _ => None,
+        })
+    }
+
+    /// Whether `tab`, one of its shells, shows its left-behind bar: when it
+    /// was left behind by the run's last move.
+    pub fn left_behind<'a>(&self, tab: &'a Terminal) -> Option<&'a Behind> {
+        (tab.behind.as_ref()).filter(|b| b.path == self.path && self.place.container.is_none())
+    }
+
+    pub fn has_terminal(&self, session: &str) -> bool {
+        (self.tabs.iter()).any(|t| matches!(t, Tab::Terminal(t) if t.session == session))
     }
 
     fn add_shell(&mut self, workspace: &str, colors: Colors, cx: &mut App) {
@@ -1096,8 +1196,15 @@ impl Run {
     ) {
         self.next_shell = self.next_shell.max(n + 1);
         let name = format!("shell{n}");
+        // In the run's worktree, where it's gone since it began; a
+        // container's folders are its own, so there where it began.
+        let cwd = match self.place.container {
+            Some(_) => self.place.cwd.clone(),
+            None => self.path.clone(),
+        };
         let mut tab = open(
             &self.place,
+            &cwd,
             workspace,
             self.id,
             &name,
@@ -1188,10 +1295,13 @@ impl Run {
     }
 }
 
-/// A terminal at a run's place, named by workspace folder, run and terminal,
-/// so opening the app again attaches to the sessions `ridged` kept.
+/// A terminal at a run's place, in `cwd` there, named by workspace folder,
+/// run and terminal, so opening the app again attaches to the sessions
+/// `ridged` kept.
+#[allow(clippy::too_many_arguments)]
 fn open(
     place: &Place,
+    cwd: &str,
     workspace: &str,
     run: u32,
     what: &str,
@@ -1204,7 +1314,7 @@ fn open(
     let view = place.host.update(cx, |host, cx| {
         host.open_session(
             session.clone(),
-            place.cwd.clone(),
+            cwd.to_string(),
             command,
             place.env.clone(),
             attach_only,
@@ -1217,6 +1327,9 @@ fn open(
         session,
         view,
         name: None,
+        followed: None,
+        hidden_for: None,
+        behind: None,
     }
 }
 
@@ -1243,6 +1356,46 @@ mod tests {
         assert_eq!([0, 1, 2, 3].map(|i| moved(i, 1, 3)), [0, 3, 1, 2]);
         // d moved to the front: d a b c.
         assert_eq!([0, 1, 2, 3].map(|i| moved(i, 3, 0)), [1, 2, 3, 0]);
+    }
+
+    #[test]
+    fn a_shell_is_left_behind_only_where_it_belongs() {
+        let at = |started: Option<&str>, now: &str, run: &str| ShellWorktrees {
+            run: run.into(),
+            started: started.map(str::to_string),
+            now: now.into(),
+        };
+        let behind = |home: &str| {
+            Some(Behind {
+                home: home.into(),
+                run: "/r/b".into(),
+                path: "/r/b".into(),
+            })
+        };
+        // Started in a, still there, the run gone to b.
+        let moved = at(Some("/r/a"), "/r/a", "/r/b");
+        assert_eq!(left_behind(&moved, None, None, "/r/b"), behind("/r/a"));
+        // The run still in a.
+        let a = at(Some("/r/a"), "/r/a", "/r/a");
+        assert_eq!(left_behind(&a, None, None, "/r/a"), None);
+        // Taken elsewhere by the user: to c, or to b themselves.
+        let c = at(Some("/r/a"), "/r/c", "/r/b");
+        assert_eq!(left_behind(&c, None, None, "/r/b"), None);
+        let b = at(Some("/r/a"), "/r/b", "/r/b");
+        assert_eq!(left_behind(&b, None, None, "/r/b"), None);
+        // Followed to c, still there, the run gone on to b: it belongs to c.
+        assert_eq!(left_behind(&c, Some("/r/c"), None, "/r/b"), behind("/r/c"));
+        // Followed to c and back in a by hand: not where it belongs.
+        assert_eq!(left_behind(&moved, Some("/r/c"), None, "/r/b"), None);
+        // Hidden for this move, and back for the next.
+        assert_eq!(left_behind(&moved, None, Some("/r/b"), "/r/b"), None);
+        assert_eq!(
+            left_behind(&moved, None, Some("/r/c"), "/r/b"),
+            behind("/r/a")
+        );
+        // Started outside the run's repository, never followed.
+        let outside = at(None, "/r/a", "/r/b");
+        assert_eq!(left_behind(&outside, None, None, "/r/b"), None);
     }
 
     #[test]

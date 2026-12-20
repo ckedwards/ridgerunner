@@ -328,6 +328,15 @@ worktree and back, also across a restart. The rest needs clicks, GitHub or a rea
       in a real Claude Code session; a subagent working in another worktree doesn't.
 - [ ] **An unsaved edit** in the run when its agent moves: the run stays, and a notice says
       the agent moved.
+- [ ] **A new shell after the run moved** starts in the run's new worktree; the agent's
+      terminal, after a restart, still resumes where it began.
+- [ ] **A shell left behind:** with a shell open in the run's worktree and the agent moving to
+      another, a bar across the shell says "This shell is still in … ; the run moved to …"
+      within a second or two. Follow types the `cd` into the shell and the bar goes; × hides it
+      until the run moves again. Tests stood in for the shell's folder; the bar and its clicks
+      are untried.
+- [ ] **No bar when it makes no sense:** after a `cd` of your own out of the worktree, while a
+      program runs in the shell (`less`, `vim`), and in a run in a container.
 
 ## Restoring after a restart
 

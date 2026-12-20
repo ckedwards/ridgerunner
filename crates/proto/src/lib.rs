@@ -152,6 +152,12 @@ pub enum Request {
     SessionCwd {
         session: String,
     },
+    /// Where a shell is beside its run, in `path`: whether it was left
+    /// behind in another worktree when the run moved.
+    ShellWorktree {
+        session: String,
+        path: String,
+    },
     /// How many uncommitted changes the checkout or worktree at `path` has,
     /// untracked files among them.
     Dirty {
@@ -239,6 +245,17 @@ pub enum StackMove {
     /// `gh stack init`. Its trunk is `base` if given and there, else the
     /// branch Branch mode compares with.
     Start { base: Option<String>, name: String },
+}
+
+/// A shell's worktrees and its run's, by their tops, all of one repository.
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
+pub struct ShellWorktrees {
+    /// The run's: the one its `path` is in.
+    pub run: String,
+    /// The one the shell started in, if of the run's repository.
+    pub started: Option<String>,
+    /// The one the shell is in now.
+    pub now: String,
 }
 
 /// A branch's stack, as `gh stack` keeps it.
@@ -388,6 +405,13 @@ pub enum Event {
     SessionCwd {
         session: String,
         cwd: Option<String>,
+    },
+    /// None unless the shell is at its prompt, in a worktree of the
+    /// repository of the run's `path`.
+    ShellWorktree {
+        session: String,
+        path: String,
+        worktrees: Option<ShellWorktrees>,
     },
     /// The branch's pull request; none if it has none.
     PullRequest {

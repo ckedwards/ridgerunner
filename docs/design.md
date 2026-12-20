@@ -916,8 +916,17 @@ many worktrees don't move it.
   another worktree of the repository, at that worktree's top. A folder outside every worktree
   of the repository doesn't move it.
 - **Kept with the layout,** so a restart reopens the run on the worktree it had moved to.
-- **Its terminals start where the run began,** the agent's and its shells: Claude Code keeps a
-  conversation by the folder it began in, and the agent is resumed there.
+- **The agent's terminal starts where the run began:** Claude Code keeps a conversation by the
+  folder it began in, and the agent is resumed there.
+- **New shells start in the run's worktree,** where it's gone since it began; in a container,
+  where the run began, as its folders are the container's.
+- **A shell left behind says so:** a shell belongs to the worktree it started in, or the one it
+  last followed the run to. While it's at its prompt in that worktree and the run is in
+  another, a bar across the top of its tab says so ("This shell is still in feat-a; the run
+  moved to feat-b."), with Follow, which types `cd` to the run's worktree and Enter into the
+  shell, and × to hide it until the run moves again. No bar once the user has taken the
+  shell somewhere else, while a program runs in it, where typing would go to the program, or
+  in a container.
 - **Not for a run in a container yet:** its agent's folders are the container's, and the run's
   files are read on the workspace's host.
 - **Not with unsaved edits:** a file the run has open with unsaved edits belongs to the
@@ -1439,6 +1448,8 @@ one 908-byte version from January 2021, a library only, with no command and no r
 | 2026-12-20 | An image Ctrl+clicked in a terminal opens in its file tab, the files tab's in the worktree, now that a file tab shows pictures from any host. Replaces its page tab, which only showed on this machine |
 | 2026-12-20 | A Ctrl+click on a path that names no file says so in a note by the pointer, which fades after two seconds. Picked from mockups over the note in the terminal's corner. Rejected: marking every word that looks like a path on hover, which marks branch names and versions, and the window's notice bar, too heavy for a missed click |
 | 2026-12-20 | GitHub Copilot's CLI is a second agent beside Claude Code. The default is asked at the first launch and kept in settings; the new-run dialog picks it per run; the agent's bar switches a run's agent, which ends its conversation, as there's no handoff. Each agent shows its mark, and one a host doesn't have is grayed out |
+| 2026-12-20 | New shells start in the run's worktree once it has moved, and the agent's terminal where the run began, as only the agent's conversation is kept by its folder; a container run's shells stay where it began. Reverses: all of a run's terminals starting where it began |
+| 2026-12-20 | A shell left behind in the worktree it belongs to, the one it started in or last followed to, gets a bar with Follow, which types the `cd`, and ×, which hides it until the run moves again; only while the shell is at its prompt there, so not after the user's own `cd` elsewhere or while a program runs, and not in a container |
 
 ## References
 
