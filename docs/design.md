@@ -253,8 +253,8 @@ It opens a dialog of two pages. The agent can start one too, as in
    signs in itself, and whether to forward the host's SSH agent and share its `gh` sign-in. The answers
    start from the defaults in settings: sign-in shared, the SSH agent on, `gh` off.
 
-A new run opens on its files tab, with its agent and no shell; the "+" at the end of its tabs,
-or Ctrl+Shift+T, opens one.
+A new run opens on its files tab, with its agent and no shell; the "+" at the end of its tabs
+opens a menu of a shell (Ctrl+Shift+T) or a page ([Pages](#pages)).
 
 - **A new worktree in a devcontainer workspace** gets a container of its own, as in
   [Containers](#containers).
@@ -299,7 +299,8 @@ machine or the daemon restarts, the app reopens everything as it was:
 - **Layout:** the workspaces, their runs and tabs (shells, and files by their path, with the
   names given them), the files tab's open files, the one shown and its tree's mode, which tab
   is shown, when each run was last looked at, the agent's pane (collapsed, sidebar or wide), the panes' sizes, and each
-  browser tab's page. They are kept in a state file (`$XDG_STATE_HOME/ridgerunner/state.json`, or under
+  browser tab's page, with where it was scrolled, its zoom and size and whether the agent may
+  use it, the agent's page among them. They are kept in a state file (`$XDG_STATE_HOME/ridgerunner/state.json`, or under
   `~/Library/Application Support/Ridgerunner` on macOS), with the places added before. A run
   keeps the id that names its sessions, so a launch attaches to the sessions `ridged` kept.
 - **Saving:** the state file is written half a second after any change, and when the window
@@ -523,8 +524,9 @@ to check a page it is building, or read one it needs.
   puts a small shim in its place, which hands the session to the app, so the agent's pages are
   views in a host process of their own that the app draws. The tools speak WebDriver, and
   WebDriver BiDi for the console.
-- **A separate profile:** tabs the agent drives have no GitHub sign-in, so it cannot approve,
-  comment or merge as the user. Pull request tabs keep the user's session. A separate host is
+- **A separate profile:** the agent's own page has no GitHub sign-in, so it cannot approve,
+  comment or merge as the user there. Pull request tabs keep the user's session, and the agent
+  acts in one only when the user hands it over. A separate host is
   needed anyway: every view in a host becomes a WebDriver window.
 - **Remote workspaces:** a page served inside one is out of the browser's reach until port
   forwarding, which comes after 1.0.
@@ -544,9 +546,18 @@ How it's built:
   of its own, started with its first call, and its session: a WebDriver holds one session at a
   time, as the standard has it for an endpoint, and refuses a second.
 - **The agent's page is a tab of its run,** titled "agent · " and its title. It appears without
-  taking the screen, stays alive while hidden, since WebDriver needs its window, and isn't
-  restored after a restart. Closing it ends the session and its WebDriver; the next call starts
-  others.
+  taking the screen, and stays alive while hidden, since WebDriver needs its window. A restart
+  brings it back as a tab with its address, loaded when it's shown or the agent next uses the
+  browser, in a new session. Closing it ends the session and its WebDriver; the next call
+  starts others.
+- **A page the user hands over:** the browser tools take a tab, numbered as `run` lists them,
+  and work in the agent's own page without one. They click, type, take screenshots and read
+  the console in one of the user's pages only while its "Let the agent use this page" is on
+  ([Pages](#pages)); otherwise they refuse, saying the user can turn it on. There the agent
+  acts with the user's sign-ins, GitHub's among them: the user chose to hand the page over, and
+  can see it's handed over and take it back. These pages aren't WebDriver's: the tools reach
+  them through the host, by evaluating scripts to find elements, sending the mouse and keys to
+  click and type, and its snapshots for screenshots.
 
 ### The agent sees its run
 
@@ -566,9 +577,8 @@ The agent is always beside the run, so it can see what is going on in it: when t
     title and selection; or a page's title and URL.
   - `terminal`: a terminal tab's text, its screen and scrollback as plain text, the last 200
     lines unless asked for more.
-  - `page`: a browser tab's URL, title and text, the pull request's among them. Read only: the
-    agent clicks and types only in its own page, so it still can't act as the user on GitHub. A
-    tab not loaded since a restart says so and gives its URL, rather than being loaded for it.
+  - `page`: a browser tab's URL, title and text, the pull request's among them. A tab not
+    loaded since a restart says so and gives its URL, rather than being loaded for it.
 - **When to look is in the server's instructions,** which the agent reads once as it starts:
   that "this", "here" or "that error" most likely mean what's on the user's screen.
 - **The agent's own terminal is left out:** it has its conversation already.
@@ -695,6 +705,53 @@ One toggle, three comparisons:
   row of tabs for open files: the window has enough rows.
 - **On the workspace's host,** even for a run in a container: the worktree is the same folder,
   and git on the host reaches it as quickly.
+
+## Pages
+
+A page tab is a browser page of the run's: the pull request, a page the app or the agent
+opened, or one typed in. Each has a bar over it, after VS Code's integrated browser, kept to
+what checking a page needs. Markdown rendered through Ladybird has no bar; the agent's page has
+one, with no agent toggle, as it's the agent's already.
+
+```
+ ←  →  ⟳  │ ▣ http://localhost:5173/dashboard          │ 390 × 844   ▭▯  🤖  ⋯
+```
+
+- **Back, forward and reload:** gray when there's nowhere to go. Reload turns into Stop while
+  the page loads, with a thin moving line under the bar. Alt+← and Alt+→, the mouse's own back
+  and forward buttons, and F5 work too; Ctrl+Shift+R and Shift-clicking reload without the
+  cache.
+- **The address:** the page's favicon and address, in the app's text field. Ctrl+L selects it,
+  Enter loads what's typed, Esc puts the page's address back. An address with no scheme gets
+  `http://` for this machine (`localhost`, `127.0.0.1`, `[::1]`, `0.0.0.0`) and `https://`
+  otherwise. No searching from it: it isn't a general-purpose browser.
+- **Zoom:** Ctrl+=, Ctrl+- and Ctrl+0, through Ladybird's own zoom. A chip on the bar shows the
+  zoom while it isn't 100%, and clicking it goes back.
+- **Page size:** the page fits its tab, or is forced to a size: Phone 390 × 844, Tablet 820 ×
+  1180, Laptop 1280 × 800, Desktop 1920 × 1080, or one typed, with Rotate to swap them. A forced
+  size is centered in the tab and, when bigger than it, drawn smaller to fit, never cropped,
+  with its size and scale under it. Ladybird lays the page out at that size and draws it at the
+  smaller scale, so it stays sharp. A chip shows the size while forced, and clicking it goes
+  back to fitting. Only the size changes: the user agent and touch input stay a desktop
+  browser's.
+- **The link under the pointer** shows its address in the page's bottom-left corner.
+- **Let the agent use this page:** a toggle on the bar, per tab, off at first; as in
+  [The agent and the browser](#the-agent-and-the-browser). While it's on, the toggle is lit,
+  the tab carries the same mark, pulsing while the agent acts there, and the page has an
+  accent edge. Clicking the lit toggle takes the page back.
+- **The ⋯ menu:** Find in page (Ctrl+F), zoom out and in, reload without the cache, copy the
+  address, and open the page in the system's browser, for what Ladybird can't do yet.
+- **Find in page:** a box over the page's top right corner, with the matches counted, Enter and
+  Shift+Enter for the next and previous, and Esc to close, through Ladybird's own find.
+- **A new page:** the "+" at the end of the run's tabs opens a menu, Shell (Ctrl+Shift+T) or
+  Page (Ctrl+Shift+B), which opens a blank page tab with its address field ready.
+- **Kept with the layout:** each page tab's address, where it was scrolled, its zoom, its
+  forced size and whether the agent may use it. Not its back and forward, which Ladybird can't
+  be given back, nor what was typed into its forms.
+
+Left out: developer tools, which Ladybird serves only to a separate client; a history,
+bookmarks, and searching from the address; picking an element to send to the agent, which can
+read the page through `viewing` and `page` already; clearing a site's data.
 
 ## Pull requests
 
@@ -1300,6 +1357,13 @@ one 908-byte version from January 2021, a library only, with no command and no r
 | 2026-12-19 | The state file is written half a second after any change, and when the window closes or the app quits, in place of after some actions and when the window lost focus, which missed closing and opening shells and the files tab. A logout's SIGTERM skips gpui's quit handlers, so the save after each change is what covers it |
 | 2026-12-19 | A state file that doesn't read is moved aside as `state.json.bad-<time>`, in place of being written over by the launch's save. A saved workspace that doesn't read, or whose target doesn't, is kept in the file as it was, in place of being dropped. The fields that say what a workspace or a run is have no default, so a renamed one fails to read and is kept, where a default would read it as empty and lose it |
 | 2026-12-19 | Each run's agent page has a WebDriver of its own, ended with its tab, in place of one WebDriver for every run: Ladybird's WebDriver holds one session at a time, so a second run's agent was refused with "There is already an active HTTP session" |
+| 2026-12-19 | The agent's page is restored after a restart, as a tab with its address, loaded when shown or at the agent's next call, in place of being dropped; a restart is to lose as little as it can |
+| 2026-12-19 | Page tabs have a bar after VS Code's integrated browser: back, forward, reload or stop, the address, the zoom and forced size as chips, the agent toggle and a ⋯ menu with find, zoom, a reload without the cache, copying the address and opening in the system's browser. Picked from mockups over everything on the bar |
+| 2026-12-19 | A page can be forced to a phone's, a tablet's, a laptop's or a desktop's size, or one typed, drawn smaller to fit its tab; only the size changes, not the user agent or touch |
+| 2026-12-19 | The user can hand any of the run's pages to the agent, the pull request's among them, by a toggle on its bar; the agent clicks and types there with the user's sign-ins. In place of the agent acting only in its own page. Rejected: the agent driving any page unasked, and sending the page's address to the agent's own page, which has none of its sign-in or state |
+| 2026-12-19 | A handed-over page shows it by the lit toggle, a mark on its tab and an accent edge round the page. Rejected after a mockup: a strip under the bar saying so |
+| 2026-12-19 | The run's "+" opens a menu of Shell and Page, so a page can be opened by its address; Page is Ctrl+Shift+B, as Ctrl+Shift+N starts a run |
+| 2026-12-19 | A page tab keeps its address, scroll, zoom, size and agent toggle across a restart, not its back and forward history |
 
 ## References
 
