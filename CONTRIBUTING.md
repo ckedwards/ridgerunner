@@ -14,6 +14,7 @@ It points git at `.githooks` (`git config core.hooksPath .githooks`). The settin
 |---|---|
 | `commit-msg` | The message, against the rules below (`scripts/commit-lint.sh`) |
 | `pre-commit` | What's staged: no secrets, pinned workflow actions, and the Rust's layout |
+| `post-checkout` | Nothing: it seeds a new worktree's `target/` with a copy-on-write clone of the main checkout's (leaving out `target/dev/`), so its first build reuses the dependencies. It does nothing on a filesystem without clones |
 
 There's no CI yet, so for now the hooks are the only checks that run by themselves.
 

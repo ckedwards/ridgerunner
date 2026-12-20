@@ -1,0 +1,38 @@
+#!/bin/sh
+# Seeds a new worktree's target/ from the main checkout's, so its first build
+# reuses the dependencies (the libghostty Zig build among them) rather than
+# building all of them again. The copy is a copy-on-write clone (btrfs, XFS):
+# it takes seconds and no disk space until files change. Cargo rebuilds what
+# doesn't match, so a copy taken while the main checkout builds is still safe.
+#
+# Does nothing on a filesystem without clones, when CARGO_TARGET_DIR is set
+# (the worktrees share one target then), or when target/ is already there.
+
+# git worktree add (and git clone) pass an all-zero previous HEAD
+case $1 in *[!0]*) exit 0 ;; esac
+[ -n "$CARGO_TARGET_DIR" ] && exit 0
+
+here=$(git rev-parse --show-toplevel) || exit 0
+main=$(dirname "$(git rev-parse --path-format=absolute --git-common-dir)") || exit 0
+[ "$here" != "$main" ] && [ -d "$main/target" ] && [ ! -e "$here/target" ] || exit 0
+
+# try one file first, so a filesystem without clones costs nothing
+probe="$here/.target-reflink-probe"
+if ! cp --reflink=always "$main/target/CACHEDIR.TAG" "$probe" 2>/dev/null; then
+  rm -f "$probe"
+  exit 0
+fi
+rm -f "$probe"
+
+# copy under another name and rename, so a build never sees half a target/;
+# target/dev/ is the main checkout's own scripts/dev.sh state, so it stays behind
+if mkdir "$here/target.seeding" &&
+  find "$main/target" -mindepth 1 -maxdepth 1 ! -name dev \
+    -exec cp -a --reflink=always -t "$here/target.seeding" {} + 2>/dev/null &&
+  mv "$here/target.seeding" "$here/target"; then
+  echo "post-checkout: seeded target/ from $main/target" >&2
+else
+  rm -rf "$here/target.seeding"
+  echo "post-checkout: couldn't seed target/ from $main/target; the first build starts cold" >&2
+fi
+exit 0
