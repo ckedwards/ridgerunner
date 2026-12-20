@@ -110,16 +110,16 @@ pub enum Request {
     PullRequest {
         path: String,
     },
-    /// An agent's browser tool, from `ridged mcp` in its session: for the
-    /// app attached to the session, which drives the browser.
-    BrowserCall {
+    /// An agent's tool, from `ridged mcp` in its session: for the app
+    /// attached to the session, which drives the browser and sees the run.
+    ToolCall {
         session: String,
         tool: String,
         /// The tool's arguments, as JSON.
         arguments: String,
     },
-    /// The app's answer to [`Event::BrowserCall`] `call`.
-    BrowserAnswer {
+    /// The app's answer to [`Event::ToolCall`] `call`.
+    ToolAnswer {
         call: u64,
         result: Result<Vec<ToolContent>, String>,
     },
@@ -352,15 +352,15 @@ pub enum Event {
         path: String,
         result: Result<Option<PullRequest>, String>,
     },
-    /// An agent's browser tool, for the app to run and answer by `call`.
-    BrowserCall {
+    /// An agent's tool, for the app to run and answer by `call`.
+    ToolCall {
         session: String,
         call: u64,
         tool: String,
         arguments: String,
     },
-    /// The answer to a [`Request::BrowserCall`], for `ridged mcp`.
-    BrowserAnswer {
+    /// The answer to a [`Request::ToolCall`], for `ridged mcp`.
+    ToolAnswer {
         result: Result<Vec<ToolContent>, String>,
     },
     /// A `WriteFile` done, with the file's new digest, or refused.
@@ -544,7 +544,7 @@ pub struct Place {
     pub devcontainer: bool,
 }
 
-/// What a browser tool gives back: text, or a PNG, in base64.
+/// What an agent's tool gives back: text, or a PNG, in base64.
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
 pub enum ToolContent {
     Text(String),

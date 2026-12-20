@@ -123,7 +123,11 @@ pub(super) fn branch_base(ws: &Workspace, path: &str, cx: &App) -> Option<String
 }
 
 /// The pull request of the branch checked out at `path`, as last asked.
-fn shown_pull_request<'a>(ws: &'a Workspace, path: &str, cx: &App) -> Option<&'a PullRequest> {
+pub(super) fn shown_pull_request<'a>(
+    ws: &'a Workspace,
+    path: &str,
+    cx: &App,
+) -> Option<&'a PullRequest> {
     let branch = ws.host.read(cx).branch(path);
     (ws.pull_requests.get(path))
         .filter(|asked| asked.branch.as_deref() == branch)

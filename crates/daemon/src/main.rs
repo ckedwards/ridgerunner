@@ -545,7 +545,7 @@ fn handle(
                 });
             });
         }
-        Request::BrowserCall {
+        Request::ToolCall {
             session,
             tool,
             arguments,
@@ -553,14 +553,14 @@ fn handle(
             let app = (server.sessions.lock().unwrap().get(&session).cloned())
                 .and_then(|s| s.state.lock().unwrap().attached.clone());
             let Some((_, app)) = app else {
-                let text = "Ridgerunner isn't showing this run: open the app to use the browser.";
-                return send(Event::BrowserAnswer {
+                let text = "Ridgerunner isn't showing this run: open the app to use these tools.";
+                return send(Event::ToolAnswer {
                     result: Err(text.into()),
                 });
             };
             let call = server.next_call.fetch_add(1, Ordering::Relaxed);
             server.calls.lock().unwrap().insert(call, tx.clone());
-            let event = Event::BrowserCall {
+            let event = Event::ToolCall {
                 session,
                 call,
                 tool,
@@ -568,14 +568,14 @@ fn handle(
             };
             if app.send(event).is_err() {
                 server.calls.lock().unwrap().remove(&call);
-                send(Event::BrowserAnswer {
+                send(Event::ToolAnswer {
                     result: Err("Ridgerunner went away".into()),
                 });
             }
         }
-        Request::BrowserAnswer { call, result } => {
+        Request::ToolAnswer { call, result } => {
             if let Some(waiting) = server.calls.lock().unwrap().remove(&call) {
-                let _ = waiting.send(Event::BrowserAnswer { result });
+                let _ = waiting.send(Event::ToolAnswer { result });
             }
         }
         Request::AgentState {

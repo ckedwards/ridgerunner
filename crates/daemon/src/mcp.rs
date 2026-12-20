@@ -1,10 +1,12 @@
-//! `ridged mcp`: the agent's browser tools, as an MCP server over stdio.
+//! `ridged mcp`: the agent's tools, as an MCP server over stdio: a browser
+//! page of its own, and a view of its run.
 //!
 //! The agent starts it in its session. Each tool call goes to the server,
 //! which hands it to the app attached to the session; the app drives a page
-//! in Ladybird, shown in a tab of the run, and its answer comes back the same
-//! way. So the tools work wherever the agent runs, on this machine, over SSH
-//! or in a container, while the browser stays with the app.
+//! in Ladybird, shown in a tab of the run, or reads the run as it draws it,
+//! and its answer comes back the same way. So the tools work wherever the
+//! agent runs, on this machine, over SSH or in a container, while the
+//! browser and the run stay with the app.
 
 use proto::{Event, Request, ToolContent, read_frame, write_frame};
 use serde_json::{Value, json};
@@ -16,13 +18,59 @@ use std::time::Duration;
 /// How long a tool waits for the app before giving up.
 const ANSWER_WAIT: Duration = Duration::from_secs(120);
 
+/// What the agent is told when it starts: what the tools are for, and when
+/// to look at the run.
+const INSTRUCTIONS: &str = "You run inside Ridgerunner, beside the user's run: \
+the worktree you work in, with its tabs of files, terminals and browser pages. \
+These tools let you see that run as the user does, and give you a browser page of your own. \
+When the user says \"this\", \"here\", \"that error\" or the like without saying what, \
+they most likely mean what's on their screen: look with `viewing` first, \
+then `terminal` or `page` for the tab it names. \
+`run` gives the run's branch, stack, pull request and tabs. \
+Look only when it helps with what the user asked.";
+
 /// The tools, as MCP lists them.
 fn tools() -> Value {
     let selector = json!({
         "type": "string",
         "description": "A CSS selector for the element, such as `#submit` or `form input[name=q]`."
     });
+    let tab = json!({
+        "type": "integer",
+        "description": "The tab's number, as `run` lists the run's tabs."
+    });
     json!([
+        {
+            "name": "run",
+            "description": "Describes your run in Ridgerunner: its folder, branch, place in its stack, pull request with its review and checks, and its tabs, numbered, with the one the user has shown and whether the run is on their screen.",
+            "inputSchema": {"type": "object", "properties": {}}
+        },
+        {
+            "name": "viewing",
+            "description": "What the user is looking at in your run: a file, or its diff and what against, with the lines on screen and the selection and its text; or a terminal's title and selection; or a browser page's title and URL. Look here first when the user says \"this\" or \"here\" without saying what.",
+            "inputSchema": {"type": "object", "properties": {}}
+        },
+        {
+            "name": "terminal",
+            "description": "Reads a terminal tab of your run, such as a shell running a dev server or tests: its screen and scrollback as plain text, the last 200 lines unless `lines` asks for more.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "tab": tab,
+                    "lines": {"type": "integer", "description": "How many of its last lines to read: 200 if not given."}
+                },
+                "required": ["tab"]
+            }
+        },
+        {
+            "name": "page",
+            "description": "Reads a browser tab of your run, such as its pull request on GitHub: its URL, title and visible text. Only reads: the user's pages can't be clicked or typed into. Pages are the user's, signed in as them.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {"tab": tab},
+                "required": ["tab"]
+            }
+        },
         {
             "name": "open",
             "description": "Opens a URL in your browser page, a tab of your run that the user can see, and waits for it to load. The browser runs on the user's machine with the app, not where you run, and has its own profile: no sign-ins.",
@@ -114,8 +162,8 @@ fn answer(
         "initialize" => Ok(json!({
             "protocolVersion": params["protocolVersion"].as_str().unwrap_or("2025-06-18"),
             "capabilities": {"tools": {}},
-            "serverInfo": {"name": "ridgerunner-browser", "version": env!("CARGO_PKG_VERSION")},
-            "instructions": "A browser page of your own, shown to the user in a tab of your run: to check a page you are building, or read one you need."
+            "serverInfo": {"name": "ridgerunner", "version": env!("CARGO_PKG_VERSION")},
+            "instructions": INSTRUCTIONS
         })),
         "ping" => Ok(json!({})),
         "tools/list" => Ok(json!({"tools": tools()})),
@@ -151,7 +199,7 @@ fn call(
     let mut stream = UnixStream::connect(socket)
         .map_err(|e| format!("Ridgerunner's server isn't running here: {e}"))?;
     let _ = stream.set_read_timeout(Some(ANSWER_WAIT));
-    let request = Request::BrowserCall {
+    let request = Request::ToolCall {
         session: session.to_string(),
         tool,
         arguments,
@@ -159,7 +207,7 @@ fn call(
     write_frame(&mut stream, &request).map_err(|e| e.to_string())?;
     loop {
         match read_frame::<Event>(&mut stream) {
-            Ok(Some(Event::BrowserAnswer { result })) => return result,
+            Ok(Some(Event::ToolAnswer { result })) => return result,
             Ok(Some(_)) => continue,
             Ok(None) => return Err("Ridgerunner's server closed the connection".into()),
             Err(e) => return Err(format!("No answer from Ridgerunner: {e}")),
@@ -189,7 +237,18 @@ mod tests {
             .collect();
         assert_eq!(
             names,
-            ["open", "read", "screenshot", "click", "type", "console"]
+            [
+                "run",
+                "viewing",
+                "terminal",
+                "page",
+                "open",
+                "read",
+                "screenshot",
+                "click",
+                "type",
+                "console"
+            ]
         );
 
         // Outside a session, a call says so rather than failing the agent.

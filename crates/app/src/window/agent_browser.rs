@@ -18,7 +18,7 @@ use std::os::unix::net::UnixStream;
 use std::sync::Arc;
 
 /// The most page text a read gives back.
-const READ_CHARS: usize = 40_000;
+pub(super) const READ_CHARS: usize = 40_000;
 
 #[derive(Default)]
 pub(super) struct AgentBrowser {
@@ -47,10 +47,10 @@ impl Root {
     pub(super) fn browser_call(
         &mut self,
         host: Entity<Host>,
-        call: &BrowserCall,
+        call: &ToolCall,
         cx: &mut Context<Self>,
     ) {
-        let BrowserCall {
+        let ToolCall {
             session,
             call,
             tool,
@@ -60,7 +60,7 @@ impl Root {
             (self.workspaces.iter()).any(|ws| ws.runs.iter().any(|r| r.agent.session == *session));
         if !known {
             let error = "This agent's run isn't open in Ridgerunner.".to_string();
-            return host.read(cx).answer_browser(*call, Err(error));
+            return host.read(cx).answer_tool(*call, Err(error));
         }
         let page = self.agent_browser.runs.entry(session.clone()).or_default();
         let alive = page.page.as_ref().is_some_and(|p| p.upgrade().is_some());
@@ -123,7 +123,7 @@ impl Root {
         page.starting = false;
         for (host, call, ..) in std::mem::take(&mut page.waiting) {
             let error = format!("The browser didn't start: {error}");
-            host.read(cx).answer_browser(call, Err(error));
+            host.read(cx).answer_tool(call, Err(error));
         }
     }
 
@@ -215,7 +215,7 @@ fn run_tool(
     });
     cx.spawn(async move |_, cx| {
         let result = result.await;
-        let _ = host.read_with(cx, |host, _| host.answer_browser(call, result));
+        let _ = host.read_with(cx, |host, _| host.answer_tool(call, result));
     })
     .detach();
 }

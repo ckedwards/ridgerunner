@@ -544,6 +544,51 @@ impl FileView {
         self.dirty
     }
 
+    /// What of it is on screen, for the agent: the file, the lines shown and
+    /// the selection, with its text, by line number from 1.
+    pub fn viewing(&self, cx: &App) -> String {
+        let mut out = format!("The file {}", self.path);
+        if self.dirty {
+            out.push_str(", with edits not saved");
+        }
+        if self.rendered == Some(true) {
+            out.push_str(", shown as rendered markdown");
+            return out;
+        }
+        let e = self.editor.read(cx);
+        let text = e.value();
+        let line_of = |offset: usize| {
+            let offset = offset.min(text.len());
+            text.as_bytes()[..offset]
+                .iter()
+                .filter(|b| **b == b'\n')
+                .count()
+                + 1
+        };
+        let lines = text.lines().count().max(1);
+        // Rows are lines: the editor doesn't wrap them.
+        if let Some(rows) = e.visible_row_range() {
+            let last = rows.end.min(lines).max(rows.start + 1);
+            out.push_str(&format!(
+                "\nLines {}–{last} of {lines} on screen",
+                rows.start + 1
+            ));
+        }
+        let selected = e.selected_range();
+        if selected.is_empty() {
+            out.push_str(&format!("\nCursor on line {}", line_of(selected.start)));
+        } else {
+            let (first, last) = (line_of(selected.start), line_of(selected.end));
+            let lines = match first == last {
+                true => format!("line {first}"),
+                false => format!("lines {first}–{last}"),
+            };
+            let chosen = text.get(selected.clone()).unwrap_or_default();
+            out.push_str(&format!("\nSelected, {lines}:\n{chosen}"));
+        }
+        out
+    }
+
     fn read(&mut self, cx: &mut Context<Self>) {
         let view = cx.entity().downgrade();
         self.host.update(cx, |h, _| {

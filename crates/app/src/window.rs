@@ -14,6 +14,7 @@
 
 mod add_workspace;
 mod agent_browser;
+mod run_tools;
 mod settings;
 mod stack;
 
@@ -22,7 +23,7 @@ use crate::{
     attention::{self, Sound},
     changes::{ChangesView, FilesEvent},
     field::{self, Field},
-    host::{AgentChanged, AgentMoved, Branches, BrowserCall, ConversationChanged, Host},
+    host::{AgentChanged, AgentMoved, Branches, ConversationChanged, Host, ToolCall},
     link::{Daemon, Target, parse_place},
     look,
     split::{self, AgentEdge, Sizes},
@@ -381,8 +382,8 @@ impl Root {
             this.conversation_changed(host, ev, cx)
         })
         .detach();
-        cx.subscribe(&host, |this, host, ev: &BrowserCall, cx| {
-            this.browser_call(host, ev, cx)
+        cx.subscribe(&host, |this, host, ev: &ToolCall, cx| {
+            this.tool_call(host, ev, cx)
         })
         .detach();
         cx.subscribe(&host, |this, host, ev: &AgentMoved, cx| {

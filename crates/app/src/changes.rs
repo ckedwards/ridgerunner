@@ -317,6 +317,68 @@ impl ChangesView {
         }
     }
 
+    /// What it shows, for the agent: the file, or its diff and what against,
+    /// with the lines on screen.
+    pub fn viewing(&self, cx: &App) -> String {
+        let Some(file) = &self.selected else {
+            return "The files tab, with no file shown.".into();
+        };
+        if self.shows_file() {
+            let view = (self.open.iter().find(|o| &o.path == file)).and_then(|o| o.view.as_ref());
+            return match view {
+                Some(view) => format!("The files tab, showing {}", view.read(cx).viewing(cx)),
+                None => format!("The files tab, showing the file {file} in {}", self.path),
+            };
+        }
+        let against = match self.set_mode {
+            Mode::Unstaged => "the index: changes not staged".to_string(),
+            Mode::Uncommitted => "HEAD: changes not committed".to_string(),
+            Mode::Branch => match &self.base {
+                Some(base) => format!("where it branched from {base}"),
+                None => "where it branched from the default branch".to_string(),
+            },
+        };
+        let mut out = format!(
+            "The files tab, showing the diff of {file} in {}, against {against}",
+            self.path
+        );
+        let Some(Ok(lines)) = &self.diff else {
+            return out;
+        };
+        let rows: Vec<&DiffLine> = (lines.iter())
+            .filter(|l| l.kind != LineKind::Header)
+            .collect();
+        let state = self.diff_scroll.0.borrow();
+        let top = (f32::from(-state.base_handle.offset().y) / LINE).max(0.) as usize;
+        let height = f32::from(state.base_handle.bounds().size.height);
+        let shown = match (height / LINE).ceil() as usize {
+            0 => 60,
+            n => n,
+        };
+        let (top, end) = (top.min(rows.len()), (top + shown).min(rows.len()));
+        out.push_str(&format!(
+            "\nRows {}–{end} of its {} on screen (old and new line numbers, then the line):",
+            top + 1,
+            rows.len()
+        ));
+        let number = |n: Option<u32>| n.map_or(String::new(), |n| n.to_string());
+        for line in &rows[top..end] {
+            let sign = match line.kind {
+                LineKind::Added => "+",
+                LineKind::Removed => "-",
+                LineKind::Hunk => "",
+                _ => " ",
+            };
+            out.push_str(&format!(
+                "\n{:>5} {:>5} {sign}{}",
+                number(line.old),
+                number(line.new),
+                line.text
+            ));
+        }
+        out
+    }
+
     /// The shown file's editor, made if it isn't.
     fn file_view(
         &mut self,
