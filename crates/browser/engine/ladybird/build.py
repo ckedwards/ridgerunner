@@ -1,8 +1,12 @@
 #!/usr/bin/env python3
 """Builds zgx's Ladybird host with Ladybird at its pinned release, unmodified, and installs them.
 
-  build.py [--print-install-dir] [--jobs N]
+  build.py [--print-install-dir] [--build] [--jobs N]
   build.py --print-install-name     the install's folder name, for a cache key; builds nothing
+
+CI publishes each install it builds to GitHub's container registry (.github/workflows/ladybird.yml), named by its
+platform and its name here, which changes with Ladybird's release and the host's source. When the one this checkout
+names is there, it's downloaded, checked against its digest, and unpacked rather than built; --build builds it anyway.
 
 Everything goes under the cache (ZGX_LADYBIRD_CACHE, else ~/.cache/zgx-ladybird or ~/Library/Caches/zgx-ladybird):
 Ladybird's source at its commit, vcpkg at the baseline Ladybird's manifest names, the build, and the install, which a
@@ -18,11 +22,16 @@ vcpkg's ports build with (nasm, autoconf, automake, libtool, pkg-config).
 
 import argparse
 import hashlib
+import json
 import os
 import platform
 import shutil
 import subprocess
 import sys
+import tarfile
+import tempfile
+import urllib.error
+import urllib.request
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -34,6 +43,9 @@ RELEASE = "2026.51.1"
 COMMIT = "e73588885f7352287e4211c1596f8a8283cd9472"
 REPOSITORY = "https://github.com/LadybirdBrowser/ladybird.git"
 VCPKG_REPOSITORY = "https://github.com/microsoft/vcpkg.git"
+# where CI publishes the installs it builds
+REGISTRY = "https://ghcr.io"
+REGISTRY_REPOSITORY = "ckedwards/ridgerunner-ladybird"
 
 
 def log(message):
@@ -93,10 +105,78 @@ def triplet():
     return f"{arch}-{system}-dynamic"
 
 
+def release_platform():
+    """The platform's name in Ridgerunner's releases, and in the registry's tags."""
+    machine = platform.machine().lower()
+    arch = "aarch64" if machine in ("arm64", "aarch64") else machine
+    return f"{'macos' if platform.system() == 'Darwin' else 'linux'}-{arch}"
+
+
+def fetch(install: Path) -> bool:
+    """Puts the install CI built for this platform in place, if it published one; says whether it did."""
+    name = f"{release_platform()}-{install.name}"
+    archive_name = f"ladybird-{release_platform()}.tar.gz"
+
+    def get(url, token=None, accept=None):
+        request = urllib.request.Request(url)
+        if token:
+            # not sent on to where the registry redirects a download
+            request.add_unredirected_header("Authorization", f"Bearer {token}")
+        if accept:
+            request.add_header("Accept", accept)
+        return urllib.request.urlopen(request, timeout=60)
+
+    try:
+        scope = f"repository:{REGISTRY_REPOSITORY}:pull"
+        with get(f"{REGISTRY}/token?scope={scope}") as response:
+            token = json.load(response)["token"]
+        manifest_url = f"{REGISTRY}/v2/{REGISTRY_REPOSITORY}/manifests/{name}"
+        with get(manifest_url, token, "application/vnd.oci.image.manifest.v1+json") as response:
+            manifest = json.load(response)
+    except urllib.error.HTTPError as error:
+        log(f"no published install {name} to download ({error.code}): building it")
+        return False
+    except (urllib.error.URLError, OSError, KeyError, ValueError) as error:
+        log(f"couldn't reach {REGISTRY} ({error}): building the install")
+        return False
+    layers = [
+        layer
+        for layer in manifest.get("layers", [])
+        if layer.get("annotations", {}).get("org.opencontainers.image.title") == archive_name
+    ]
+    if not layers:
+        log(f"the published install {name} has no {archive_name}: building it")
+        return False
+    digest = layers[0]["digest"]
+
+    log(f"downloading the install CI built, {name}, {layers[0].get('size', 0) // 2**20} MiB")
+    install.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=install.parent, prefix=".fetch-") as work:
+        archive = Path(work) / archive_name
+        sha256 = hashlib.sha256()
+        with get(f"{REGISTRY}/v2/{REGISTRY_REPOSITORY}/blobs/{digest}", token) as response, archive.open("wb") as out:
+            while chunk := response.read(1 << 20):
+                sha256.update(chunk)
+                out.write(chunk)
+        if f"sha256:{sha256.hexdigest()}" != digest:
+            sys.exit(f"zgx-ladybird-sys: {archive_name} from {REGISTRY} doesn't match its digest {digest}")
+        unpacked = Path(work) / "unpacked"
+        with tarfile.open(archive) as tar:
+            tar.extractall(unpacked, filter="data")
+        if not (unpacked / install.name / ".complete").exists():
+            sys.exit(f"zgx-ladybird-sys: {archive_name} from {REGISTRY} holds no finished {install.name}")
+        if install.exists():
+            shutil.rmtree(install)
+        (unpacked / install.name).rename(install)
+    log(f"installed in {install}")
+    return True
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--print-install-dir", action="store_true")
     parser.add_argument("--print-install-name", action="store_true")
+    parser.add_argument("--build", action="store_true", help="build the install, even if CI published it")
     parser.add_argument("--jobs", type=int, default=int(os.environ.get("ZGX_LADYBIRD_JOBS", os.cpu_count() or 4)))
     arguments = parser.parse_args()
 
@@ -105,7 +185,7 @@ def main():
         return
     cache = cache_dir()
     install = cache / f"install-{RELEASE}-{host_hash()}"
-    if (install / ".complete").exists():
+    if (install / ".complete").exists() or (not arguments.build and fetch(install)):
         if arguments.print_install_dir:
             print(install)
         return
