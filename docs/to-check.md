@@ -203,8 +203,12 @@ seen or clicked.
       replaces it; a double click keeps it and puts the cursor in its editor.
 - [ ] **An edit** keeps a previewed file, and its dot shows in the list, over the file and on
       the tab.
-- [ ] **A changed file** is its diff in Changes and itself in All files, with its changed lines
+- [ ] **A modified file** is its diff in Changes and itself in All files, with its changed lines
       marked in the gutter: green added, yellow changed, red where lines went. "Diff" switches.
+- [ ] **An added file,** a new untracked one or one added on the branch, is itself in the
+      editor in Changes as in All files, with syntax highlighting, every line marked green in
+      the gutter, and no "Diff" over it; it edits and saves as any file. The first changed file
+      shown when the tab opens, if it's an added one, is the file too.
 - [ ] **The marks keep up** when an agent edits the file while it's shown.
 - [ ] **Closing** from the ×, a middle click or the right-click menu; a file with unsaved edits
       asks first, and closing its run names it.
