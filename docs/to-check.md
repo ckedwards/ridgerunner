@@ -503,8 +503,13 @@ are from GitHub's docs, untried.
       under it; B or a click ticks it; each branch says whether it's merged and into what,
       or how many commits it holds; an unmerged one brings "Delete them anyway", and the line
       turns red once that's ticked.
-- [ ] **The notice** after a close names each branch deleted, with its commit and the
-      `git branch` command to make it again, and each kept, with why. The command works.
+- [ ] **A close that does what was asked,** Remove + branch with a merged branch, leaves no
+      notice under the tab bars.
+- [ ] **The notice** after a close names each branch kept, with why: one that isn't merged,
+      with how many commits are in no copy of the trunk.
+- [ ] **A branch gone already:** open the close dialog, pick Remove + branch, then from a
+      terminal outside the app run `git -C <worktree> switch --detach` and `git branch -D` the
+      branch; confirm the dialog: no notice, not "Kept the branch".
 - [ ] **A squash-merged pull request** counts as merged: the branch's tip is the pull request's
       head on GitHub. Untried: the tests have no GitHub remote.
 - [ ] **Remove + branch remembered** closes without asking when nothing is uncommitted, keeping
@@ -512,10 +517,11 @@ are from GitHub's docs, untried.
 - [ ] **Settings' two rows,** "Closing a run's worktree" with its four choices and "Runs by the
       agent" with its three, fit the dialog and work with the keys.
 - [ ] **The agent closing its own run** with `close_run`: Claude Code shows the answer before
-      its session ends, and the notice says what was removed.
+      its session ends, and no notice follows when the worktree and branch go as asked.
 - [ ] **The agent closing another run** by its branch or folder, and each refusal: uncommitted
       changes, unsaved edits, an unmerged branch, the checkout's worktree, and the setting at
-      Start or Off.
+      Start or Off. Its answer gives the deleted branch's commit and the `git branch` command,
+      which works, while the window shows no notice.
 
 ## Starting a run on what exists
 

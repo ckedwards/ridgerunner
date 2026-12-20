@@ -289,11 +289,13 @@ A run closes from the "×" on its place in the run strip, or, with one run and s
   the remote's, or by its pull request, merged on GitHub with the branch at the same commit,
   as a squash merge leaves it. A merged branch is deleted; one that isn't is kept, with how
   many of its commits are in no copy of the trunk, unless "Delete them anyway" is ticked too.
-  Each branch deleted is said in the window's notice with the commit it was at, and the
-  `git branch` command that makes it again; each kept, with why.
+  A branch already gone, deleted outside the app, counts as deleted.
+- **The notice:** a close that does what the user chose says nothing. The window's notice
+  speaks only of what wasn't done: a branch kept, with why, and a container or worktree that
+  couldn't be removed, with git's or the engine's error.
 - **Remember this decision:** a box in the same dialog, so later closes don't ask. A remembered
   removal still asks when a worktree has uncommitted changes; a remembered Remove + branch
-  keeps a branch that isn't merged, and the notice says so. Settings show the answer as
+  keeps a branch that isn't merged, and the notice says so, as it's not what was chosen. Settings show the answer as
   "Closing a run's worktree: Ask, Keep, Remove or Remove + branch", and can change it.
 - **Closing the last workspace** opens the add-workspace dialog, as at a first launch.
 
@@ -725,8 +727,10 @@ own agent.
   which isn't a worktree, and `delete_branch` for a run whose branch isn't known, as one not up
   since a restart.
 - **Its own run:** the answer comes first, then the run closes a moment later, as the agent's
-  session ends with it; what's removed shows in the window's notice. Another run's answer
-  waits until its worktree and branch are gone, and gives a deleted branch's commit.
+  session ends with it; only what isn't done then shows in the window's notice, as for the
+  close dialog. Another run's answer waits until its worktree and branch are gone, and gives
+  a deleted branch's commit and the `git branch` command that makes it again, for the agent
+  to tell the user if need be, though the notice says nothing of it.
 
 ## Terminals
 
@@ -1514,6 +1518,7 @@ one 908-byte version from January 2021, a library only, with no command and no r
 | 2026-12-20 | A shell at its prompt in a removed folder of the worktree it belongs to gets the left-behind bar too, saying its folder was removed, with the same Follow and ×; it was the most stranded shell and had no bar, as git can't place a removed folder |
 | 2026-12-20 | The agent can close any run of its workspace, its own among them, through `close_run` in `ridged mcp`, removing its worktree and deleting its local branch if asked, with a `runs` tool to list them. Claude Code's permission prompt is the user's approval, as for `start_run`. In place of closing runs being left out. Rejected: the app asking again in a dialog of its own |
 | 2026-12-20 | Closing a run can delete the local branch of a worktree it removes, from the close dialog or through `close_run`. A branch merged into the trunk, or by a merged pull request, goes freely; one that isn't goes only when forced: "Delete them anyway" in the dialog, `force` for the agent. Remove + branch joins the remembered answers. Rejected: always deleting with `git branch -D` |
+| 2026-12-20 | A close that does what the user chose says nothing: the window's notice speaks only of what wasn't done, a branch kept or a worktree or container not removed, in place of a receipt for each branch deleted. A branch gone already when the close deletes it counts as deleted. The agent's `close_run` answer still gives a deleted branch's commit |
 | 2026-12-20 | What the agent may do to its workspace's runs is a setting, "Runs by the agent": Off, Start, or Start and close, the default. Rejected: a box for each action |
 | 2026-12-20 | A run can start on a branch that exists, a local one or a remote's, or in a worktree that exists and no run has open, from the new-run dialog and `start_run`, beside a new branch and the checkout as it is |
 
