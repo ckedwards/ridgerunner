@@ -30,7 +30,7 @@ Every commit message follows `CONTRIBUTING.md`; a hook checks it, and `scripts/c
 
 Pull requests are squashed or rebased, never merged with a merge commit. A squash merge makes the pull request's title the first line of the commit on `master`, so the title follows the same rules as a commit's first line, with `!` when any of its commits has a `BREAKING CHANGE:` footer. `scripts/commit-lint.sh --title "…" master..HEAD` checks one before opening the pull request.
 
-There's no CI yet, so the hooks are the only checks that run by themselves.
+CI (`.github/workflows/`) checks each pull request: the layout, the build and tests on Linux x86_64, the whole branch for secrets, and its commits and title against these rules. The hooks check the same before a commit, so CI should only catch what was committed without them.
 
 ## Code
 
