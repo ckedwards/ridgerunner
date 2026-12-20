@@ -253,15 +253,28 @@ test trigger that stepped the pair; the desktop's own light and dark weren't swi
 
 ## Stacks and the run following its agent
 
-Tried in the app on a local `gh stack` with no remote: the place ("2/3"), "needs rebase", Branch
+Tried in the app on a local `gh stack` with no remote: the chip's place ("2/3"), "needs rebase", Branch
 mode against the branch below, following a `gh stack up` run outside the app, the branch below
 moving in another checkout, and the run following a `CwdChanged` sent by hand to another
 worktree and back, also across a restart. The rest needs clicks, GitHub or a real agent.
 
-- [ ] **↓ and ↑** move the run down and up its stack; ↓ is gray at the bottom, ↑ at the top.
-- [ ] **"+ branch"** opens a field in the tab row: Enter adds the branch on top through
-      `gh stack add`, Esc or a click outside drops it. What `gh stack` refuses shows as a
-      notice, such as adding from a branch that isn't the top, if it does refuse that.
+- [ ] **The chip's panel:** a click on the chip opens it under the chip; the stack runs
+      from the top branch down to the trunk, the run's branch marked; Esc, a click outside or
+      the chip again closes it.
+- [ ] **A branch in the panel** moves the run there through `gh stack checkout`; the run's own
+      branch doesn't take a click.
+- [ ] **Add to stack** opens a field in the panel: Enter adds the branch on top through
+      `gh stack add`, Esc drops it. What `gh stack` refuses shows as a notice, such as adding
+      from a branch that isn't the top, if it does refuse that.
+- [ ] **The ⋯ menu,** with one run: New run opens the new-run dialog, Close run asks to close
+      it. With two runs or more it isn't there, as the run strip has both.
+- [ ] **A pull request's number** in the panel opens its page in a tab, or shows its tab.
+- [ ] **gh's problems,** on a repository on GitHub: with gh off the PATH the chip says "no
+      gh" and the panel has Open, for cli.github.com, and Fix with AI; signed out, "gh signed
+      out" and `gh auth login` to copy, with no Fix with AI; without gh stack on a branch in a
+      stack, "no gh stack". A folder with no remote on GitHub says nothing of gh.
+- [ ] **Fix with AI** puts the request in the agent's prompt and sends it, as if typed, and
+      shows the agent; when the agent's turn ends with gh installed, the warning goes.
 - [ ] **The pull request tab follows the run:** on a stack pushed to GitHub, ↑ with the pull
       request's page open takes that tab to the next branch's pull request, its Files tab
       included.

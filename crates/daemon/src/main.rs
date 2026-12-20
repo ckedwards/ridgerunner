@@ -628,6 +628,20 @@ fn handle(
                 let _ = tx.send(Event::StackMoved { path, result });
             });
         }
+        Request::GhStatus { path } => {
+            let tx = tx.clone();
+            std::thread::spawn(move || {
+                let status = gh_status(&path);
+                let _ = tx.send(Event::GhStatus { path, status });
+            });
+        }
+        Request::StackPullRequests { path, branches } => {
+            let tx = tx.clone();
+            std::thread::spawn(move || {
+                let result = stack_pull_requests(&path, &branches);
+                let _ = tx.send(Event::StackPullRequests { path, result });
+            });
+        }
     }
 }
 
@@ -702,25 +716,77 @@ fn find_stack(file: &str, branch: &str) -> Option<(String, Vec<String>)> {
     })
 }
 
-/// `gh stack` is installed here: asked once, as a server's host doesn't
-/// change.
+/// Whether `gh stack` is installed here, as last asked: by the first stack
+/// looked at, then by each [`gh_status`], so installing it is seen.
+static HAS_GH_STACK: std::sync::Mutex<Option<bool>> = std::sync::Mutex::new(None);
+
 fn has_gh_stack() -> bool {
-    static HAS: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *HAS.get_or_init(|| {
-        in_login_shell("gh", &["stack".into(), "--version".into()])
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status()
-            .is_ok_and(|s| s.success())
-    })
+    let known = *HAS_GH_STACK.lock().unwrap();
+    known.unwrap_or_else(ask_gh_stack)
+}
+
+fn ask_gh_stack() -> bool {
+    let has = gh_succeeds(&["stack", "--version"], None);
+    *HAS_GH_STACK.lock().unwrap() = Some(has);
+    has
+}
+
+/// `gh` with `args` exits 0, in `path` if given.
+fn gh_succeeds(args: &[&str], path: Option<&str>) -> bool {
+    let args: Vec<String> = args.iter().map(|a| a.to_string()).collect();
+    let mut command = in_login_shell("gh", &args);
+    if let Some(path) = path {
+        command.current_dir(path);
+    }
+    command
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .is_ok_and(|s| s.success())
+}
+
+/// Whether `gh` and `gh stack` are ready here, and whether the repository
+/// holding `path` is on GitHub, which is when they matter.
+fn gh_status(path: &str) -> proto::GhStatus {
+    let installed = gh_succeeds(&["--version"], None);
+    let remotes = git(path, &["remote", "-v"]).unwrap_or_default();
+    proto::GhStatus {
+        installed,
+        signed_in: installed && gh_succeeds(&["auth", "status"], Some(path)),
+        stack: installed && ask_gh_stack(),
+        on_github: remotes.contains("github.com"),
+    }
+}
+
+/// The pull request of each of `branches`, asked at once.
+fn stack_pull_requests(
+    path: &str,
+    branches: &[String],
+) -> Result<Vec<(String, Option<proto::PullRequest>)>, String> {
+    let asked: Vec<_> = branches
+        .iter()
+        .map(|branch| {
+            let (path, branch) = (path.to_string(), branch.clone());
+            std::thread::spawn(move || {
+                let pr = pull_request_of(&path, Some(&branch));
+                (branch, pr)
+            })
+        })
+        .collect();
+    asked
+        .into_iter()
+        .map(|t| {
+            let (branch, pr) = t.join().map_err(|_| "a lookup failed".to_string())?;
+            Ok((branch, pr?))
+        })
+        .collect()
 }
 
 /// Moves the worktree at `path` along its stack with `gh stack`: a checkout,
 /// or a new branch on top. Never a rebase.
 fn stack_move(path: &str, to: &proto::StackMove) -> Result<(), String> {
     let args: Vec<String> = match to {
-        proto::StackMove::Up => vec!["stack".into(), "up".into()],
-        proto::StackMove::Down => vec!["stack".into(), "down".into()],
+        proto::StackMove::To(branch) => vec!["stack".into(), "checkout".into(), branch.clone()],
         proto::StackMove::Add(name) => vec!["stack".into(), "add".into(), name.clone()],
     };
     let output = in_login_shell("gh", &args)
@@ -910,14 +976,19 @@ fn passwd_shell() -> Option<String> {
 /// The pull request for the branch checked out in `path`, through `gh` in
 /// the login shell, where its sign-in is.
 fn pull_request(path: &str) -> Result<Option<proto::PullRequest>, String> {
+    pull_request_of(path, None)
+}
+
+/// The pull request of `branch`, or of the branch checked out in `path`.
+fn pull_request_of(path: &str, branch: Option<&str>) -> Result<Option<proto::PullRequest>, String> {
     let fields = "number,title,url,state,isDraft,reviewDecision,statusCheckRollup,baseRefName";
-    let output = in_login_shell(
-        "gh",
-        &["pr".into(), "view".into(), "--json".into(), fields.into()],
-    )
-    .current_dir(path)
-    .output()
-    .map_err(|e| format!("gh: {e}"))?;
+    let mut args: Vec<String> = vec!["pr".into(), "view".into()];
+    args.extend(branch.map(String::from));
+    args.extend(["--json".into(), fields.into()]);
+    let output = in_login_shell("gh", &args)
+        .current_dir(path)
+        .output()
+        .map_err(|e| format!("gh: {e}"))?;
     if !output.status.success() {
         let error = String::from_utf8_lossy(&output.stderr);
         // No pull request, or nowhere on GitHub to look for one.

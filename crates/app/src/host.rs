@@ -118,6 +118,8 @@ pub struct Host {
     stacks: HashMap<String, Option<proto::Stack>>,
     /// Moves along a stack waiting on their answers, by folder.
     wanted_moves: HashMap<String, Then<Result<(), String>>>,
+    /// `gh` on this host, for each folder's repository, as last asked.
+    gh: HashMap<String, proto::GhStatus>,
     /// Requests waiting on their answers.
     wanted_branches: HashMap<String, Vec<Then<Result<Branches, String>>>>,
     wanted_probes: HashMap<String, Vec<Then<Result<Place, String>>>>,
@@ -145,6 +147,7 @@ fn answer_key(event: &Event) -> Option<String> {
         Event::FileRead { path, .. } => format!("read {path}"),
         Event::FileWritten { path, .. } => format!("write {path}"),
         Event::PullRequest { path, .. } => format!("pr {path}"),
+        Event::StackPullRequests { path, .. } => format!("stack prs {path}"),
         Event::DirListing { path, .. } => format!("ls {path}"),
         Event::Containers { .. } => "containers".into(),
         _ => return None,
@@ -188,6 +191,7 @@ impl Host {
             branches: HashMap::new(),
             stacks: HashMap::new(),
             wanted_moves: HashMap::new(),
+            gh: HashMap::new(),
             wanted_branches: HashMap::new(),
             wanted_probes: HashMap::new(),
             wanted_worktrees: HashMap::new(),
@@ -270,7 +274,8 @@ impl Host {
     /// Asks for a folder's branch; it arrives in [`Host::branch`].
     pub fn watch_branch(&mut self, path: String) {
         self.branches.entry(path.clone()).or_insert(None);
-        self.send(Request::GitStatus { path });
+        self.send(Request::GitStatus { path: path.clone() });
+        self.send(Request::GhStatus { path });
     }
 
     /// The branches of the repository holding `path`. Asked again on each
@@ -391,6 +396,36 @@ impl Host {
                 then(result, cx)
             }
         });
+    }
+
+    /// The pull requests of a stack's `branches`, in the folder at `path`.
+    pub fn stack_pull_requests(
+        &mut self,
+        path: String,
+        branches: Vec<String>,
+        then: impl FnOnce(Result<Vec<(String, Option<proto::PullRequest>)>, String>, &mut App) + 'static,
+    ) {
+        let key = format!("stack prs {path}");
+        self.ask(
+            key,
+            Request::StackPullRequests { path, branches },
+            move |event, cx| {
+                if let Event::StackPullRequests { result, .. } = event {
+                    then(result, cx)
+                }
+            },
+        );
+    }
+
+    /// Asks again whether `gh` and `gh stack` are ready for the folder at
+    /// `path`; [`Host::gh`] has the answer when it comes.
+    pub fn ask_gh(&mut self, path: String) {
+        self.send(Request::GhStatus { path });
+    }
+
+    /// `gh` for the folder at `path`, as last asked.
+    pub fn gh(&self, path: &str) -> Option<proto::GhStatus> {
+        self.gh.get(path).copied()
     }
 
     /// A mode's changes in the folder at `path`.
@@ -892,6 +927,17 @@ impl Host {
                         conversation,
                     });
                 }
+                // An agent's turn may have fixed gh, as after Fix with AI:
+                // folders where gh had a problem are asked again.
+                if state == AgentState::Done {
+                    let unready = (self.gh.iter())
+                        .filter(|(_, g)| !(g.installed && g.signed_in && g.stack))
+                        .map(|(path, _)| path.clone())
+                        .collect::<Vec<_>>();
+                    for path in unready {
+                        self.send(Request::GhStatus { path });
+                    }
+                }
                 if let Some(s) = self.sessions.get_mut(&session) {
                     let before = s.agent.map(|(state, _)| state);
                     s.agent = Some((state, Instant::now()));
@@ -964,6 +1010,13 @@ impl Host {
                     self.stacks.insert(path, stack);
                 }
             }
+            Event::GhStatus { path, status } => {
+                // gh stack may have come or gone: the stack's moves with it.
+                if self.gh.get(&path).map(|g| g.stack) != Some(status.stack) {
+                    self.send(Request::Stack { path: path.clone() });
+                }
+                self.gh.insert(path, status);
+            }
             Event::StackMoved { path, result } => {
                 if let Some(then) = self.wanted_moves.remove(&path) {
                     cx.defer(move |cx| then(result, cx));
@@ -996,6 +1049,7 @@ impl Host {
             | Event::FileRead { .. }
             | Event::FileWritten { .. }
             | Event::PullRequest { .. }
+            | Event::StackPullRequests { .. }
             | Event::DirListing { .. }
             | Event::Containers { .. }) => {
                 let key = answer_key(&event).unwrap();

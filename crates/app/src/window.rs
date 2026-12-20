@@ -113,6 +113,16 @@ pub struct Root {
     renaming: Option<(usize, Entity<InputState>)>,
     /// A new branch's name for the top of a run's stack, being typed.
     naming_branch: Option<stack::NamingBranch>,
+    /// The run chip's panel, open.
+    chip_panel: Option<stack::Opened>,
+    /// The run's ⋯ menu, open.
+    run_menu: Option<stack::Opened>,
+    /// Where the last click outside the chip's panel or the ⋯ menu closed
+    /// it.
+    closed_at: Option<Point<Pixels>>,
+    /// The pull requests of the branches of each folder's stack, as last
+    /// asked when its chip's panel opened.
+    stack_pulls: std::collections::HashMap<String, Vec<(String, Option<proto::PullRequest>)>>,
     /// A tab's menu, by index in the active run, where the right click was.
     tab_menu: Option<(usize, Point<Pixels>)>,
     /// The active run's tabs, scrolled sideways when they don't fit.
@@ -262,6 +272,10 @@ impl Root {
             discard: None,
             renaming: None,
             naming_branch: None,
+            chip_panel: None,
+            run_menu: None,
+            closed_at: None,
+            stack_pulls: std::collections::HashMap::new(),
             tab_menu: None,
             tab_scroll: ScrollHandle::new(),
             tab_in_view: Cell::new(None),
@@ -1597,6 +1611,11 @@ impl Root {
             }
             return;
         }
+        if ev.keystroke.key == "escape" && (self.chip_panel.is_some() || self.run_menu.is_some()) {
+            self.close_chip_panel(cx);
+            cx.stop_propagation();
+            return;
+        }
         if self.tab_menu.is_some() && ev.keystroke.key == "escape" {
             self.tab_menu = None;
             cx.notify();
@@ -2051,83 +2070,10 @@ impl Root {
                     .child("+"),
             )
             .child(div().flex_1())
-            .children(self.stack_controls(ws, run, t, cx))
-            .children(self.pull_request_button(ws, run, t, cx))
+            .children(self.run_chip(ws, run, t, cx))
             .when(ws.runs.len() < 2, |row| {
-                let (ws_id, run_id) = (ws.id, run.id);
-                row.child(add_run_button(t, "+ run", cx)).child(
-                    div()
-                        .id("close-run")
-                        .flex_none()
-                        .flex()
-                        .items_center()
-                        .px(px(10.))
-                        .mr(px(4.))
-                        .text_size(px(12.5))
-                        .text_color(t.muted)
-                        .cursor_pointer()
-                        .hover(|s| s.text_color(t.bright))
-                        .on_click(cx.listener(move |this, _, window, cx| {
-                            this.ask_close(ws_id, Some(run_id), window, cx)
-                        }))
-                        .child("close run"),
-                )
+                row.child(self.run_menu_button(ws, run, t, cx))
             })
-    }
-
-    /// The run's pull request, with its review and checks: opens it.
-    fn pull_request_button(
-        &self,
-        ws: &Workspace,
-        run: &Run,
-        t: &Theme,
-        cx: &mut Context<Self>,
-    ) -> Option<Stateful<Div>> {
-        let pr = ws.pull_requests.get(&run.path)?.pull_request.clone()?;
-        let (passed, failed, pending) = pr.checks;
-        let state = match (pr.state.as_str(), pr.draft) {
-            ("MERGED", _) => Some(("merged", t.renamed)),
-            ("CLOSED", _) => Some(("closed", t.muted)),
-            (_, true) => Some(("draft", t.muted)),
-            _ => None,
-        };
-        let review = match pr.review.as_deref() {
-            Some("APPROVED") => Some(("approved", t.added)),
-            Some("CHANGES_REQUESTED") => Some(("changes asked", t.deleted)),
-            Some("REVIEW_REQUIRED") => Some(("review needed", t.muted)),
-            _ => None,
-        };
-        let checks = match (failed, pending) {
-            (0, 0) if passed > 0 => Some((format!("✓ {passed}"), t.added)),
-            (0, 0) => None,
-            (0, n) => Some((format!("● {n}"), t.input)),
-            (n, _) => Some((format!("✗ {n}"), t.deleted)),
-        };
-        let (ws_id, run_id, url) = (ws.id, run.id, pr.url.clone());
-        Some(
-            div()
-                .id("pull-request")
-                // In a narrow window its words go before the run's controls.
-                .min_w(px(40.))
-                .overflow_hidden()
-                .flex()
-                .items_center()
-                .gap(px(6.))
-                .px(px(10.))
-                .text_size(px(12.5))
-                .text_color(t.muted)
-                .cursor_pointer()
-                .hover(|s| s.text_color(t.bright))
-                .on_click(
-                    cx.listener(move |this, _, _, cx| {
-                        this.open_page(ws_id, run_id, url.clone(), cx)
-                    }),
-                )
-                .child(div().flex_none().child(format!("#{}", pr.number)))
-                .children(state.map(|(s, c)| div().text_color(c).child(s)))
-                .children(review.map(|(s, c)| div().text_color(c).child(s)))
-                .children(checks.map(|(s, c)| div().text_color(c).child(s))),
-        )
     }
 
     fn agent_bar(
@@ -2277,6 +2223,8 @@ impl Render for Root {
             .children(self.discard_dialog(&t, cx))
             .children(self.settings_dialog(&t, window, cx))
             .children(self.tab_menu(&t, cx))
+            .children(self.chip_panel_card(&t, cx))
+            .children(self.run_menu_card(&t, cx))
     }
 }
 

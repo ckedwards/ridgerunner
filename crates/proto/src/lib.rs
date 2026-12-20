@@ -183,15 +183,34 @@ pub enum Request {
         path: String,
         to: StackMove,
     },
+    /// Whether `gh` and `gh stack` are ready on this host, for the
+    /// repository holding `path`.
+    GhStatus {
+        path: String,
+    },
+    /// The pull requests of `branches`, of the repository holding `path`.
+    StackPullRequests {
+        path: String,
+        branches: Vec<String>,
+    },
+}
+
+/// `gh` on a host, for a repository: what [`Request::GhStatus`] found.
+#[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq)]
+pub struct GhStatus {
+    pub installed: bool,
+    pub signed_in: bool,
+    /// The `gh stack` extension.
+    pub stack: bool,
+    /// The repository has a remote on GitHub, so `gh` matters to it.
+    pub on_github: bool,
 }
 
 /// Where [`Request::StackMove`] goes.
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
 pub enum StackMove {
-    /// The branch above: `gh stack up`.
-    Up,
-    /// The branch below: `gh stack down`.
-    Down,
+    /// A branch of the stack: `gh stack checkout`.
+    To(String),
     /// A new branch of that name on top: `gh stack add`.
     Add(String),
 }
@@ -379,6 +398,15 @@ pub enum Event {
     StackMoved {
         path: String,
         result: Result<(), String>,
+    },
+    GhStatus {
+        path: String,
+        status: GhStatus,
+    },
+    /// Each branch asked about, with its pull request, if it has one.
+    StackPullRequests {
+        path: String,
+        result: Result<Vec<(String, Option<PullRequest>)>, String>,
     },
     PtyOutput {
         session: String,

@@ -1,16 +1,113 @@
-//! A run's stack, as `gh stack` keeps it: where its branch is, up and down
-//! and a new branch on top, from controls beside its pull request; Branch
-//! mode's base before there's a pull request; and the pull request's tab
-//! following the run along the stack. The page never moves the run.
+//! Where a run is: one chip at the end of its tab row, with its branch, its
+//! place in its `gh stack` stack and its pull request, opening a panel drawn
+//! after GitHub's stack panel, where a click moves the run along the stack
+//! and Add to stack makes a branch on top. Missing or signed-out `gh`, and a
+//! missing `gh stack`, are said on the chip and in the panel, with Fix with
+//! AI for what the agent can install. Also Branch mode's base before there's
+//! a pull request, the pull request's tab following the run, and the run's
+//! ⋯ menu. The page never moves the run.
 
 use super::*;
-use proto::StackMove;
+use gpui::{Anchor, ClipboardItem, point};
+use proto::{PullRequest, StackMove};
 
-/// A new branch's name, typed in the tab row, for the run it goes on.
+/// A new branch's name, typed in the chip's panel, for the run it goes on.
 pub(super) struct NamingBranch {
     ws: u64,
     run: u32,
     name: Entity<InputState>,
+}
+
+/// An open chip panel or ⋯ menu: its run, and where it was opened from.
+#[derive(Clone, Copy)]
+pub(super) struct Opened {
+    ws: u64,
+    run: u32,
+    at: Point<Pixels>,
+}
+
+/// What's wrong with `gh` on the run's host, where it matters.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(super) enum GhProblem {
+    NotInstalled,
+    SignedOut,
+    NoStack,
+}
+
+impl GhProblem {
+    /// For the chip.
+    fn word(self) -> &'static str {
+        match self {
+            GhProblem::NotInstalled => "no gh",
+            GhProblem::SignedOut => "gh signed out",
+            GhProblem::NoStack => "no gh stack",
+        }
+    }
+
+    fn title(self) -> &'static str {
+        match self {
+            GhProblem::NotInstalled => "gh isn't installed.",
+            GhProblem::SignedOut => "gh isn't signed in.",
+            GhProblem::NoStack => "gh stack isn't installed.",
+        }
+    }
+
+    fn why(self) -> &'static str {
+        match self {
+            GhProblem::NotInstalled => {
+                "Without it the run's pull request can't be looked up, nor its stack moved along."
+            }
+            GhProblem::SignedOut => "Without it the run's pull request can't be looked up.",
+            GhProblem::NoStack => "This branch is in a stack, but the run can't move along it.",
+        }
+    }
+
+    /// The fix to copy: a command, or for gh itself, where to get it.
+    fn fix(self) -> &'static str {
+        match self {
+            GhProblem::NotInstalled => "https://cli.github.com",
+            GhProblem::SignedOut => "gh auth login",
+            GhProblem::NoStack => "gh extension install github/gh-stack",
+        }
+    }
+
+    /// What the agent is asked, for Fix with AI; none for signing in,
+    /// which is the user's to do.
+    fn request(self) -> Option<&'static str> {
+        match self {
+            GhProblem::NotInstalled => Some(
+                "Ridgerunner needs the GitHub CLI, gh, on this machine for this run's pull \
+                 request and stack, and it isn't installed. Please install gh the way this \
+                 system installs software, check that `gh --version` works, and tell me when \
+                 it's done. Don't sign it in: I'll run `gh auth login` myself.",
+            ),
+            GhProblem::NoStack => Some(
+                "Ridgerunner needs the gh stack extension on this machine to move this run \
+                 along its stack, and it isn't installed. Please install it with `gh extension \
+                 install github/gh-stack`, check that `gh stack --version` works, and tell me \
+                 when it's done.",
+            ),
+            GhProblem::SignedOut => None,
+        }
+    }
+}
+
+/// What's wrong with `gh` for the run at `path`, only where it matters: a
+/// missing or signed-out `gh` for a repository on GitHub, a missing
+/// `gh stack` for a branch in a stack.
+pub(super) fn gh_problem(ws: &Workspace, path: &str, cx: &App) -> Option<GhProblem> {
+    let host = ws.host.read(cx);
+    let gh = host.gh(path)?;
+    let in_stack = host.stack(path).is_some();
+    if !gh.installed {
+        (gh.on_github || in_stack).then_some(GhProblem::NotInstalled)
+    } else if !gh.signed_in && gh.on_github {
+        Some(GhProblem::SignedOut)
+    } else if !gh.stack && in_stack {
+        Some(GhProblem::NoStack)
+    } else {
+        None
+    }
 }
 
 /// What Branch mode compares the run at `path` with: its open pull
@@ -18,13 +115,49 @@ pub(super) struct NamingBranch {
 /// there's one, the branch below in its stack; else the default branch.
 pub(super) fn branch_base(ws: &Workspace, path: &str, cx: &App) -> Option<String> {
     let host = ws.host.read(cx);
-    let branch = host.branch(path);
-    let from_pull_request = (ws.pull_requests.get(path))
-        .filter(|asked| asked.branch.as_deref() == branch)
-        .and_then(|asked| asked.pull_request.as_ref())
+    let from_pull_request = shown_pull_request(ws, path, cx)
         .filter(|pr| pr.state == "OPEN")
         .map(|pr| pr.base.clone());
     from_pull_request.or_else(|| host.stack(path).map(|s| s.below().to_string()))
+}
+
+/// The pull request of the branch checked out at `path`, as last asked.
+fn shown_pull_request<'a>(ws: &'a Workspace, path: &str, cx: &App) -> Option<&'a PullRequest> {
+    let branch = ws.host.read(cx).branch(path);
+    (ws.pull_requests.get(path))
+        .filter(|asked| asked.branch.as_deref() == branch)
+        .and_then(|asked| asked.pull_request.as_ref())
+}
+
+/// A pull request's state, review and checks, each in its color, as the
+/// chip and the panel show them.
+fn pull_request_marks(pr: &PullRequest, t: &Theme) -> Vec<Div> {
+    let (passed, failed, pending) = pr.checks;
+    let state = match (pr.state.as_str(), pr.draft) {
+        ("MERGED", _) => Some(("merged", t.renamed)),
+        ("CLOSED", _) => Some(("closed", t.muted)),
+        (_, true) => Some(("draft", t.muted)),
+        _ => None,
+    };
+    let review = match pr.review.as_deref() {
+        Some("APPROVED") => Some(("approved", t.added)),
+        Some("CHANGES_REQUESTED") => Some(("changes asked", t.deleted)),
+        Some("REVIEW_REQUIRED") => Some(("review needed", t.muted)),
+        _ => None,
+    };
+    let checks = match (failed, pending) {
+        (0, 0) if passed > 0 => Some((format!("✓ {passed}"), t.added)),
+        (0, 0) => None,
+        (0, n) => Some((format!("● {n}"), t.input)),
+        (n, _) => Some((format!("✗ {n}"), t.deleted)),
+    };
+    [state, review]
+        .into_iter()
+        .flatten()
+        .map(|(s, c)| (s.to_string(), c))
+        .chain(checks)
+        .map(|(s, c)| div().flex_none().text_color(c).child(s))
+        .collect()
 }
 
 impl Root {
@@ -83,11 +216,7 @@ impl Root {
         let Some(workspace) = self.workspace_by_id(ws) else {
             return;
         };
-        let Some(path) = workspace
-            .runs
-            .iter()
-            .find(|r| r.id == run)
-            .map(|r| r.path.clone())
+        let Some(path) = (workspace.runs.iter().find(|r| r.id == run)).map(|r| r.path.clone())
         else {
             return;
         };
@@ -109,8 +238,89 @@ impl Root {
         });
     }
 
-    /// Opens the field for a new branch's name in the tab row.
-    pub(super) fn start_naming_branch(
+    /// Opens the run's chip panel, or closes it if it's open: asks again
+    /// about `gh`, and for the stack's pull requests.
+    fn toggle_chip_panel(&mut self, ws: u64, run: u32, at: Point<Pixels>, cx: &mut Context<Self>) {
+        self.run_menu = None;
+        // A click outside the panel closes it before the chip hears the
+        // click: on the chip, that click is the closing.
+        if self.closed_at.take() == Some(at) {
+            return;
+        }
+        if self
+            .chip_panel
+            .take()
+            .is_some_and(|o| o.ws == ws && o.run == run)
+        {
+            self.naming_branch = None;
+            cx.notify();
+            return;
+        }
+        self.chip_panel = Some(Opened { ws, run, at });
+        let Some(workspace) = self.workspace_by_id(ws) else {
+            return;
+        };
+        let Some(path) = (workspace.runs.iter().find(|r| r.id == run)).map(|r| r.path.clone())
+        else {
+            return;
+        };
+        let branches = (workspace.host.read(cx).stack(&path)).map(|s| s.branches.clone());
+        let this = cx.entity().downgrade();
+        workspace.host.update(cx, |h, _| {
+            h.ask_gh(path.clone());
+            if let Some(branches) = branches {
+                h.stack_pull_requests(path.clone(), branches, move |result, cx| {
+                    let _ = this.update(cx, |root, cx| {
+                        match result {
+                            Ok(pulls) => {
+                                root.stack_pulls.insert(path, pulls);
+                            }
+                            Err(e) => eprintln!("ridge: {path}: stack's pull requests: {e}"),
+                        }
+                        cx.notify();
+                    });
+                });
+            }
+        });
+        cx.notify();
+    }
+
+    /// Closes the chip's panel and the ⋯ menu. Whether one was open.
+    pub(super) fn close_chip_panel(&mut self, cx: &mut Context<Self>) -> bool {
+        let open = self.chip_panel.take().is_some() | self.run_menu.take().is_some();
+        self.naming_branch = None;
+        cx.notify();
+        open
+    }
+
+    /// Asks the run's agent to fix what's wrong with `gh`, in its own
+    /// terminal, and shows it.
+    fn fix_with_ai(
+        &mut self,
+        ws: u64,
+        run: u32,
+        problem: GhProblem,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(request) = problem.request() else {
+            return;
+        };
+        self.close_chip_panel(cx);
+        let Some(workspace) = self.workspace_by_id(ws) else {
+            return;
+        };
+        let Some(agent) =
+            (workspace.runs.iter().find(|r| r.id == run)).map(|r| r.agent.view.clone())
+        else {
+            return;
+        };
+        agent.update(cx, |v, cx| v.send_message(request, cx));
+        self.show_agent(true, window, cx);
+    }
+
+    /// Opens the field for a new branch's name in the chip's panel.
+    fn start_naming_branch(
         &mut self,
         ws: u64,
         run: u32,
@@ -135,6 +345,7 @@ impl Root {
         };
         let name = field::value(&naming.name, cx).trim().to_string();
         if keep && !name.is_empty() {
+            self.chip_panel = None;
             self.move_in_stack(naming.ws, naming.run, StackMove::Add(name), cx);
         }
         self.focus_active(window, cx);
@@ -156,91 +367,477 @@ impl Root {
         true
     }
 
-    /// Where the run's branch is in its stack, counted from the bottom as
-    /// GitHub counts it, with ↓ and ↑ to move and "+ branch" for a new
-    /// branch on top, and a mark when it needs rebasing on the branch below. None for
-    /// a branch in no stack.
-    pub(super) fn stack_controls(
+    /// The chip at the end of the tab row: the branch, its place in its
+    /// stack, counted from the bottom as GitHub counts it, its pull request,
+    /// and an amber ⚠ when it needs a rebase or `gh` has a problem. None
+    /// when the folder has no branch.
+    pub(super) fn run_chip(
         &self,
         ws: &Workspace,
         run: &Run,
         t: &Theme,
         cx: &mut Context<Self>,
-    ) -> Option<Div> {
-        let stack = ws.host.read(cx).stack(&run.path)?.clone();
+    ) -> Option<Stateful<Div>> {
+        let host = ws.host.read(cx);
+        let branch = host.branch(&run.path)?.to_string();
+        let stack = host.stack(&run.path).cloned();
+        let problem = gh_problem(ws, &run.path, cx);
+        let pr = shown_pull_request(ws, &run.path, cx).cloned();
+        let alert = problem.is_some() || stack.as_ref().is_some_and(|s| s.needs_rebase);
         let (ws_id, run_id) = (ws.id, run.id);
-        let naming = (self.naming_branch.as_ref()).filter(|n| n.ws == ws_id && n.run == run_id);
-        let control = |id: &'static str, enabled: bool| {
+        let open = (self.chip_panel).is_some_and(|o| o.ws == ws_id && o.run == run_id);
+        Some(
             div()
-                .id(id)
-                .flex_none()
-                .px(px(4.))
-                .text_color(if enabled { t.muted } else { t.faint })
-                .when(enabled, |d| {
-                    d.cursor_pointer().hover(|s| s.text_color(t.bright))
+                .id("run-chip")
+                .flex()
+                .items_center()
+                .gap(px(7.))
+                .my(px(6.))
+                .mx(px(4.))
+                .px(px(10.))
+                // In a narrow window the chip gives way before the tabs:
+                // its branch shortens first.
+                .min_w(px(90.))
+                .overflow_hidden()
+                .rounded(px(7.))
+                .border_1()
+                .border_color(if open { t.faint } else { t.border })
+                .bg(t.raised)
+                .text_size(px(12.5))
+                .text_color(t.text)
+                .cursor_pointer()
+                .hover(|s| s.border_color(t.faint))
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
+                        cx.stop_propagation();
+                        this.toggle_chip_panel(ws_id, run_id, ev.position, cx)
+                    }),
+                )
+                .when(alert, |d| {
+                    d.child(div().flex_none().text_color(t.input).child("⚠"))
                 })
-        };
-        let movable = stack.can_move;
-        let row = div()
-            // In a narrow window, as the pull request's, its words go
-            // before the run's tabs do.
-            .min_w(px(60.))
-            .overflow_hidden()
+                .child(div().min_w(px(40.)).truncate().child(branch))
+                .children(stack.map(|s| {
+                    (div().flex_none().text_color(t.muted)).child(format!(
+                        "{}/{}",
+                        s.at + 1,
+                        s.branches.len()
+                    ))
+                }))
+                .children(pr.map(|pr| {
+                    div()
+                        .flex()
+                        .flex_none()
+                        .gap(px(6.))
+                        .child(div().text_color(t.faint).child("·"))
+                        .child(format!("#{}", pr.number))
+                        .children(pull_request_marks(&pr, t))
+                }))
+                .children(problem.map(|p| div().flex_none().text_color(t.input).child(p.word())))
+                .child(div().flex_none().text_color(t.faint).child("▾")),
+        )
+    }
+
+    /// The ⋯ at the end of the tab row, with one run: New run and Close
+    /// run.
+    pub(super) fn run_menu_button(
+        &self,
+        ws: &Workspace,
+        run: &Run,
+        t: &Theme,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        let (ws_id, run_id) = (ws.id, run.id);
+        div()
+            .id("run-menu")
+            .flex_none()
             .flex()
             .items_center()
-            .gap(px(2.))
-            .px(px(6.))
-            .text_size(px(12.5))
+            .px(px(10.))
+            .mr(px(4.))
             .text_color(t.muted)
-            .when(stack.needs_rebase, |row| {
-                row.child(
-                    div()
-                        .min_w_0()
-                        .truncate()
-                        .mr(px(4.))
-                        .text_color(t.modified)
-                        .child(format!("needs rebase on {}", stack.below())),
-                )
-            })
-            .when(movable, |row| {
-                let down = stack.at > 0;
-                row.child(control("stack-down", down).child("↓").when(down, |d| {
-                    d.on_click(cx.listener(move |this, _, _, cx| {
-                        this.move_in_stack(ws_id, run_id, StackMove::Down, cx)
-                    }))
-                }))
-            })
+            .cursor_pointer()
+            .hover(|s| s.text_color(t.bright))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
+                    cx.stop_propagation();
+                    this.chip_panel = None;
+                    this.naming_branch = None;
+                    let open = this.run_menu.take().is_some();
+                    if !open && this.closed_at.take() != Some(ev.position) {
+                        this.run_menu = Some(Opened {
+                            ws: ws_id,
+                            run: run_id,
+                            at: ev.position,
+                        });
+                    }
+                    cx.notify();
+                }),
+            )
+            .child("⋯")
+    }
+
+    /// The ⋯ menu, open.
+    pub(super) fn run_menu_card(&self, t: &Theme, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let Opened { ws, run, at } = self.run_menu?;
+        let item = |id: &'static str, label: &'static str| {
+            div()
+                .id(id)
+                .px(px(10.))
+                .py(px(5.))
+                .rounded(px(5.))
+                .cursor_pointer()
+                .text_color(t.text)
+                .hover(|s| s.bg(t.hover).text_color(t.bright))
+                .child(label)
+        };
+        let menu = popup(t, 170.)
+            .p(px(4.))
+            .on_mouse_down_out(cx.listener(|this, ev: &MouseDownEvent, _, cx| {
+                this.run_menu = None;
+                this.closed_at = Some(ev.position);
+                cx.notify();
+            }))
+            .child(
+                item("run-menu-new", "New run…").on_click(cx.listener(|this, _, window, cx| {
+                    this.run_menu = None;
+                    this.open_new_run(window, cx)
+                })),
+            )
+            .child(item("run-menu-close", "Close run").on_click(cx.listener(
+                move |this, _, window, cx| {
+                    this.run_menu = None;
+                    this.ask_close(ws, Some(run), window, cx)
+                },
+            )));
+        Some(deferred(below_the_row(at).child(menu)).into_any_element())
+    }
+
+    /// The chip's panel, open: gh's problem and the rebase note, then the
+    /// stack from the top branch down to the trunk, each with its pull
+    /// request, and Add to stack; or, in no stack, the pull request alone.
+    pub(super) fn chip_panel_card(&self, t: &Theme, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let Opened {
+            ws: ws_id,
+            run: run_id,
+            at,
+        } = self.chip_panel?;
+        let ws = self.workspaces.iter().find(|w| w.id == ws_id)?;
+        let run = ws.runs.iter().find(|r| r.id == run_id)?;
+        let host = ws.host.read(cx);
+        let branch = host.branch(&run.path)?.to_string();
+        let stack = host.stack(&run.path).cloned();
+        let problem = gh_problem(ws, &run.path, cx);
+        let shown = shown_pull_request(ws, &run.path, cx).cloned();
+        let pulls = self.stack_pulls.get(&run.path);
+        let pull_of = |b: &str| -> Option<PullRequest> {
+            if b == branch {
+                return shown.clone();
+            }
+            pulls?.iter().find(|(name, _)| name == b)?.1.clone()
+        };
+
+        let title = match &stack {
+            Some(s) => format!("Stack · {} branches", s.branches.len()),
+            None => branch.clone(),
+        };
+        let mut panel = popup(t, 380.)
+            .on_mouse_down_out(cx.listener(|this, ev: &MouseDownEvent, _, cx| {
+                if this.naming_branch.is_none() {
+                    this.close_chip_panel(cx);
+                    this.closed_at = Some(ev.position);
+                }
+            }))
             .child(
                 div()
-                    .flex_none()
-                    .child(format!("{}/{}", stack.at + 1, stack.branches.len())),
-            )
-            .when(movable, |row| {
-                let up = !stack.at_top();
-                row.child(control("stack-up", up).child("↑").when(up, |d| {
-                    d.on_click(cx.listener(move |this, _, _, cx| {
-                        this.move_in_stack(ws_id, run_id, StackMove::Up, cx)
-                    }))
+                    .flex()
+                    .justify_between()
+                    .px(px(14.))
+                    .py(px(11.))
+                    .border_b_1()
+                    .border_color(t.border)
+                    .text_color(t.bright)
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                    .child(title)
+                    .child(
+                        div()
+                            .text_color(t.faint)
+                            .font_weight(gpui::FontWeight::NORMAL)
+                            .child("esc"),
+                    ),
+            );
+
+        if let Some(problem) = problem {
+            let fix = problem.fix();
+            let mut buttons = vec![if problem == GhProblem::NotInstalled {
+                note_button(t, "gh-fix", "Open", false).on_click(cx.listener(
+                    move |this, _, _, cx| {
+                        this.close_chip_panel(cx);
+                        this.open_page(ws_id, run_id, fix.to_string(), cx)
+                    },
+                ))
+            } else {
+                note_button(t, "gh-fix", "Copy", false).on_click(cx.listener(move |_, _, _, cx| {
+                    cx.write_to_clipboard(ClipboardItem::new_string(fix.to_string()))
                 }))
-            });
-        let row = match naming {
-            Some(naming) => row.child(
-                field::view(&naming.name, 22., t)
-                    .w(px(160.))
-                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                    .on_mouse_down_out(cx.listener(|this, _, window, cx| {
-                        this.finish_naming_branch(false, window, cx)
-                    })),
-            ),
-            None if movable => row.child(control("stack-add", true).child("+ branch").on_click(
-                cx.listener(move |this, _, window, cx| {
-                    this.start_naming_branch(ws_id, run_id, window, cx)
-                }),
-            )),
-            None => row,
+            }];
+            if problem.request().is_some() {
+                buttons.push(note_button(t, "fix-with-ai", "Fix with AI", true).on_click(
+                    cx.listener(move |this, _, window, cx| {
+                        this.fix_with_ai(ws_id, run_id, problem, window, cx)
+                    }),
+                ));
+            }
+            panel = panel.child(note(t, problem.title(), problem.why(), fix, buttons));
+        }
+        if let Some(s) = stack.as_ref().filter(|s| s.needs_rebase) {
+            let copy = note_button(t, "rebase-copy", "Copy", false).on_click(cx.listener(
+                |_, _, _, cx| {
+                    cx.write_to_clipboard(ClipboardItem::new_string("gh stack rebase".into()))
+                },
+            ));
+            panel = panel.child(note(
+                t,
+                &format!("Needs rebase on {}.", s.below()),
+                "It has moved since this branch was made on it.",
+                "gh stack rebase",
+                vec![copy],
+            ));
+        }
+
+        let row = |id: SharedString, current: bool| {
+            div()
+                .id(id)
+                .flex()
+                .items_start()
+                .gap(px(10.))
+                .px(px(14.))
+                .py(px(7.))
+                .when(current, |d| {
+                    d.bg(t.hover).border_l_2().border_color(t.accent)
+                })
         };
-        Some(row)
+        match stack {
+            Some(s) => {
+                let movable = s.can_move;
+                let naming =
+                    (self.naming_branch.as_ref()).filter(|n| n.ws == ws_id && n.run == run_id);
+                if let Some(naming) = naming {
+                    panel = panel.child(
+                        row("stack-add".into(), false)
+                            .items_center()
+                            .child(div().text_color(t.muted).child("+"))
+                            .child(field::view(&naming.name, 24., t).flex_1()),
+                    );
+                } else if movable {
+                    panel = panel.child(
+                        row("stack-add".into(), false)
+                            .cursor_pointer()
+                            .hover(|d| d.bg(t.hover))
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                this.start_naming_branch(ws_id, run_id, window, cx)
+                            }))
+                            .child(div().text_color(t.muted).child("+"))
+                            .child(div().text_color(t.bright).child("Add to stack")),
+                    );
+                }
+                for (i, b) in s.branches.iter().enumerate().rev() {
+                    let current = i == s.at;
+                    let pr = pull_of(b);
+                    let target = b.clone();
+                    panel = panel.child(
+                        row(format!("stack-{i}").into(), current)
+                            .when(movable && !current, |d| {
+                                d.cursor_pointer()
+                                    .hover(|d| d.bg(t.hover))
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.close_chip_panel(cx);
+                                        let to = StackMove::To(target.clone());
+                                        this.move_in_stack(ws_id, run_id, to, cx)
+                                    }))
+                            })
+                            .child(branch_mark(t, pr.as_ref()))
+                            .child(pull_request_lines(t, b, pr.as_ref(), ws_id, run_id, cx)),
+                    );
+                }
+                panel = panel.child(
+                    row("stack-trunk".into(), false)
+                        .child(div().text_color(t.faint).child("○"))
+                        .child(
+                            div()
+                                .font_family(theme::mono())
+                                .text_color(t.muted)
+                                .child(s.trunk.clone()),
+                        ),
+                );
+                if !movable && problem.is_none() {
+                    panel = panel.child(footer(t, "Moving along the stack needs gh stack"));
+                }
+            }
+            None => {
+                panel = match shown {
+                    Some(pr) => panel.child(
+                        row("pull-request".into(), false)
+                            .child(branch_mark(t, Some(&pr)))
+                            .child(pull_request_lines(t, &branch, Some(&pr), ws_id, run_id, cx)),
+                    ),
+                    None => panel.child(footer(t, "No pull request yet")),
+                };
+            }
+        }
+        Some(deferred(below_the_row(at).child(panel)).into_any_element())
     }
+}
+
+/// Anchored under the row, its right edge where it was opened from.
+fn below_the_row(at: Point<Pixels>) -> gpui::Anchored {
+    anchored()
+        .anchor(Anchor::TopRight)
+        .position(at)
+        .offset(point(px(0.), px(14.)))
+        .snap_to_window_with_margin(px(8.))
+}
+
+/// A floating card: the chip's panel or the ⋯ menu.
+fn popup(t: &Theme, width: f32) -> Div {
+    div()
+        .w(px(width))
+        .flex()
+        .flex_col()
+        .bg(t.raised)
+        .border_1()
+        .border_color(t.border)
+        .rounded(px(9.))
+        .shadow_lg()
+        .overflow_hidden()
+        .text_size(px(12.5))
+        .occlude()
+}
+
+/// A note in the chip's panel: what's off, why, and the fix to copy, with
+/// its buttons.
+fn note(t: &Theme, title: &str, why: &str, fix: &str, buttons: Vec<Stateful<Div>>) -> Div {
+    div()
+        .mx(px(12.))
+        .my(px(8.))
+        .p(px(10.))
+        .rounded(px(7.))
+        .bg(t.input.opacity(0.1))
+        .border_1()
+        .border_color(t.input.opacity(0.35))
+        .text_color(t.text)
+        .child(
+            div()
+                .text_color(t.input)
+                .font_weight(gpui::FontWeight::SEMIBOLD)
+                .child(format!("⚠ {title}")),
+        )
+        .child(div().child(why.to_string()))
+        .child(
+            div()
+                .mt(px(7.))
+                .flex()
+                .items_center()
+                .gap(px(8.))
+                .px(px(8.))
+                .py(px(4.))
+                .rounded(px(5.))
+                .bg(t.chrome)
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .font_family(theme::mono())
+                        .text_size(px(12.))
+                        .text_color(t.bright)
+                        .child(fix.to_string()),
+                )
+                .children(buttons),
+        )
+}
+
+fn note_button(t: &Theme, id: &'static str, label: &'static str, strong: bool) -> Stateful<Div> {
+    div()
+        .id(id)
+        .flex_none()
+        .px(px(8.))
+        .py(px(2.))
+        .rounded(px(4.))
+        .cursor_pointer()
+        .text_color(if strong { t.bg } else { t.accent })
+        .when(strong, |d| d.bg(t.accent))
+        .hover(|d| d.opacity(0.85))
+        .child(label)
+}
+
+fn footer(t: &Theme, text: &str) -> Div {
+    div()
+        .px(px(14.))
+        .py(px(9.))
+        .border_t_1()
+        .border_color(t.border)
+        .text_color(t.muted)
+        .text_size(px(12.))
+        .child(text.to_string())
+}
+
+/// The mark before a branch in the panel, as GitHub draws a pull request's:
+/// green while open, gray as a draft or with none.
+fn branch_mark(t: &Theme, pr: Option<&PullRequest>) -> Div {
+    let color = match pr {
+        Some(pr) if pr.state == "MERGED" => t.renamed,
+        Some(pr) if pr.state == "OPEN" && !pr.draft => t.added,
+        _ => t.faint,
+    };
+    div().flex_none().text_color(color).child("⇅")
+}
+
+/// A branch's two lines in the panel: its pull request's title, or the
+/// branch's name when it has none; then its number, which opens its page,
+/// the branch, and its marks.
+fn pull_request_lines(
+    t: &Theme,
+    branch: &str,
+    pr: Option<&PullRequest>,
+    ws: u64,
+    run: u32,
+    cx: &mut Context<Root>,
+) -> Div {
+    let title = pr.map_or(branch.to_string(), |p| p.title.clone());
+    let mut second = div()
+        .flex()
+        .items_center()
+        .gap(px(6.))
+        .text_size(px(12.))
+        .text_color(t.muted);
+    if let Some(pr) = pr {
+        let url = pr.url.clone();
+        second = second
+            .child(
+                div()
+                    .id(SharedString::from(format!("pr-{}", pr.number)))
+                    .text_color(t.accent)
+                    .cursor_pointer()
+                    .hover(|d| d.underline())
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        cx.stop_propagation();
+                        this.close_chip_panel(cx);
+                        this.open_page(ws, run, url.clone(), cx)
+                    }))
+                    .child(format!("#{}", pr.number)),
+            )
+            .child(div().child(branch.to_string()))
+            .children(pull_request_marks(pr, t));
+    }
+    div()
+        .flex()
+        .flex_col()
+        .min_w_0()
+        .child(div().text_color(t.bright).truncate().child(title))
+        .when(pr.is_some(), |d| d.child(second))
 }
 
 /// `url` is the pull request page at `page`, or one of its tabs, such as
@@ -261,5 +858,13 @@ mod tests {
         assert!(on_page(&format!("{page}/files"), page));
         assert!(on_page(&format!("{page}#discussion"), page));
         assert!(!on_page("https://github.com/o/r/pull/123", page));
+    }
+
+    #[test]
+    fn only_signing_in_is_left_to_the_user() {
+        assert!(GhProblem::NotInstalled.request().is_some());
+        assert!(GhProblem::NoStack.request().is_some());
+        assert!(GhProblem::SignedOut.request().is_none());
+        assert_eq!(GhProblem::SignedOut.fix(), "gh auth login");
     }
 }

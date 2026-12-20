@@ -655,6 +655,20 @@ impl TerminalView {
         }
     }
 
+    /// Sends `text` as if pasted, then Enter a moment later: a message to
+    /// the program, such as an agent's prompt. Enter in the same write
+    /// would be read as part of the paste, a new line rather than sending.
+    pub fn send_message(&mut self, text: &str, cx: &mut Context<Self>) {
+        self.paste(text, cx);
+        cx.spawn(async move |this, cx| {
+            cx.background_executor()
+                .timer(std::time::Duration::from_millis(150))
+                .await;
+            let _ = this.update(cx, |view, _| view.write_pty(b"\r"));
+        })
+        .detach();
+    }
+
     fn paste(&mut self, text: &str, cx: &mut Context<Self>) {
         let mimes = [ClipboardMime::new(b"text/plain")];
         let read = |_: &[u8], w: &mut dyn Write| w.write_all(text.as_bytes());
