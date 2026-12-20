@@ -213,7 +213,7 @@ impl ChangesView {
             .flatten();
         for o in &self.open {
             if let Some(v) = o.view.as_ref().filter(|_| on.as_ref() != Some(&o.path)) {
-                v.update(cx, |v, _| v.discard_page());
+                v.update(cx, |v, cx| v.discard_page(cx));
             }
         }
     }

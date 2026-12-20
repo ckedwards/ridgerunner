@@ -80,6 +80,13 @@ Tested with a hack that typed and saved for the test, so the keys themselves are
 - [ ] **Light theme:** markdown, its code and its mermaid diagrams turn light with the app.
 - [ ] **A README on a remote host or in a container** renders, with its web images but not its
       relative ones.
+- [ ] **A click on a picture, or "Actual size",** shows it at its own size, scrolled when
+      larger than the tab; another click, or "Fit", fits it again.
+- [ ] **"Source" and "Image"** switch an SVG tab between its text and its picture, and edits
+      made in Source show in the picture when you switch back.
+- [ ] **An animated GIF** plays, and stops when the window isn't in front.
+- [ ] **A picture on a remote host or in a container** shows, and follows the file as an agent
+      changes it.
 
 ## Browser pages and pull requests
 

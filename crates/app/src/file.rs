@@ -1,6 +1,8 @@
 //! A file of the run, in a tab: gpui-component's code editor, as the second
 //! spike chose it. Markdown opens rendered, as a page in the browser
-//! (`markdown.rs`), with its source a click away.
+//! (`markdown.rs`), with its source a click away. An image opens as a
+//! picture, drawn by GPUI from its bytes, and an SVG as a picture of its
+//! buffer, with its source a click away too.
 //!
 //! Agents edit the same files, so the file is followed on disk. A buffer
 //! without edits takes each change as it comes, as edits from a line diff.
@@ -22,6 +24,7 @@ use gpui_kit::component::input::{
     InputHitArea, ReplaceAll, ReplaceNext, Rope, RopeExt, TabSize,
 };
 use proto::{FileText, WriteRefused};
+use std::sync::Arc;
 
 actions!(file, [Save]);
 
@@ -59,8 +62,14 @@ pub struct FileView {
     path: String,
     editor: Entity<EditorState>,
     window: AnyWindowHandle,
-    /// Markdown, shown rendered rather than as its source.
+    /// Markdown or an SVG, shown rendered rather than as its source.
     rendered: Option<bool>,
+    /// An image's format, from its name: shown as a picture.
+    format: Option<gpui::ImageFormat>,
+    /// The picture, once read: the file's bytes, or an SVG's buffer.
+    picture: Option<Picture>,
+    /// An image shown at its own size, scrolled, rather than fitted.
+    actual_size: bool,
     /// The rendered markdown, while shown, and the engine it is a page in.
     page: Option<Entity<PageView>>,
     engine: Entity<Engine>,
@@ -107,6 +116,46 @@ pub struct FileView {
     /// Where the editor drew its text and line numbers, as last laid out.
     gutter: std::rc::Rc<std::cell::Cell<Option<Gutter>>>,
     _scroll: gpui::Subscription,
+}
+
+/// An image to show, with its decoded frames kept in GPUI's cache while
+/// claimed: they're let go while its tab is hidden, as the resource rules
+/// ask, and decoded again when shown.
+struct Picture {
+    image: Arc<gpui::Image>,
+    claimed: bool,
+    /// Its digest as `ridged` reads the file: none for an SVG's buffer.
+    digest: Option<u64>,
+    /// The size of its frames, once decoded.
+    decoded: Option<gpui::Size<gpui::DevicePixels>>,
+}
+
+impl Picture {
+    fn new(image: gpui::Image, digest: Option<u64>) -> Self {
+        Self {
+            image: Arc::new(image),
+            claimed: false,
+            digest,
+            decoded: None,
+        }
+    }
+
+    /// Its size in pixels: GPUI draws an SVG at twice its size, to scale it
+    /// smoothly.
+    fn size(&self) -> Option<(u32, u32)> {
+        let scale = match self.image.format() {
+            gpui::ImageFormat::Svg => gpui::SMOOTH_SVG_SCALE_FACTOR,
+            _ => 1.,
+        };
+        let side = |n: gpui::DevicePixels| (n.0 as f32 / scale).round() as u32;
+        (self.decoded).map(|d| (side(d.width), side(d.height)))
+    }
+
+    fn release(&mut self, cx: &mut App) {
+        if std::mem::take(&mut self.claimed) {
+            self.image.clone().release_asset(cx);
+        }
+    }
 }
 
 /// Where the editor draws, from the top left of its area, measured as it's
@@ -163,6 +212,7 @@ impl FileView {
         cx: &mut Context<Self>,
     ) -> Self {
         let language = language_for(&path);
+        let format = image_format(&path);
         let editor = cx.new(|cx| {
             EditorState::new(window, cx)
                 .language(language)
@@ -196,6 +246,13 @@ impl FileView {
         let folder = (host.read(cx).target.hops.is_empty())
             .then(|| path.rsplit_once('/').map(|(f, _)| f.to_string()))
             .flatten();
+        // Its decoded picture leaves GPUI's cache with it.
+        cx.on_release(|this: &mut Self, cx| {
+            if let Some(p) = &mut this.picture {
+                p.release(cx);
+            }
+        })
+        .detach();
         let view = cx.entity().downgrade();
         host.update(cx, |h, _| {
             h.watch(root, move |cx| {
@@ -207,7 +264,11 @@ impl FileView {
             path,
             editor,
             window: window.window_handle(),
-            rendered: (language == "markdown").then_some(true),
+            rendered: (language == "markdown" || format == Some(gpui::ImageFormat::Svg))
+                .then_some(true),
+            format,
+            picture: None,
+            actual_size: false,
             page: None,
             engine,
             folder,
@@ -293,11 +354,111 @@ impl FileView {
         }
     }
 
-    /// Drops the rendered page, which is made again when next shown: for a
-    /// tab not on screen, as the resource rules ask.
-    pub fn discard_page(&mut self) {
+    /// An image with no source to show: shown only as a picture.
+    fn raster(&self) -> bool {
+        self.format.is_some_and(|f| f != gpui::ImageFormat::Svg)
+    }
+
+    /// Shown as a picture: a raster image, or an SVG rendered.
+    fn shows_picture(&self) -> bool {
+        self.raster() || (self.format.is_some() && self.rendered == Some(true))
+    }
+
+    /// Drops the rendered page and the decoded picture, which are made
+    /// again when next shown: for a tab not on screen, as the resource
+    /// rules ask.
+    pub fn discard_page(&mut self, cx: &mut App) {
         self.page = None;
         self._page_events = None;
+        if let Some(p) = &mut self.picture {
+            p.release(cx);
+        }
+    }
+
+    /// Shows `picture` in place of the one shown, letting that one's
+    /// decoded frames go.
+    fn set_picture(&mut self, picture: Option<Picture>, cx: &mut Context<Self>) {
+        if let Some(mut old) = std::mem::replace(&mut self.picture, picture) {
+            old.release(cx);
+        }
+        cx.notify();
+    }
+
+    /// The SVG's buffer as a picture, made if it isn't, once the file is
+    /// read.
+    fn svg_picture(&mut self, cx: &mut Context<Self>) {
+        if self.picture.is_none() && self.base.is_some() {
+            let bytes = self.editor.read(cx).value().as_bytes().to_vec();
+            let image = gpui::Image::from_bytes(gpui::ImageFormat::Svg, bytes);
+            self.set_picture(Some(Picture::new(image, None)), cx);
+        }
+    }
+
+    /// The picture, decoded, at its size or fitted to the tab; or why it
+    /// can't be drawn.
+    fn picture_view(&mut self, window: &mut Window, cx: &mut Context<Self>) -> gpui::AnyElement {
+        let t = Theme::get(cx);
+        let Some(p) = &mut self.picture else {
+            return div().flex_1().into_any_element();
+        };
+        if !p.claimed {
+            p.image.claim_asset(cx);
+            p.claimed = true;
+        }
+        if p.decoded.is_none() {
+            p.decoded = (p.image.clone().use_render_image(window, cx)).map(|r| r.size(0));
+        }
+        let decoded = p.decoded;
+        let image = gpui::img(p.image.clone()).with_fallback(move || {
+            div()
+                .p(px(12.))
+                .text_size(px(12.))
+                .text_color(t.deleted)
+                .child("Can't draw this image")
+                .into_any_element()
+        });
+        let toggle = cx.listener(|v, _, _, cx| {
+            v.actual_size = !v.actual_size;
+            cx.notify();
+        });
+        let area = div()
+            .id("picture")
+            .flex_1()
+            .min_h_0()
+            .bg(t.bg)
+            .on_click(toggle);
+        match self.actual_size {
+            // Centered while it's smaller than the tab, scrolled once larger.
+            true => area
+                .overflow_scroll()
+                .child(
+                    div()
+                        .min_w_full()
+                        .min_h_full()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .p(px(12.))
+                        .child(
+                            div()
+                                .relative()
+                                .flex_none()
+                                .children(decoded.map(|_| checks(None).absolute().size_full()))
+                                .child(image),
+                        ),
+                )
+                .into_any_element(),
+            false => area
+                .p(px(12.))
+                .child(
+                    div()
+                        .relative()
+                        .size_full()
+                        .children(decoded.map(|d| checks(Some(d)).absolute().size_full()))
+                        .child(image.size_full().object_fit(gpui::ObjectFit::ScaleDown)),
+                )
+                .into_any_element(),
+        }
     }
 
     /// The rendered markdown as a page, made if it isn't, once the file is
@@ -328,6 +489,11 @@ impl FileView {
     /// Shows the buffer in the rendered page, in place, so its scroll
     /// position is kept; and in its file, for when it loads again.
     fn update_page(&mut self, cx: &mut Context<Self>) {
+        if self.format.is_some() {
+            // Made again from the buffer when next drawn.
+            self.set_picture(None, cx);
+            return;
+        }
         let Some(page) = &self.page else { return };
         let body = crate::markdown::to_html(&self.editor.read(cx).value());
         page.read(cx)
@@ -551,6 +717,16 @@ impl FileView {
         if self.dirty {
             out.push_str(", with edits not saved");
         }
+        if self.shows_picture() {
+            out.push_str(", shown as an image");
+            if let Some((w, h)) = self.picture.as_ref().and_then(|p| p.size()) {
+                out.push_str(&format!(" of {w}×{h} pixels"));
+            }
+            if self.actual_size {
+                out.push_str(" at its own size");
+            }
+            return out;
+        }
         if self.rendered == Some(true) {
             out.push_str(", shown as rendered markdown");
             return out;
@@ -591,6 +767,15 @@ impl FileView {
 
     fn read(&mut self, cx: &mut Context<Self>) {
         let view = cx.entity().downgrade();
+        if let Some(format) = self.format.filter(|_| self.raster()) {
+            let unless = self.picture.as_ref().and_then(|p| p.digest);
+            self.host.update(cx, |h, _| {
+                h.read_bytes(self.path.clone(), unless, move |result, cx| {
+                    let _ = view.update(cx, |v, cx| v.bytes_loaded(format, result, cx));
+                })
+            });
+            return;
+        }
         self.host.update(cx, |h, _| {
             h.read_file(self.path.clone(), move |result, cx| {
                 let _ = view.update(cx, |v, cx| v.loaded(result, cx));
@@ -629,6 +814,27 @@ impl FileView {
                 self.disk = Some(file);
                 if self.diff.is_some() {
                     self.diff = Some(self.conflict(cx));
+                }
+            }
+        }
+        cx.notify();
+    }
+
+    /// An image's bytes, read: shown, unless unchanged.
+    fn bytes_loaded(
+        &mut self,
+        format: gpui::ImageFormat,
+        result: Result<proto::FileBytes, String>,
+        cx: &mut Context<Self>,
+    ) {
+        match result {
+            Err(e) => self.error = Some(e),
+            Ok(proto::FileBytes { digest, bytes }) => {
+                self.error = None;
+                let shown = self.picture.as_ref().and_then(|p| p.digest);
+                if let Some(bytes) = bytes.filter(|_| shown != Some(digest)) {
+                    let image = gpui::Image::from_bytes(format, bytes);
+                    self.set_picture(Some(Picture::new(image, Some(digest))), cx);
                 }
             }
         }
@@ -793,10 +999,15 @@ impl Focusable for FileView {
 
 impl Render for FileView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let page = match (self.rendered, &self.diff) {
-            (Some(true), None) => self.page(window, cx),
+        let page = match (self.rendered, &self.diff, self.format) {
+            (Some(true), None, None) => self.page(window, cx),
             _ => None,
         };
+        if self.format == Some(gpui::ImageFormat::Svg) && self.rendered == Some(true) {
+            self.svg_picture(cx);
+        }
+        let picture =
+            (self.diff.is_none() && self.shows_picture()).then(|| self.picture_view(window, cx));
         let t = Theme::get(cx);
         let name = self.path.rsplit('/').next().unwrap_or("").to_string();
         let link = |id: &'static str| {
@@ -843,24 +1054,52 @@ impl Render for FileView {
                         .child("Keep mine"),
                 )
         });
-        let markdown = self.rendered.map(|rendered| {
+        // What the picture is: its size in pixels, once decoded, and bytes.
+        let about = (self.picture.as_ref())
+            .filter(|_| picture.is_some())
+            .map(|p| {
+                let bytes = human_bytes(p.image.bytes().len());
+                match p.size() {
+                    Some((w, h)) => format!(" · {w} × {h} · {bytes}"),
+                    None => format!(" · {bytes}"),
+                }
+            })
+            .unwrap_or_default();
+        let header = (self.rendered.is_some() || self.raster()).then(|| {
             bar(div())
                 .bg(t.chrome)
                 .text_color(t.muted)
-                .child(format!("↻ live · {name}"))
+                .child(format!("↻ live · {name}{about}"))
                 .child(div().flex_1())
-                .child(
+                .children(picture.is_some().then(|| {
+                    link("picture-size")
+                        .text_color(t.muted)
+                        .on_click(cx.listener(|v, _, _, cx| {
+                            v.actual_size = !v.actual_size;
+                            cx.notify();
+                        }))
+                        .child(if self.actual_size {
+                            "Fit"
+                        } else {
+                            "Actual size"
+                        })
+                }))
+                .children(self.rendered.map(|rendered| {
+                    let other = match self.format {
+                        Some(_) => "Image",
+                        None => "Rendered",
+                    };
                     link("markdown-toggle")
                         .text_color(t.muted)
                         .on_click(cx.listener(|v, _, _, cx| {
                             v.rendered = v.rendered.map(|r| !r);
                             if v.rendered == Some(false) {
-                                v.discard_page();
+                                v.discard_page(cx);
                             }
                             cx.notify();
                         }))
-                        .child(if rendered { "Source" } else { "Rendered" }),
-                )
+                        .child(if rendered { "Source" } else { other })
+                }))
         });
         let problem = self.error.clone().or(self.message.clone()).map(|text| {
             div()
@@ -919,6 +1158,7 @@ impl Render for FileView {
                     )
                     .into_any_element()
             }
+            (None, _) if picture.is_some() => picture.unwrap(),
             (None, Some(true)) => div().flex_1().min_h_0().children(page).into_any_element(),
             _ => div()
                 .relative()
@@ -954,10 +1194,41 @@ impl Render for FileView {
             .key_context("FileView")
             .on_action(cx.listener(Self::save))
             .children(changed)
-            .children(markdown)
+            .children(header)
             .children(problem)
             .child(body)
     }
+}
+
+/// A checkerboard under a picture, so what's transparent in it shows as
+/// such: in GIMP's mid-tone grays, which dark and light pictures both stand
+/// out on. Under the whole area, or, given the picture's decoded size, under
+/// where GPUI draws it scaled down to fit.
+fn checks(fit: Option<gpui::Size<gpui::DevicePixels>>) -> gpui::Canvas<()> {
+    const SIDE: f32 = 12.;
+    gpui::canvas(
+        |_, _, _| {},
+        move |area, _, window, _| {
+            let bounds = match fit {
+                Some(size) => gpui::ObjectFit::ScaleDown.get_bounds(area, size),
+                None => area,
+            };
+            window.paint_quad(gpui::fill(bounds, gpui::rgb(0x999999)));
+            let dark = gpui::rgb(0x666666);
+            let (columns, rows) = (
+                (f32::from(bounds.size.width) / SIDE).ceil() as usize,
+                (f32::from(bounds.size.height) / SIDE).ceil() as usize,
+            );
+            for row in 0..rows {
+                for column in (row % 2..columns).step_by(2) {
+                    let origin =
+                        bounds.origin + gpui::point(px(column as f32), px(row as f32)) * SIDE;
+                    let square = gpui::Bounds::new(origin, gpui::size(px(SIDE), px(SIDE)));
+                    window.paint_quad(gpui::fill(square.intersect(&bounds), dark));
+                }
+            }
+        },
+    )
 }
 
 /// Where the line numbers end, from `left`, the left of the editor's area
@@ -1056,6 +1327,34 @@ fn apply_change(
     state.set_scroll_offset(scroll, cx);
 }
 
+/// An image's format, from its name's extension: those GPUI draws.
+fn image_format(path: &str) -> Option<gpui::ImageFormat> {
+    use gpui::ImageFormat::*;
+    let name = path.rsplit('/').next().unwrap_or(path);
+    let ext = name.rsplit_once('.')?.1.to_ascii_lowercase();
+    Some(match ext.as_str() {
+        "png" => Png,
+        "jpg" | "jpeg" => Jpeg,
+        "webp" => Webp,
+        "gif" => Gif,
+        "svg" => Svg,
+        "bmp" => Bmp,
+        "tif" | "tiff" => Tiff,
+        "ico" => Ico,
+        "pbm" | "pgm" | "ppm" | "pnm" => Pnm,
+        _ => return None,
+    })
+}
+
+/// A count of bytes, as people read it.
+fn human_bytes(n: usize) -> String {
+    match n {
+        0..1024 => format!("{n} B"),
+        1024..1_048_576 => format!("{:.0} KB", n as f64 / 1024.),
+        _ => format!("{:.1} MB", n as f64 / 1_048_576.),
+    }
+}
+
 /// The editor's language name for a file, from its extension.
 fn language_for(path: &str) -> &'static str {
     let name = path.rsplit('/').next().unwrap_or(path);
@@ -1084,6 +1383,19 @@ fn language_for(path: &str) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn images_are_known_by_their_extension() {
+        use gpui::ImageFormat::*;
+        assert_eq!(image_format("/w/shot.PNG"), Some(Png));
+        assert_eq!(image_format("/w/logo.svg"), Some(Svg));
+        assert_eq!(image_format("/w/a.jpeg"), Some(Jpeg));
+        assert_eq!(image_format("/w/png"), None);
+        assert_eq!(image_format("/w/main.rs"), None);
+        assert_eq!(human_bytes(512), "512 B");
+        assert_eq!(human_bytes(250_000), "244 KB");
+        assert_eq!(human_bytes(3 << 20), "3.0 MB");
+    }
 
     #[test]
     fn a_conflict_shows_yours_against_the_disk() {

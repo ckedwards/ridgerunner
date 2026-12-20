@@ -503,6 +503,17 @@ fn handle(
                 let _ = tx.send(Event::FileRead { path, result });
             });
         }
+        Request::ReadBytes { path, unless } => {
+            let tx = tx.clone();
+            std::thread::spawn(move || {
+                let result = changes::read_bytes(&path, unless);
+                let _ = tx.send(Event::FileBytes {
+                    path,
+                    unless,
+                    result,
+                });
+            });
+        }
         Request::Dirty { path } => {
             let tx = tx.clone();
             std::thread::spawn(move || {

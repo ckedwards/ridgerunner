@@ -777,7 +777,7 @@ impl Workspace {
                     // A markdown file's rendered page is dropped, and made
                     // again from the file when shown.
                     Tab::File { view: Some(v), .. } if hidden => {
-                        v.update(cx, |v, _| v.discard_page());
+                        v.update(cx, |v, cx| v.discard_page(cx));
                     }
                     _ => {}
                 }

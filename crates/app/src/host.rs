@@ -145,6 +145,7 @@ fn answer_key(event: &Event) -> Option<String> {
         Event::Children { path, folder, .. } => format!("children {path}\0{folder}"),
         Event::FileDiff { path, file, .. } => format!("diff {path}\0{file}"),
         Event::FileRead { path, .. } => format!("read {path}"),
+        Event::FileBytes { path, unless, .. } => format!("bytes {path}\0{unless:?}"),
         Event::FileWritten { path, .. } => format!("write {path}"),
         Event::PullRequest { path, .. } => format!("pr {path}"),
         Event::StackPullRequests { path, .. } => format!("stack prs {path}"),
@@ -519,6 +520,26 @@ impl Host {
                 then(result, cx)
             }
         });
+    }
+
+    /// A file's bytes, to show it as an image: none in the answer if they
+    /// still have digest `unless`.
+    pub fn read_bytes(
+        &mut self,
+        path: String,
+        unless: Option<u64>,
+        then: impl FnOnce(Result<proto::FileBytes, String>, &mut App) + 'static,
+    ) {
+        let key = format!("bytes {path}\0{unless:?}");
+        self.ask(
+            key,
+            Request::ReadBytes { path, unless },
+            move |event, cx| {
+                if let Event::FileBytes { result, .. } = event {
+                    then(result, cx)
+                }
+            },
+        );
     }
 
     /// Watches what git doesn't ignore in the folder at `path`, and its git
@@ -1047,6 +1068,7 @@ impl Host {
             | Event::Children { .. }
             | Event::FileDiff { .. }
             | Event::FileRead { .. }
+            | Event::FileBytes { .. }
             | Event::FileWritten { .. }
             | Event::PullRequest { .. }
             | Event::StackPullRequests { .. }

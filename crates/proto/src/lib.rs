@@ -133,6 +133,12 @@ pub enum Request {
     ReadFile {
         path: String,
     },
+    /// A file's bytes, to show it as an image: none if they still have
+    /// digest `unless`, the image the app already shows.
+    ReadBytes {
+        path: String,
+        unless: Option<u64>,
+    },
     /// How many uncommitted changes the checkout or worktree at `path` has,
     /// untracked files among them.
     Dirty {
@@ -346,6 +352,12 @@ pub enum Event {
     FileRead {
         path: String,
         result: Result<FileText, String>,
+    },
+    /// The answer to a [`Request::ReadBytes`].
+    FileBytes {
+        path: String,
+        unless: Option<u64>,
+        result: Result<FileBytes, String>,
     },
     /// The branch's pull request; none if it has none.
     PullRequest {
@@ -578,6 +590,15 @@ pub struct FileText {
     /// The bytes were UTF-8, so the text is the file exactly and can be
     /// saved; otherwise it was read lossily, for viewing only.
     pub exact: bool,
+}
+
+/// A file's bytes, as read to show it as an image.
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
+pub struct FileBytes {
+    /// [`digest`] of the bytes.
+    pub digest: u64,
+    /// None when they have the digest the read named: unchanged.
+    pub bytes: Option<Vec<u8>>,
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]

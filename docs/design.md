@@ -895,6 +895,17 @@ Editing is required for 1.0. The viewer came first and editing is layered on it.
   - **Images:** relative ones show for workspaces on this machine. On a remote host or in a
     container only web images show, until the page can fetch through `ridged`.
   - **A hidden tab drops its page,** which is made again when shown, as the resource rules ask.
+- **Images:** PNG, JPEG, GIF (animated too), WebP, BMP, TIFF, ICO and Netpbm open as a picture
+  in place of the editor, drawn by GPUI from the file's bytes, which `ridged` reads, so a remote
+  host or a container shows them as this machine does. An SVG opens as a picture of its buffer,
+  unsaved edits included, with "Source" to see and edit its text, as markdown has.
+  - **Fitted:** scaled down to fit the tab, never up, over a checkerboard where it's
+    transparent. A click, or "Actual size", shows it at its own size, scrolled; the bar gives
+    its size in pixels and bytes.
+  - **Live:** it follows the file on disk. A read names the digest of the picture shown, and
+    `ridged` sends the bytes only when they differ, so a change elsewhere in the worktree
+    doesn't send the picture again. Up to 32 MiB.
+  - **A hidden tab lets its decoded picture go,** decoded again when shown.
 
 - **In for 1.0:** typing, undo and redo, find and replace, indentation, save, and syntax
   highlighting while editing.
@@ -1370,6 +1381,7 @@ one 908-byte version from January 2021, a library only, with no command and no r
 | 2026-12-19 | A page tab keeps its address, scroll, zoom, size and agent toggle across a restart, not its back and forward history |
 | 2026-12-19 | The agent can force a page's size, with a `size` tool, in its own page or one handed to it, as the user's size button does; it had no way to see a page at a phone's or tablet's size |
 | 2026-12-20 | A click in the page takes find's highlights away and leaves its box open, as Ladybird's own browser does. Rejected: closing the box with them, or finding again after each click, which would clear the click's selection and move the page |
+| 2026-12-20 | Images and SVGs open as pictures in their file tab, drawn by GPUI from bytes `ridged` reads; an SVG has "Source" for its text, as markdown has |
 
 ## References
 

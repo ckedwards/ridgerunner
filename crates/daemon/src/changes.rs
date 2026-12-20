@@ -200,6 +200,24 @@ pub fn read_file(path: &str) -> Result<proto::FileText> {
     })
 }
 
+/// The file at `path`'s bytes, to show it as an image; none if they still
+/// have digest `unless`, so an image already shown isn't sent again each
+/// time something in its worktree changes. Up to 32 MiB, GPUI's own limit
+/// for an image from the web, well inside a frame.
+pub fn read_bytes(path: &str, unless: Option<u64>) -> Result<proto::FileBytes> {
+    const LIMIT: u64 = 32 << 20;
+    let meta = std::fs::metadata(path).map_err(|e| format!("{path}: {e}"))?;
+    if meta.len() > LIMIT {
+        return Err(format!("{path} is over 32 MiB"));
+    }
+    let bytes = std::fs::read(path).map_err(|e| format!("{path}: {e}"))?;
+    let digest = proto::digest(&bytes);
+    Ok(proto::FileBytes {
+        digest,
+        bytes: (unless != Some(digest)).then_some(bytes),
+    })
+}
+
 /// Writes `text` over the file at `path`, unless its bytes no longer have
 /// digest `base`: an agent's change since the app read it is never written
 /// over. A file that already holds `text`, as after a save sent again on a
@@ -746,5 +764,24 @@ mod tests {
         );
         let c = look.children("c").unwrap();
         assert_eq!(c[0].change, Some(Change::Deleted));
+    }
+
+    #[test]
+    fn an_image_is_sent_again_only_once_it_changes() {
+        let dir = std::env::temp_dir().join(format!("ridged-bytes-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("a.png");
+        std::fs::write(&file, b"\x89PNG\0one").unwrap();
+        let path = file.to_str().unwrap();
+
+        let first = read_bytes(path, None).unwrap();
+        assert_eq!(first.bytes.as_deref(), Some(&b"\x89PNG\0one"[..]));
+        let same = read_bytes(path, Some(first.digest)).unwrap();
+        assert_eq!((same.digest, same.bytes), (first.digest, None));
+        std::fs::write(&file, b"\x89PNG\0two").unwrap();
+        let changed = read_bytes(path, Some(first.digest)).unwrap();
+        assert_eq!(changed.bytes.as_deref(), Some(&b"\x89PNG\0two"[..]));
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }
