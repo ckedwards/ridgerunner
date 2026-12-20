@@ -801,6 +801,7 @@ impl FileView {
             return;
         };
         let (editor, view) = (self.editor.clone(), cx.entity().downgrade());
+        let padding = self.padding();
         let waiting = cx.update_window(self.window, |_, window, cx| {
             if editor.read(cx).line_height().is_none() && tries < 10 {
                 window.on_next_frame(move |_, cx| {
@@ -809,9 +810,7 @@ impl FileView {
                 window.refresh();
                 return true;
             }
-            editor.update(cx, |e, cx| {
-                e.set_cursor_position(Position::new(line, column), window, cx)
-            });
+            editor.update(cx, |e, cx| go_to_line(e, line, column, padding, window, cx));
             false
         });
         if let Ok(false) = waiting {
@@ -1410,6 +1409,30 @@ fn human_bytes(n: usize) -> String {
     }
 }
 
+/// Puts the cursor on `line` and `column`, from 0, and scrolls the line a
+/// quarter of the way down, below the pinned lines; `padding` is how far
+/// below the top the text starts. The cursor's own scroll only just shows
+/// the line, at the bottom, and goes no further than the text last laid
+/// out, which for a file just read is none of it: this scroll waits for the
+/// next frame's layout.
+fn go_to_line(
+    e: &mut EditorState,
+    line: u32,
+    column: u32,
+    padding: f64,
+    window: &mut Window,
+    cx: &mut Context<EditorState>,
+) {
+    e.set_cursor_position(Position::new(line, column), window, cx);
+    let Some(height) = e.line_height().map(|h| f64::from(f32::from(h))) else {
+        return;
+    };
+    let view = f64::from(f32::from(e.input_bounds().size.height));
+    let above = (view / 4.).max(height * 6.).min(view / 2.);
+    let row = e.display_map().buffer_line_to_display_row(line as usize) as f64;
+    e.set_scroll_y_f64(-(row * height + padding - above).max(0.), cx);
+}
+
 /// The editor's language name for a file, from its extension.
 fn language_for(path: &str) -> &'static str {
     let name = path.rsplit('/').next().unwrap_or(path);
@@ -1438,6 +1461,79 @@ fn language_for(path: &str) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// An editor drawn in a window 600 pixels high, with `lines` lines.
+    struct Shown(Entity<EditorState>);
+
+    impl Render for Shown {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            div().size_full().child(Editor::new(&self.0).size_full())
+        }
+    }
+
+    fn shown(cx: &mut gpui::TestAppContext) -> (Entity<EditorState>, &mut gpui::VisualTestContext) {
+        cx.update(gpui_kit::init);
+        let editor = std::cell::RefCell::new(None);
+        let (_, cx) = cx.add_window_view(|window, cx| {
+            let state = cx.new(|cx| EditorState::new(window, cx).line_number(true));
+            *editor.borrow_mut() = Some(state.clone());
+            let view = cx.new(|_| Shown(state));
+            gpui_kit::base::Root::new(view, window, cx)
+        });
+        cx.simulate_resize(gpui::size(px(800.), px(600.)));
+        cx.run_until_parked();
+        (editor.into_inner().unwrap(), cx)
+    }
+
+    fn text(lines: usize) -> String {
+        (1..=lines).map(|i| format!("line {i}\n")).collect()
+    }
+
+    /// Where line `line`, from 0, is drawn, in lines from the top.
+    fn drawn_at(
+        editor: &Entity<EditorState>,
+        line: usize,
+        cx: &mut gpui::VisualTestContext,
+    ) -> f64 {
+        editor.read_with(cx, |e, _| {
+            let height = f64::from(f32::from(e.line_height().unwrap()));
+            line as f64 - (-e.scroll_y_f64()) / height
+        })
+    }
+
+    /// A file just read: the text and the jump in one go, before the editor
+    /// has laid the text out. The line was left off screen.
+    #[gpui::test]
+    fn goes_to_a_line_in_a_file_just_read(cx: &mut gpui::TestAppContext) {
+        let (editor, cx) = shown(cx);
+        cx.update(|window, cx| {
+            editor.update(cx, |e, cx| {
+                e.set_value(text(500), window, cx);
+                go_to_line(e, 299, 0, 0., window, cx);
+            })
+        });
+        cx.run_until_parked();
+        assert_eq!(editor.read_with(cx, |e, _| e.cursor_position().line), 299);
+        let at = drawn_at(&editor, 299, cx);
+        assert!((5.0..12.0).contains(&at), "line 300 drawn {at} lines down");
+    }
+
+    /// A file open already: the line goes near the top, not to the bottom
+    /// edge, as the cursor's own scroll leaves it.
+    #[gpui::test]
+    fn a_line_goes_near_the_top(cx: &mut gpui::TestAppContext) {
+        let (editor, cx) = shown(cx);
+        cx.update(|window, cx| editor.update(cx, |e, cx| e.set_value(text(500), window, cx)));
+        cx.run_until_parked();
+        cx.update(|window, cx| editor.update(cx, |e, cx| go_to_line(e, 59, 0, 0., window, cx)));
+        cx.run_until_parked();
+        let at = drawn_at(&editor, 59, cx);
+        assert!((5.0..12.0).contains(&at), "line 60 drawn {at} lines down");
+        // Near the start, it stays where it is.
+        cx.update(|window, cx| editor.update(cx, |e, cx| go_to_line(e, 2, 0, 0., window, cx)));
+        cx.run_until_parked();
+        assert_eq!(drawn_at(&editor, 2, cx), 2.);
+    }
 
     #[test]
     fn images_are_known_by_their_extension() {

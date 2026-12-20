@@ -420,7 +420,9 @@ clicked in the real app is untried.
       underlines it and shows a hand; letting go of Ctrl takes them away. A word that names no
       file, such as `e.g`, isn't underlined.
 - [ ] **Ctrl+click on a file of the worktree** shows it in the files tab, its cursor on the
-      line given and scrolled to it, both for a file not open yet and for one already open.
+      line given and that line about a quarter of the way down, both for a file not open yet
+      and for one already open. Tried: a file not open didn't scroll to its line, and one
+      open left the line on the bottom edge; both fixed, with tests, and not yet tried again.
 - [ ] **Ctrl+click on a file outside the worktree,** such as `~/.bashrc`, opens a file tab of
       its own, named by the file.
 - [ ] **Ctrl+click on an image or an HTML file,** such as `/tmp/shot.png` or a report under
