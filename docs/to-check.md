@@ -548,3 +548,28 @@ are from GitHub's docs, untried.
 - [ ] **An x86_64 host and an aarch64 one open at once,** each with its own build.
 - [ ] **A host the app has no build for,** such as an Intel Mac over SSH: the workspace says
       "this app has no ridged for Darwin x86_64" and names the builds it has.
+
+## Releases and installing them
+
+Built by `.github/workflows/release.yml`; tried only as far as CI builds them.
+
+- [ ] **The Mac install on the work Mac:** the `curl … get.sh | sh` line in docs/install.md puts
+      `Ridgerunner.app` in `~/Applications`, and it opens from Finder and Spotlight with its
+      icon, with no Gatekeeper prompt. `xattr -l ~/Applications/Ridgerunner.app` shows no
+      `com.apple.quarantine`.
+- [ ] **What allowlisting does:** `santactl status` on the work Mac, and whether Santa or another
+      tool blocks the app or `ridged` as it starts.
+- [ ] **`ridge` in Terminal** on the Mac, through the `~/.local/bin` link, finds the bundle's
+      `ridged` and Ladybird, and opens a folder given to it.
+- [ ] **A local workspace on the Mac:** the app copies `ridged-macos-aarch64` to
+      `~/.cache/ridgerunner`, and terminals, files and git work; a shell's folder follows `cd`
+      (`proc_pidinfo`), and a shell left in a removed worktree gets the left-behind bar.
+- [ ] **The Mac reaching a Linux host** over SSH, which gets the Linux build of `ridged`.
+- [ ] **Cmd+click** opens a path in a Mac terminal, where Linux uses Ctrl+click.
+- [ ] **A page tab on the Mac:** Ladybird starts from the bundle, a page loads and draws, and
+      GitHub signs in.
+- [ ] **The Linux install** from the same line: Ridgerunner in the launcher with its icon, and
+      `ridge` on the PATH; run again, it updates in place.
+- [ ] **A Linux tarball unpacked anywhere** runs as `./ridgerunner/bin/ridge`, finding its
+      `ridged` and Ladybird beside it, on x86_64 and on aarch64.
+- [ ] **Ladybird built for a baseline CPU** runs on an older x86_64 machine without AVX-512.
