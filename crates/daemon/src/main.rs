@@ -514,6 +514,12 @@ fn handle(
                 });
             });
         }
+        Request::FindFile { path } => send(Event::FileFound {
+            found: full_path(&path)
+                .ok()
+                .filter(|full| std::path::Path::new(full).is_file()),
+            path,
+        }),
         Request::Dirty { path } => {
             let tx = tx.clone();
             std::thread::spawn(move || {

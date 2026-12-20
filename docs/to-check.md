@@ -410,3 +410,24 @@ Built; the tools in a handed-over page are untried against a real page.
 - [ ] **On GitHub,** in the pull request's tab handed over, the agent can write a comment as
       you, and can't once you take the page back.
 
+
+## Opening paths and addresses from a terminal
+
+Tests moved the pointer and clicked with Ctrl held over a terminal's text; opening what was
+clicked in the real app is untried.
+
+- [ ] **Ctrl over a path** in the agent's output, such as `crates/app/src/main.rs:12`,
+      underlines it and shows a hand; letting go of Ctrl takes them away. A word that names no
+      file, such as `e.g`, isn't underlined.
+- [ ] **Ctrl+click on a file of the worktree** shows it in the files tab, its cursor on the
+      line given and scrolled to it, both for a file not open yet and for one already open.
+- [ ] **Ctrl+click on a file outside the worktree,** such as `~/.bashrc`, opens a file tab of
+      its own, named by the file.
+- [ ] **Ctrl+click on an image or an HTML file,** such as `/tmp/shot.png` or a report under
+      `target/`, opens a page tab showing it.
+- [ ] **Ctrl+click on a web address** opens a page tab, or shows the one already on it.
+- [ ] **In Claude Code,** which takes the mouse, Ctrl+click opens the link and Claude Code
+      doesn't react to the click; a plain click still reaches it.
+- [ ] **In a shell after `cd`,** a relative path opens from the new folder, where the shell
+      reports it (OSC 7); fish does by default, bash and zsh only with their own setup.
+- [ ] **A file tab of a file outside the worktree** comes back after a restart.

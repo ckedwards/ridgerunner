@@ -21,7 +21,7 @@ use gpui::{
 use gpui_kit::component::highlighter::SyntaxHighlighter;
 use gpui_kit::component::input::{
     Editor, EditorState, GutterColumn, GutterDecoration, GutterDecorationCollection, InputEvent,
-    InputHitArea, ReplaceAll, ReplaceNext, Rope, RopeExt, TabSize,
+    InputHitArea, Position, ReplaceAll, ReplaceNext, Rope, RopeExt, TabSize,
 };
 use proto::{FileText, WriteRefused};
 use std::sync::Arc;
@@ -116,6 +116,9 @@ pub struct FileView {
     /// Where the editor drew its text and line numbers, as last laid out.
     gutter: std::rc::Rc<std::cell::Cell<Option<Gutter>>>,
     _scroll: gpui::Subscription,
+    /// The line and column to put the cursor on once the file is read,
+    /// from 0: a link to it followed.
+    go_to: Option<(u32, u32)>,
 }
 
 /// An image to show, with its decoded frames kept in GPUI's cache while
@@ -202,11 +205,12 @@ struct Pinned {
 
 impl FileView {
     /// The file at `path` on `host`, in the worktree at `root`, which is
-    /// watched for its changes.
+    /// watched for its changes. A file outside any worktree has no `root`,
+    /// and isn't followed on disk.
     pub fn new(
         host: Entity<Host>,
         engine: Entity<Engine>,
-        root: String,
+        root: Option<String>,
         path: String,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -254,11 +258,13 @@ impl FileView {
         })
         .detach();
         let view = cx.entity().downgrade();
-        host.update(cx, |h, _| {
-            h.watch(root, move |cx| {
-                let _ = view.update(cx, |v, cx| v.read(cx));
-            })
-        });
+        if let Some(root) = root {
+            host.update(cx, |h, _| {
+                h.watch(root, move |cx| {
+                    let _ = view.update(cx, |v, cx| v.read(cx));
+                })
+            });
+        }
         let mut this = Self {
             host,
             path,
@@ -295,6 +301,7 @@ impl FileView {
             sticky_highlighter: None,
             gutter: Default::default(),
             _scroll: scroll,
+            go_to: None,
         };
         this.restore_unsaved(window, cx);
         this.read(cx);
@@ -765,6 +772,53 @@ impl FileView {
         out
     }
 
+    /// Puts the cursor on `line` and `column`, from 1, now or once the file
+    /// is read, and scrolls to it.
+    pub fn go_to(&mut self, line: u32, column: u32, cx: &mut Context<Self>) {
+        self.go_to = Some((line.saturating_sub(1), column.saturating_sub(1)));
+        if self.base.is_some() {
+            // Asked from within the window's update, as a click is: the
+            // editor's window is reached once that's over.
+            let view = cx.entity().downgrade();
+            cx.defer(move |cx| {
+                let _ = view.update(cx, |v, cx| v.apply_go_to(cx));
+            });
+        }
+    }
+
+    fn apply_go_to(&mut self, cx: &mut Context<Self>) {
+        self.try_go_to(0, cx);
+    }
+
+    /// The editor scrolls to its cursor only once it's laid out: a file
+    /// just opened waits a frame or two for it. Rendered markdown has no
+    /// lines to go to.
+    fn try_go_to(&mut self, tries: u32, cx: &mut Context<Self>) {
+        if self.rendered == Some(true) {
+            self.go_to = None;
+        }
+        let Some((line, column)) = self.go_to else {
+            return;
+        };
+        let (editor, view) = (self.editor.clone(), cx.entity().downgrade());
+        let waiting = cx.update_window(self.window, |_, window, cx| {
+            if editor.read(cx).line_height().is_none() && tries < 10 {
+                window.on_next_frame(move |_, cx| {
+                    let _ = view.update(cx, |v, cx| v.try_go_to(tries + 1, cx));
+                });
+                window.refresh();
+                return true;
+            }
+            editor.update(cx, |e, cx| {
+                e.set_cursor_position(Position::new(line, column), window, cx)
+            });
+            false
+        });
+        if let Ok(false) = waiting {
+            self.go_to = None;
+        }
+    }
+
     fn read(&mut self, cx: &mut Context<Self>) {
         let view = cx.entity().downgrade();
         if let Some(format) = self.format.filter(|_| self.raster()) {
@@ -858,6 +912,7 @@ impl FileView {
         self.update_page(cx);
         if first {
             self.draw_marks(cx);
+            self.apply_go_to(cx);
         }
     }
 

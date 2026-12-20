@@ -5,13 +5,16 @@
 //! program's output.
 
 mod keys;
+pub mod links;
 mod view;
 
 use gpui::{App, KeyBinding, NoAction};
 use libghostty_vt::{Terminal, color::Palette};
 
 pub use libghostty_vt::color::Rgb;
-pub use view::{SYMBOLS_FONT, TERM, TerminalView, font_family, set_scrollback_lines};
+pub use view::{
+    Link, LinkEvent, SYMBOLS_FONT, TERM, TerminalView, font_family, set_scrollback_lines,
+};
 
 /// The key context a terminal's keys are bound in.
 pub const KEY_CONTEXT: &str = "Terminal";

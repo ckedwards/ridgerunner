@@ -139,6 +139,11 @@ pub enum Request {
         path: String,
         unless: Option<u64>,
     },
+    /// Whether `path`, a full path or one from `~`, names a file: a path in
+    /// a terminal's text, to open.
+    FindFile {
+        path: String,
+    },
     /// How many uncommitted changes the checkout or worktree at `path` has,
     /// untracked files among them.
     Dirty {
@@ -358,6 +363,11 @@ pub enum Event {
         path: String,
         unless: Option<u64>,
         result: Result<FileBytes, String>,
+    },
+    /// The file at `path`, its `~` expanded, if there is one.
+    FileFound {
+        path: String,
+        found: Option<String>,
     },
     /// The branch's pull request; none if it has none.
     PullRequest {

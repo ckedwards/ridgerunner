@@ -75,6 +75,8 @@ pub struct ChangesView {
     /// The file shown is the first changed one, shown for the user rather
     /// than by them: a new base picks again.
     first_shown: bool,
+    /// A file's line and column to go to, from 1, once its editor is made.
+    go_to: Option<(String, (u32, u32))>,
 }
 
 /// What the files tab asks of the window, by a file's path in the worktree.
@@ -144,6 +146,7 @@ impl ChangesView {
             focus_file: false,
             picked: false,
             first_shown: false,
+            go_to: None,
         };
         this.look(cx);
         this
@@ -181,10 +184,17 @@ impl ChangesView {
         }
     }
 
-    /// Opens a file and shows it, kept in the open list: a link followed.
-    pub fn open_file(&mut self, file: String, cx: &mut Context<Self>) {
-        self.show_file(file, true, cx);
+    /// Opens a file and shows it, kept in the open list, at a line and
+    /// column from 1 if given: a link followed.
+    pub fn open_file(&mut self, file: String, at: Option<(u32, u32)>, cx: &mut Context<Self>) {
+        self.show_file(file.clone(), true, cx);
         self.as_diff = Some(false);
+        let Some((line, column)) = at else { return };
+        let view = (self.open.iter().find(|o| o.path == file)).and_then(|o| o.view.clone());
+        match view {
+            Some(view) => view.update(cx, |v, cx| v.go_to(line, column, cx)),
+            None => self.go_to = Some((file, (line, column))),
+        }
     }
 
     /// The open files' editors, made so far.
@@ -391,7 +401,10 @@ impl ChangesView {
             let (host, root) = (self.host.clone(), self.path.clone());
             let engine = cx.global::<PageEngine>().0.clone();
             let full = format!("{root}/{file}");
-            let view = cx.new(|cx| FileView::new(host, engine, root, full, window, cx));
+            let view = cx.new(|cx| FileView::new(host, engine, Some(root), full, window, cx));
+            if let Some((_, (line, column))) = self.go_to.take_if(|(f, _)| *f == file) {
+                view.update(cx, |v, cx| v.go_to(line, column, cx));
+            }
             // An edit keeps a previewed file open; and its dot shows.
             let edits = cx.observe(&view, move |this, view, cx| {
                 if view.read(cx).dirty() {

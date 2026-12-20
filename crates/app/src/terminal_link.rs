@@ -1,0 +1,308 @@
+//! Where a path or an address in a terminal's text opens, held with Ctrl and
+//! clicked: a file of the run's worktree in its files tab, any other file in
+//! a tab of its own, and a web address, an image or an HTML page in a page
+//! tab.
+
+use term::{Link, links::Found};
+
+/// A run, as far as its terminals' links need it.
+pub struct RunPaths {
+    /// The run's worktree on the workspace's host.
+    pub path: String,
+    /// The folder its terminals start in: a relative path with no folder
+    /// from the shell is taken from here.
+    pub cwd: String,
+    /// Its terminals are in a container, whose folder `cwd` is the
+    /// worktree's.
+    pub container: bool,
+    /// The workspace is on this machine, where the browser can load its
+    /// files.
+    pub local: bool,
+}
+
+/// What a link asks for before it can open.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Wanted {
+    /// A web page: it opens as it is.
+    Page(String),
+    /// A file, if the host has one at this full path or path from `~`.
+    File {
+        path: String,
+        line: Option<u32>,
+        column: Option<u32>,
+    },
+}
+
+/// Where a link opens.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Opening {
+    /// In the files tab, by the file's path in the worktree.
+    RunFile {
+        file: String,
+        line: Option<u32>,
+        column: Option<u32>,
+    },
+    /// In a file tab of its own, by its full path.
+    File {
+        path: String,
+        line: Option<u32>,
+        column: Option<u32>,
+    },
+    /// In a page tab.
+    Page(String),
+}
+
+impl RunPaths {
+    /// What `link` asks for: a page, or a file to look for.
+    pub fn wanted(&self, link: &Link) -> Option<Wanted> {
+        let (path, line, column) = match &link.found {
+            Found::Url(url) if url.starts_with("http://") || url.starts_with("https://") => {
+                return Some(Wanted::Page(url.clone()));
+            }
+            Found::Url(url) => (from_file_url(url)?, None, None),
+            Found::Path { path, line, column } => (path.clone(), *line, *column),
+        };
+        let path = if path.starts_with('/') {
+            path
+        } else if path == "~" || path.starts_with("~/") {
+            return Some(Wanted::File { path, line, column });
+        } else {
+            let base = (link.pwd.as_deref())
+                .and_then(from_file_url)
+                .unwrap_or_else(|| self.cwd.clone());
+            format!("{}/{path}", base.trim_end_matches('/'))
+        };
+        let path = self.on_host(&normalize(&path));
+        Some(Wanted::File { path, line, column })
+    }
+
+    /// A path in the run's container as the host has it: the container's
+    /// folder for the worktree is the worktree.
+    fn on_host(&self, path: &str) -> String {
+        let cwd = self.cwd.trim_end_matches('/');
+        match path.strip_prefix(cwd) {
+            Some(rest) if self.container && (rest.is_empty() || rest.starts_with('/')) => {
+                format!("{}{rest}", self.path)
+            }
+            _ => path.to_string(),
+        }
+    }
+
+    /// Where the file the host found at `path` opens, if anywhere. An image
+    /// or a page shows only where the browser can load it, on this machine.
+    pub fn opening(&self, path: &str, line: Option<u32>, column: Option<u32>) -> Option<Opening> {
+        let kind = kind(path);
+        if kind == Kind::Image {
+            return (self.local).then(|| Opening::Page(crate::markdown::file_url(path.as_ref())));
+        }
+        let root = format!("{}/", self.path.trim_end_matches('/'));
+        if let Some(file) = path.strip_prefix(&root) {
+            return Some(Opening::RunFile {
+                file: file.to_string(),
+                line,
+                column,
+            });
+        }
+        match kind {
+            Kind::Page if self.local => {
+                Some(Opening::Page(crate::markdown::file_url(path.as_ref())))
+            }
+            _ => Some(Opening::File {
+                path: path.to_string(),
+                line,
+                column,
+            }),
+        }
+    }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum Kind {
+    Image,
+    Page,
+    Text,
+}
+
+fn kind(path: &str) -> Kind {
+    let ext = (path.rsplit('/').next().unwrap_or(path))
+        .rsplit_once('.')
+        .map(|(_, ext)| ext.to_ascii_lowercase());
+    match ext.as_deref() {
+        Some("png" | "jpg" | "jpeg" | "gif" | "webp" | "svg" | "bmp" | "ico" | "avif") => {
+            Kind::Image
+        }
+        Some("html" | "htm" | "xhtml") => Kind::Page,
+        _ => Kind::Text,
+    }
+}
+
+/// The path in a `file:` URL, its host left out: OSC 7's
+/// `file://box/home/me` is `/home/me`.
+fn from_file_url(url: &str) -> Option<String> {
+    let rest = url.strip_prefix("file://")?;
+    let path = &rest[rest.find('/')?..];
+    let path = path.split(['#', '?']).next().unwrap_or(path);
+    Some(crate::markdown::url_path(path))
+}
+
+/// `a/./b/../c` as `a/c`.
+fn normalize(path: &str) -> String {
+    let mut parts: Vec<&str> = Vec::new();
+    for part in path.split('/') {
+        match part {
+            "" | "." => {}
+            ".." => {
+                parts.pop();
+            }
+            part => parts.push(part),
+        }
+    }
+    format!("/{}", parts.join("/"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn place(local: bool) -> RunPaths {
+        RunPaths {
+            path: "/srv/app".into(),
+            cwd: "/srv/app".into(),
+            container: false,
+            local,
+        }
+    }
+
+    fn path_link(path: &str, pwd: Option<&str>) -> Link {
+        Link {
+            found: Found::Path {
+                path: path.into(),
+                line: Some(3),
+                column: None,
+            },
+            pwd: pwd.map(String::from),
+        }
+    }
+
+    fn file(path: &str) -> Option<Wanted> {
+        Some(Wanted::File {
+            path: path.into(),
+            line: Some(3),
+            column: None,
+        })
+    }
+
+    #[test]
+    fn a_relative_path_is_from_the_shells_folder() {
+        let p = place(true);
+        assert_eq!(
+            p.wanted(&path_link("src/a.rs", None)),
+            file("/srv/app/src/a.rs")
+        );
+        let pwd = Some("file://box/srv/app/crates");
+        assert_eq!(
+            p.wanted(&path_link("../docs/x.md", pwd)),
+            file("/srv/app/docs/x.md")
+        );
+        assert_eq!(
+            p.wanted(&path_link("./b.rs", Some("file:///srv/my%20app"))),
+            file("/srv/my app/b.rs")
+        );
+    }
+
+    #[test]
+    fn home_paths_are_the_hosts_to_expand() {
+        assert_eq!(
+            place(true).wanted(&path_link("~/notes.txt", None)),
+            file("~/notes.txt")
+        );
+    }
+
+    #[test]
+    fn a_containers_worktree_is_the_hosts() {
+        let p = RunPaths {
+            path: "/home/me/wt/feat".into(),
+            cwd: "/workspaces/feat".into(),
+            container: true,
+            local: true,
+        };
+        assert_eq!(
+            p.wanted(&path_link("src/a.rs", None)),
+            file("/home/me/wt/feat/src/a.rs")
+        );
+        assert_eq!(p.wanted(&path_link("/tmp/x.log", None)), file("/tmp/x.log"));
+    }
+
+    #[test]
+    fn web_and_file_addresses() {
+        let p = place(true);
+        let link = |url: &str| Link {
+            found: Found::Url(url.into()),
+            pwd: None,
+        };
+        assert_eq!(
+            p.wanted(&link("https://example.com")),
+            Some(Wanted::Page("https://example.com".into()))
+        );
+        assert_eq!(
+            p.wanted(&link("file://box/srv/app/a.rs")),
+            Some(Wanted::File {
+                path: "/srv/app/a.rs".into(),
+                line: None,
+                column: None
+            })
+        );
+    }
+
+    #[test]
+    fn where_each_opens() {
+        let p = place(true);
+        assert_eq!(
+            p.opening("/srv/app/src/a.rs", Some(4), Some(2)),
+            Some(Opening::RunFile {
+                file: "src/a.rs".into(),
+                line: Some(4),
+                column: Some(2)
+            })
+        );
+        assert_eq!(
+            p.opening("/srv/app/index.html", None, None),
+            Some(Opening::RunFile {
+                file: "index.html".into(),
+                line: None,
+                column: None
+            })
+        );
+        assert_eq!(
+            p.opening("/srv/app/shot.png", None, None),
+            Some(Opening::Page("file:///srv/app/shot.png".into()))
+        );
+        assert_eq!(
+            p.opening("/srv/application/a.rs", None, None),
+            Some(Opening::File {
+                path: "/srv/application/a.rs".into(),
+                line: None,
+                column: None
+            })
+        );
+        assert_eq!(
+            p.opening("/tmp/report.html", None, None),
+            Some(Opening::Page("file:///tmp/report.html".into()))
+        );
+    }
+
+    #[test]
+    fn a_remote_hosts_images_and_pages_dont_show() {
+        let p = place(false);
+        assert_eq!(p.opening("/tmp/a.png", None, None), None);
+        assert_eq!(p.opening("/srv/app/a.png", None, None), None);
+        assert_eq!(
+            p.opening("/tmp/report.html", None, None),
+            Some(Opening::File {
+                path: "/tmp/report.html".into(),
+                line: None,
+                column: None
+            })
+        );
+    }
+}

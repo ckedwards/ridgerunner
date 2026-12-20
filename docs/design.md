@@ -652,6 +652,21 @@ terminal does:
 - **Trackpad scrolling:** three lines of scrollback per line of movement; one felt slow in the
   spike. A mouse wheel moves three lines a notch. In a program that takes the mouse, the program
   decides how far to scroll.
+- **Paths and addresses open:** in any terminal, the agent's among them, a path in the text
+  (`src/main.rs:12:5`, `/tmp/shot.png`, `~/notes.md`, `@docs/design.md`), a web address, or a
+  program's own hyperlink (OSC 8) opens with Ctrl+click (Cmd+click on macOS). Held over one,
+  Ctrl underlines it once `ridged` has said the file is there, and the pointer becomes a hand; a
+  word that names no file isn't underlined. The click opens it even in a program that takes the
+  mouse, as Claude Code does, and the program doesn't see it.
+  - **A file of the run's worktree** opens in the files tab, at the line and column given.
+  - **Any other file** opens in a file tab of its own, as a full path. It isn't followed on disk
+    yet: `ridged` watches worktrees, and a folder such as `~` is too big to watch that way.
+  - **An image or an HTML page** outside the worktree, and an image in it, opens in a page tab,
+    for workspaces on this machine; on a remote host or in a container an image isn't a link,
+    and an HTML page opens as its source.
+  - **A web address** opens in a page tab of the run.
+  - **A relative path** is from the folder the shell last reported (OSC 7), else the folder
+    the run's terminals start in. In a container, that folder is the worktree's.
 
 ## Files
 
@@ -1382,6 +1397,7 @@ one 908-byte version from January 2021, a library only, with no command and no r
 | 2026-12-19 | The agent can force a page's size, with a `size` tool, in its own page or one handed to it, as the user's size button does; it had no way to see a page at a phone's or tablet's size |
 | 2026-12-20 | A click in the page takes find's highlights away and leaves its box open, as Ladybird's own browser does. Rejected: closing the box with them, or finding again after each click, which would clear the click's selection and move the page |
 | 2026-12-20 | Images and SVGs open as pictures in their file tab, drawn by GPUI from bytes `ridged` reads; an SVG has "Source" for its text, as markdown has |
+| 2026-12-20 | Paths and addresses in a terminal's text open: a file of the run's worktree in the files tab, any other file, an image or an HTML page in a new tab of the run |
 
 ## References
 

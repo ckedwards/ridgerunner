@@ -268,7 +268,7 @@ pub fn url_path(escaped: &str) -> String {
 }
 
 /// A local path as a `file:` URL, with what URLs can't hold escaped.
-fn file_url(path: &Path) -> String {
+pub fn file_url(path: &Path) -> String {
     let mut url = String::from("file://");
     for byte in path.to_string_lossy().bytes() {
         match byte {

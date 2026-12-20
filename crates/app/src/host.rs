@@ -146,6 +146,7 @@ fn answer_key(event: &Event) -> Option<String> {
         Event::FileDiff { path, file, .. } => format!("diff {path}\0{file}"),
         Event::FileRead { path, .. } => format!("read {path}"),
         Event::FileBytes { path, unless, .. } => format!("bytes {path}\0{unless:?}"),
+        Event::FileFound { path, .. } => format!("find {path}"),
         Event::FileWritten { path, .. } => format!("write {path}"),
         Event::PullRequest { path, .. } => format!("pr {path}"),
         Event::StackPullRequests { path, .. } => format!("stack prs {path}"),
@@ -540,6 +541,21 @@ impl Host {
                 }
             },
         );
+    }
+
+    /// The file at `path`, a full path or one from `~`, with its `~`
+    /// expanded, if there is one.
+    pub fn find_file(
+        &mut self,
+        path: String,
+        then: impl FnOnce(Option<String>, &mut App) + 'static,
+    ) {
+        let key = format!("find {path}");
+        self.ask(key, Request::FindFile { path }, move |event, cx| {
+            if let Event::FileFound { found, .. } = event {
+                then(found, cx)
+            }
+        });
     }
 
     /// Watches what git doesn't ignore in the folder at `path`, and its git
@@ -1069,6 +1085,7 @@ impl Host {
             | Event::FileDiff { .. }
             | Event::FileRead { .. }
             | Event::FileBytes { .. }
+            | Event::FileFound { .. }
             | Event::FileWritten { .. }
             | Event::PullRequest { .. }
             | Event::StackPullRequests { .. }

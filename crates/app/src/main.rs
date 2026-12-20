@@ -20,6 +20,7 @@ mod page_tab;
 mod split;
 mod state;
 mod sticky;
+mod terminal_link;
 mod theme;
 mod window;
 mod workspace;

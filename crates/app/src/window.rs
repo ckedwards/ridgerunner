@@ -30,6 +30,7 @@ use crate::{
     look,
     split::{self, AgentEdge, Sizes},
     state::{self, AgentPane, Appearance, SavedRun, SavedWorkspace, State},
+    terminal_link,
     theme::{self, Theme},
     workspace::{
         AskedPullRequest, Attention, Credentials, Pending, Place as RunPlace, Run, RunState, Start,
@@ -51,6 +52,7 @@ use std::{
     sync::Arc,
     time::{Duration, Instant},
 };
+use term::{LinkEvent, TerminalView};
 
 /// The agent sidebar's share of the window, and its widest, until dragged;
 /// and the least it and the tabs beside it are dragged to.
@@ -580,11 +582,38 @@ impl Root {
                 })
             })
             .collect();
+        let terminals: Vec<(gpui::EntityId, u64, u32, Entity<TerminalView>)> =
+            (self.workspaces.iter())
+                .flat_map(|ws| {
+                    ws.runs.iter().flat_map(move |r| {
+                        std::iter::once(r.agent.view.clone())
+                            .chain(r.tabs.iter().filter_map(|t| match t {
+                                Tab::Terminal(t) => Some(t.view.clone()),
+                                _ => None,
+                            }))
+                            .map(move |v| (v.entity_id(), ws.id, r.id, v))
+                    })
+                })
+                .collect();
         self.listening.retain(|id, _| {
             views.iter().any(|(v, ..)| v == id)
                 || pages.iter().any(|(v, ..)| v == id)
                 || files.iter().any(|(v, ..)| v == id)
+                || terminals.iter().any(|(v, ..)| v == id)
         });
+        for (id, ws, run, terminal) in terminals {
+            if self.listening.contains_key(&id) {
+                continue;
+            }
+            let subscription = cx.subscribe_in(
+                &terminal,
+                window,
+                move |root, view, event: &LinkEvent, window, cx| {
+                    root.terminal_link(ws, run, view.clone(), event, window, cx)
+                },
+            );
+            self.listening.insert(id, vec![subscription]);
+        }
         for (id, ws, run, file) in files {
             if self.listening.contains_key(&id) {
                 continue;
@@ -619,7 +648,7 @@ impl Root {
                     window,
                     move |root, _, event, window, cx| match event {
                         FilesEvent::OpenInTab(file) => {
-                            root.open_file(ws, run, file.clone(), window, cx)
+                            root.open_file(ws, run, file.clone(), None, window, cx)
                         }
                         FilesEvent::AskClose(file) => {
                             root.discard = Some(Discard::Open(file.clone()));
@@ -756,16 +785,96 @@ impl Root {
             .and_then(|w| w.runs.iter().find(|r| r.id == run))
             .map(|r| format!("{}/", r.path));
         if let Some(file) = root.and_then(|root| path.strip_prefix(&root).map(String::from)) {
-            self.show_file(ws, run, file, window, cx);
+            self.show_file(ws, run, file, None, window, cx);
         }
     }
 
-    /// Opens a file of a run in its files tab, and shows the tab.
+    /// A link in a terminal's text, held with Ctrl: whether it leads
+    /// anywhere, told the terminal, or opened, clicked.
+    fn terminal_link(
+        &mut self,
+        ws: u64,
+        run: u32,
+        view: Entity<TerminalView>,
+        event: &LinkEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let (link, open) = match event {
+            LinkEvent::Check(link) => (link.clone(), false),
+            LinkEvent::Open(link) => (link.clone(), true),
+        };
+        let Some(workspace) = self.workspaces.iter().find(|w| w.id == ws) else {
+            return;
+        };
+        let Some(r) = workspace.runs.iter().find(|r| r.id == run) else {
+            return;
+        };
+        let host = workspace.host.clone();
+        let place = terminal_link::RunPaths {
+            path: r.path.clone(),
+            cwd: r.place.cwd.clone(),
+            container: r.place.container.is_some(),
+            local: host.read(cx).target.hops.is_empty(),
+        };
+        match place.wanted(&link) {
+            None => view.update(cx, |v, cx| v.link_checked(&link, false, cx)),
+            Some(terminal_link::Wanted::Page(url)) if open => self.open_page(ws, run, url, cx),
+            Some(terminal_link::Wanted::Page(_)) => {
+                view.update(cx, |v, cx| v.link_checked(&link, true, cx))
+            }
+            Some(terminal_link::Wanted::File { path, line, column }) => {
+                let this = cx.entity().downgrade();
+                let handle = window.window_handle();
+                host.update(cx, |h, _| {
+                    h.find_file(path, move |found, cx| {
+                        let opening = found.and_then(|f| place.opening(&f, line, column));
+                        if !open {
+                            view.update(cx, |v, cx| v.link_checked(&link, opening.is_some(), cx));
+                            return;
+                        }
+                        let Some(opening) = opening else { return };
+                        let _ = handle.update(cx, |_, window, cx| {
+                            this.update(cx, |root, cx| {
+                                root.open_reference(ws, run, opening, window, cx)
+                            })
+                        });
+                    })
+                });
+            }
+        }
+    }
+
+    /// Opens what a terminal's link led to: a file of the run in its files
+    /// tab, another in a tab of its own, or a page.
+    fn open_reference(
+        &mut self,
+        ws: u64,
+        run: u32,
+        opening: terminal_link::Opening,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let at = |line: Option<u32>, column: Option<u32>| line.map(|l| (l, column.unwrap_or(1)));
+        match opening {
+            terminal_link::Opening::RunFile { file, line, column } => {
+                self.show_file(ws, run, file, at(line, column), window, cx)
+            }
+            terminal_link::Opening::File { path, line, column } => {
+                self.open_file(ws, run, path, at(line, column), window, cx)
+            }
+            terminal_link::Opening::Page(url) => self.open_page(ws, run, url, cx),
+        }
+    }
+
+    /// Opens a file of a run in its files tab, at a line and column from 1
+    /// if given, and shows the tab.
     fn show_file(
         &mut self,
         ws: u64,
         run: u32,
         file: String,
+        at: Option<(u32, u32)>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -778,7 +887,7 @@ impl Root {
         workspace.active_run = index;
         let run = &mut workspace.runs[index];
         run.showing_changes = true;
-        run.changes.update(cx, |v, cx| v.open_file(file, cx));
+        run.changes.update(cx, |v, cx| v.open_file(file, at, cx));
         self.focus_active(window, cx);
         self.save(cx);
         cx.notify();
@@ -801,12 +910,14 @@ impl Root {
         }
     }
 
-    /// Opens a file of a run in a tab.
+    /// Opens a file of a run, or a full path outside it, in a tab, at a
+    /// line and column from 1 if given.
     fn open_file(
         &mut self,
         ws: u64,
         run: u32,
         file: String,
+        at: Option<(u32, u32)>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -818,7 +929,7 @@ impl Root {
             return;
         };
         workspace.active_run = index;
-        workspace.open_file(file, &engine, window, cx);
+        workspace.open_file(file, at, &engine, window, cx);
         self.focus_active(window, cx);
         self.save(cx);
         cx.notify();
@@ -3279,7 +3390,7 @@ impl Root {
             })
             .chain(&open)
         {
-            let file = format!("{}/{path}", run.path);
+            let file = run.file_path(path);
             state::forget_unsaved(&state::unsaved_key(&target, &file));
         }
         let worktree = (remove_worktree && run.path != checkout).then(|| run.path.clone());

@@ -221,6 +221,19 @@ pub struct Run {
     pub seen: Option<Instant>,
 }
 
+/// A file tab's file on the host, for a run in `worktree`.
+fn file_path(worktree: &str, path: &str) -> String {
+    match path.starts_with('/') {
+        true => path.to_string(),
+        false => format!("{worktree}/{path}"),
+    }
+}
+
+/// The worktree a file tab's file is in, for a run in `worktree`.
+fn file_root(worktree: &str, path: &str) -> Option<String> {
+    (!path.starts_with('/')).then(|| worktree.to_string())
+}
+
 /// A run's state, as its dot shows it.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum RunState {
@@ -256,8 +269,8 @@ pub struct Terminal {
 #[derive(Clone)]
 pub enum Tab {
     Terminal(Terminal),
-    /// A file of the run's worktree, by its path in it, with its view once
-    /// shown.
+    /// A file of the run's worktree, by its path in it, or a file outside
+    /// it, by its full path, with its view once shown.
     File {
         path: String,
         view: Option<Entity<FileView>>,
@@ -658,18 +671,20 @@ impl Workspace {
                 let target = self.host.read(cx).target.to_string();
                 crate::state::forget_unsaved(&crate::state::unsaved_key(
                     &target,
-                    &format!("{}/{path}", run.path),
+                    &run.file_path(&path),
                 ));
             }
             Tab::Page { .. } | Tab::Agent { .. } => {}
         }
     }
 
-    /// Shows a file of the active run in a tab: the one open, or a new one
-    /// at the end.
+    /// Shows a file of the active run, or a full path outside it, in a tab:
+    /// the one open, or a new one at the end; at a line and column from 1,
+    /// if given.
     pub fn open_file(
         &mut self,
         file: String,
+        at: Option<(u32, u32)>,
         engine: &Entity<browser::Engine>,
         window: &mut gpui::Window,
         cx: &mut App,
@@ -685,7 +700,7 @@ impl Workspace {
         let index = match open {
             Some(index) => index,
             None => {
-                let (root, full) = (run.path.clone(), format!("{}/{file}", run.path));
+                let (root, full) = (run.file_root(&file), run.file_path(&file));
                 let engine = engine.clone();
                 let view = cx.new(|cx| FileView::new(host, engine, root, full, window, cx));
                 run.tabs.push(Tab::File {
@@ -698,6 +713,11 @@ impl Workspace {
         };
         run.active_tab = index;
         run.showing_changes = false;
+        if let (Some((line, column)), Some(Tab::File { view: Some(v), .. })) =
+            (at, run.tabs.get(index))
+        {
+            v.update(cx, |v, cx| v.go_to(line, column, cx));
+        }
     }
 
     /// The active run is on screen: the sessions `ridged` lost start again,
@@ -731,13 +751,14 @@ impl Workspace {
         if run.showing_changes {
             return;
         }
+        let worktree = run.path.clone();
         match run.tabs.get_mut(run.active_tab) {
             Some(Tab::File {
                 path,
                 view: view @ None,
                 ..
             }) => {
-                let (root, full) = (run.path.clone(), format!("{}/{path}", run.path));
+                let (root, full) = (file_root(&worktree, path), file_path(&worktree, path));
                 let engine = engine.clone();
                 *view = Some(cx.new(|cx| FileView::new(host, engine, root, full, window, cx)));
             }
@@ -858,7 +879,7 @@ impl Workspace {
                 path, view: None, ..
             } => {
                 let target = self.host.read(cx).target.to_string();
-                let file = format!("{}/{path}", run.path);
+                let file = run.file_path(path);
                 crate::state::has_unsaved(&crate::state::unsaved_key(&target, &file))
             }
             tab => tab.dirty(cx),
@@ -898,6 +919,18 @@ impl Workspace {
 }
 
 impl Run {
+    /// A file tab's file on the host: a path in the worktree, or a full
+    /// path outside it.
+    pub fn file_path(&self, path: &str) -> String {
+        file_path(&self.path, path)
+    }
+
+    /// The worktree a file tab's file is in, watched for its changes: none
+    /// for a file outside it.
+    fn file_root(&self, path: &str) -> Option<String> {
+        file_root(&self.path, path)
+    }
+
     fn add_shell(&mut self, workspace: &str, colors: Colors, cx: &mut App) {
         self.open_shell(workspace, self.next_shell, false, colors, cx);
         self.active_tab = self.tabs.len() - 1;

@@ -11,10 +11,10 @@ use std::{
 use gpui::{
     BorderStyle, Bounds, ClipboardItem, Context, CursorStyle, ElementInputHandler, FocusHandle,
     Font, FontFallbacks, FontFeatures, FontStyle, FontWeight, Hsla, KeyDownEvent, KeyUpEvent,
-    Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point,
-    ScrollDelta, ScrollEvent, ShapedLine, SharedString, StrikethroughStyle, TextAlign, TextRun,
-    UTF16Selection, UnderlineStyle, Window, canvas, div, fill, outline, point, prelude::*, px,
-    size,
+    Modifiers, ModifiersChangedEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
+    Pixels, Point, ScrollDelta, ScrollEvent, ShapedLine, SharedString, StrikethroughStyle,
+    TextAlign, TextRun, UTF16Selection, UnderlineStyle, Window, canvas, div, fill, outline, point,
+    prelude::*, px, size,
 };
 use libghostty_vt::{
     Terminal,
@@ -33,6 +33,7 @@ use libghostty_vt::{
     terminal::{CursorStyle as TermCursor, ScrollViewport},
 };
 
+use crate::links::{self, Found};
 use crate::{Colors, Pty, keys};
 use std::sync::Arc;
 
@@ -184,6 +185,52 @@ pub struct TerminalView {
     /// program must not see either.
     swallowed: Option<String>,
     colors: Colors,
+    /// Where the pointer was last over the grid.
+    pointer: Option<Point<Pixels>>,
+    /// Ctrl (Cmd on macOS) was held, as last heard: what the pointer is
+    /// over is a link.
+    link_keys: bool,
+    /// The path or address under the pointer while the keys are held.
+    link: Option<Hovered>,
+    /// A press opened a link: its release isn't the program's either.
+    link_pressed: bool,
+}
+
+/// A path or an address in a terminal's text, and the folder the shell said
+/// it was in (OSC 7), for a relative path.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Link {
+    pub found: Found,
+    pub pwd: Option<String>,
+}
+
+/// What a terminal asks of whoever shows it about the link under the
+/// pointer, held with Ctrl (Cmd on macOS).
+pub enum LinkEvent {
+    /// Whether it leads anywhere: answer with [`TerminalView::link_checked`].
+    /// It's underlined only once it does.
+    Check(Link),
+    /// Clicked: open it.
+    Open(Link),
+}
+
+impl gpui::EventEmitter<LinkEvent> for TerminalView {}
+
+/// The link under the pointer: its cells on screen, by column, row and
+/// width, and whether it leads anywhere.
+struct Hovered {
+    cells: Vec<(u16, u32, u8)>,
+    link: Link,
+    ok: bool,
+}
+
+impl Hovered {
+    fn covers(&self, at: GridPoint) -> bool {
+        let GridPoint::Viewport(Coordinate { x, y }) = at else {
+            return false;
+        };
+        (self.cells.iter()).any(|&(col, row, w)| row == y && (col..col + w as u16).contains(&x))
+    }
 }
 
 /// The font the terminal falls back to for glyphs its own lacks, a prompt's
@@ -243,6 +290,10 @@ impl TerminalView {
                 .unwrap_or(3.0),
             swallowed: None,
             colors,
+            pointer: None,
+            link_keys: false,
+            link: None,
+            link_pressed: false,
         })
     }
 
@@ -255,6 +306,7 @@ impl TerminalView {
     /// The session's output.
     pub fn feed(&mut self, bytes: &[u8], cx: &mut Context<Self>) {
         self.term.vt_write(bytes);
+        self.find_link(cx);
         cx.notify();
     }
 
@@ -525,6 +577,19 @@ impl TerminalView {
             y += 1;
         }
         snapshot.clean()?;
+
+        // The link under the pointer, once it's known to lead somewhere.
+        if let Some(hovered) = self.link.as_ref().filter(|h| h.ok) {
+            for &(col, row, w) in &hovered.cells {
+                frame.rects.push(fill(
+                    Bounds::new(
+                        origin + point(cw * col as f32, ch * (row + 1) as f32 - px(1.)),
+                        size(cw * w as f32, px(1.)),
+                    ),
+                    default_fg,
+                ));
+            }
+        }
 
         if let (Some(text), Some(at)) = (self.marked.as_ref(), self.cursor_bounds) {
             let run = TextRun {
@@ -805,8 +870,170 @@ impl TerminalView {
         }
     }
 
+    // --- Links ---
+
+    /// The answer to [`LinkEvent::Check`]: whether `link` leads anywhere.
+    pub fn link_checked(&mut self, link: &Link, ok: bool, cx: &mut Context<Self>) {
+        if let Some(hovered) = self.link.as_mut().filter(|h| h.link == *link) {
+            if hovered.ok != ok {
+                hovered.ok = ok;
+                cx.notify();
+            }
+        }
+    }
+
+    /// Looks again at what's under the pointer, as after it moves, the keys
+    /// change, or the text under it does.
+    fn find_link(&mut self, cx: &mut Context<Self>) {
+        let found = match self.pointer {
+            Some(at) if self.link_keys && !self.left_down => self.link_at(at),
+            _ => None,
+        };
+        let Some((cells, link)) = found else {
+            if self.link.take().is_some() {
+                cx.notify();
+            }
+            return;
+        };
+        match &mut self.link {
+            Some(hovered) if hovered.link == link => {
+                if hovered.cells != cells {
+                    hovered.cells = cells;
+                    cx.notify();
+                }
+            }
+            _ => {
+                let had = self.link.is_some();
+                self.link = Some(Hovered {
+                    cells,
+                    link: link.clone(),
+                    ok: false,
+                });
+                cx.emit(LinkEvent::Check(link));
+                if had {
+                    cx.notify();
+                }
+            }
+        }
+    }
+
+    /// The path or address at `pos`, and its cells: a program's own
+    /// hyperlink (OSC 8), else one read from the text of the line it's on,
+    /// soft-wrapped rows joined.
+    fn link_at(&self, pos: Point<Pixels>) -> Option<(Vec<(u16, u32, u8)>, Link)> {
+        if !self.grid_bounds.contains(&pos) {
+            return None;
+        }
+        let GridPoint::Viewport(Coordinate { x, y }) = self.grid_point(pos) else {
+            return None;
+        };
+        let (cols, rows) = (self.term.cols().ok()?, self.term.rows().ok()? as u32);
+        let at = |col: u16, row: u32| {
+            self.term
+                .grid_ref(GridPoint::Viewport(Coordinate { x: col, y: row }))
+                .ok()
+        };
+        let wrap = |row: u32| {
+            at(0, row)
+                .and_then(|g| g.row().ok())
+                .map(|r| {
+                    (
+                        r.is_wrapped().unwrap_or(false),
+                        r.is_wrap_continuation().unwrap_or(false),
+                    )
+                })
+                .unwrap_or((false, false))
+        };
+        let (mut top, mut bottom) = (y, y);
+        while top > 0 && wrap(top).1 {
+            top -= 1;
+        }
+        while bottom + 1 < rows && wrap(bottom).0 {
+            bottom += 1;
+        }
+
+        // One char a cell, the second half of a wide one left out.
+        let mut chars = Vec::new();
+        let mut cells = Vec::new();
+        let mut uris = Vec::new();
+        let mut under = None;
+        let mut buf = ['\0'; 16];
+        for row in top..=bottom {
+            for col in 0..cols {
+                let Some(g) = at(col, row) else { continue };
+                let wide = g.cell().and_then(|c| c.wide()).unwrap_or(CellWide::Narrow);
+                if matches!(wide, CellWide::SpacerTail | CellWide::SpacerHead) {
+                    if (col, row) == (x, y) {
+                        under = chars.len().checked_sub(1);
+                    }
+                    continue;
+                }
+                if (col, row) == (x, y) {
+                    under = Some(chars.len());
+                }
+                chars.push(match g.graphemes(&mut buf) {
+                    Ok(0) => ' ',
+                    Ok(_) => buf[0],
+                    Err(_) => '\u{FFFD}',
+                });
+                cells.push((col, row, if wide == CellWide::Wide { 2 } else { 1 }));
+                uris.push(hyperlink(&g));
+            }
+        }
+        let under = under?;
+        let pwd = (self.term.pwd().ok())
+            .filter(|p| !p.is_empty())
+            .map(|p| String::from_utf8_lossy(p).into_owned());
+
+        if let Some(uri) = uris[under].clone() {
+            let mut start = under;
+            while start > 0 && uris[start - 1].as_ref() == Some(&uri) {
+                start -= 1;
+            }
+            let mut end = under + 1;
+            while end < uris.len() && uris[end].as_ref() == Some(&uri) {
+                end += 1;
+            }
+            let found = Found::Url(uri);
+            return Some((cells[start..end].to_vec(), Link { found, pwd }));
+        }
+        let (range, found) = links::find_at(&chars, under)?;
+        Some((cells[range].to_vec(), Link { found, pwd }))
+    }
+
+    fn modifiers_changed(
+        &mut self,
+        ev: &ModifiersChangedEvent,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let keys = ev.modifiers.secondary(cx);
+        if keys != self.link_keys {
+            self.link_keys = keys;
+            self.find_link(cx);
+        }
+    }
+
+    /// The pointer left the terminal.
+    fn hover(&mut self, hovered: &bool, _window: &mut Window, cx: &mut Context<Self>) {
+        if !*hovered {
+            self.pointer = None;
+            self.find_link(cx);
+        }
+    }
+
     fn mouse_down(&mut self, ev: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         window.focus(&self.focus, cx);
+        // A link, held with Ctrl or Cmd, opens, whether or not the program
+        // has the mouse.
+        if ev.button == MouseButton::Left && ev.modifiers.secondary(cx) {
+            let at = self.grid_point(ev.position);
+            if let Some(hovered) = self.link.as_ref().filter(|h| h.ok && h.covers(at)) {
+                cx.emit(LinkEvent::Open(hovered.link.clone()));
+                self.link_pressed = true;
+                return;
+            }
+        }
         if ev.button == MouseButton::Left {
             self.left_down = true;
         }
@@ -854,6 +1081,10 @@ impl TerminalView {
 
     fn mouse_up(&mut self, ev: &MouseUpEvent, window: &mut Window, cx: &mut Context<Self>) {
         let was_selecting = self.is_selecting();
+        if ev.button == MouseButton::Left && self.link_pressed {
+            self.link_pressed = false;
+            return;
+        }
         if ev.button == MouseButton::Left {
             self.left_down = false;
         }
@@ -883,6 +1114,9 @@ impl TerminalView {
     }
 
     fn mouse_move(&mut self, ev: &MouseMoveEvent, window: &mut Window, cx: &mut Context<Self>) {
+        self.pointer = Some(ev.position);
+        self.link_keys = ev.modifiers.secondary(cx);
+        self.find_link(cx);
         if self.is_selecting() {
             let (x, y) = self.local(ev.position, window);
             let point = self.grid_point(ev.position);
@@ -974,9 +1208,23 @@ impl TerminalView {
             let _ = self
                 .term
                 .scroll_viewport(ScrollViewport::Delta(-(whole as isize)));
+            self.find_link(cx);
             cx.notify();
         }
     }
+}
+
+/// The hyperlink a program put on a cell (OSC 8), if any.
+fn hyperlink(g: &libghostty_vt::grid_ref::GridRef<'_>) -> Option<String> {
+    let mut buf = vec![0u8; 256];
+    let n = match g.hyperlink_uri(&mut buf) {
+        Err(libghostty_vt::error::Error::OutOfSpace { required }) if required > buf.len() => {
+            buf.resize(required, 0);
+            g.hyperlink_uri(&mut buf).ok()?
+        }
+        result => result.ok()?,
+    };
+    (n > 0).then(|| String::from_utf8_lossy(&buf[..n]).into_owned())
 }
 
 fn new_terminal(
@@ -1194,13 +1442,20 @@ impl Render for TerminalView {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let view = cx.entity();
         let focus = self.focus.clone();
+        let cursor = match self.link.as_ref().is_some_and(|h| h.ok) {
+            true => CursorStyle::PointingHand,
+            false => CursorStyle::IBeam,
+        };
         div()
+            .id("terminal")
             .size_full()
             .key_context(crate::KEY_CONTEXT)
             .track_focus(&self.focus)
-            .cursor(CursorStyle::IBeam)
+            .cursor(cursor)
             .on_key_down(cx.listener(Self::key_down))
             .on_key_up(cx.listener(Self::key_up))
+            .on_modifiers_changed(cx.listener(Self::modifiers_changed))
+            .on_hover(cx.listener(Self::hover))
             .on_mouse_down(MouseButton::Left, cx.listener(Self::mouse_down))
             .on_mouse_down(MouseButton::Middle, cx.listener(Self::mouse_down))
             .on_mouse_down(MouseButton::Right, cx.listener(Self::mouse_down))
@@ -1352,5 +1607,158 @@ impl gpui::EntityInputHandler for TerminalView {
         _cx: &mut Context<Self>,
     ) -> Option<usize> {
         None
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gpui::{Entity, TestAppContext, VisualTestContext};
+    use std::sync::Mutex;
+
+    #[derive(Default)]
+    struct Typed(Mutex<Vec<u8>>);
+
+    impl Pty for Typed {
+        fn input(&self, bytes: &[u8]) {
+            self.0.lock().unwrap().extend_from_slice(bytes);
+        }
+        fn resize(&self, _: u16, _: u16) {}
+        fn size(&self) -> (u16, u16) {
+            (80, 24)
+        }
+    }
+
+    /// A terminal showing `text`, drawn, the bytes it sends its program,
+    /// and the link events it emits.
+    fn terminal<'a>(
+        text: &str,
+        cx: &'a mut TestAppContext,
+    ) -> (
+        Entity<TerminalView>,
+        Arc<Typed>,
+        std::rc::Rc<std::cell::RefCell<Vec<(bool, Link)>>>,
+        &'a mut VisualTestContext,
+    ) {
+        let typed = Arc::new(Typed::default());
+        let pty = typed.clone();
+        let black = Rgb { r: 0, g: 0, b: 0 };
+        let colors = Colors {
+            foreground: black,
+            background: black,
+            cursor: black,
+            ansi: [black; 16],
+            dark: true,
+        };
+        let (view, cx) = cx.add_window_view(|_, cx| TerminalView::new(pty, colors, cx).unwrap());
+        let events = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let heard = events.clone();
+        cx.update(|_, cx| {
+            cx.subscribe(&view, move |_, event: &LinkEvent, _| {
+                heard.borrow_mut().push(match event {
+                    LinkEvent::Check(link) => (false, link.clone()),
+                    LinkEvent::Open(link) => (true, link.clone()),
+                })
+            })
+            .detach();
+        });
+        let bytes = text.as_bytes().to_vec();
+        view.update(cx, |v, cx| v.feed(&bytes, cx));
+        cx.run_until_parked();
+        (view, typed, events, cx)
+    }
+
+    /// The middle of the cell at `col` and `row`.
+    fn cell(
+        view: &Entity<TerminalView>,
+        col: u16,
+        row: u32,
+        cx: &mut VisualTestContext,
+    ) -> Point<Pixels> {
+        view.read_with(cx, |v, _| {
+            let m = v.metrics.as_ref().expect("drawn");
+            v.grid_bounds.origin
+                + point(
+                    m.cell_w() * (col as f32 + 0.5),
+                    m.cell_h() * (row as f32 + 0.5),
+                )
+        })
+    }
+
+    fn src_lib() -> Link {
+        Link {
+            found: Found::Path {
+                path: "src/lib.rs".into(),
+                line: Some(4),
+                column: None,
+            },
+            pwd: None,
+        }
+    }
+
+    #[gpui::test]
+    fn a_link_held_with_ctrl_is_checked_then_opens(cx: &mut TestAppContext) {
+        let (view, typed, events, cx) = terminal("see src/lib.rs:4 now", cx);
+        let at = cell(&view, 6, 0, cx);
+        let ctrl = Modifiers::control();
+
+        // Without Ctrl, nothing is a link.
+        cx.simulate_mouse_move(at, None, Modifiers::none());
+        assert!(events.borrow().is_empty());
+
+        cx.simulate_mouse_move(at, None, ctrl);
+        assert_eq!(*events.borrow(), vec![(false, src_lib())]);
+        // Moving along the same link doesn't ask again.
+        let along = cell(&view, 10, 0, cx);
+        cx.simulate_mouse_move(along, None, ctrl);
+        assert_eq!(events.borrow().len(), 1);
+
+        // Not known to lead anywhere: a click is the terminal's own.
+        cx.simulate_click(at, ctrl);
+        assert_eq!(events.borrow().len(), 1);
+
+        view.update(cx, |v, cx| v.link_checked(&src_lib(), true, cx));
+        let cells = view.read_with(cx, |v, _| v.link.as_ref().map(|h| h.cells.len()));
+        assert_eq!(cells, Some("src/lib.rs:4".len()));
+        cx.simulate_click(at, ctrl);
+        assert_eq!(events.borrow().last(), Some(&(true, src_lib())));
+        assert!(typed.0.lock().unwrap().is_empty());
+
+        // Letting go of Ctrl ends it.
+        cx.simulate_modifiers_change(Modifiers::none());
+        assert!(view.read_with(cx, |v, _| v.link.is_none()));
+    }
+
+    /// A program that takes the mouse, as Claude Code does, doesn't get a
+    /// click that opened a link, and still gets the rest.
+    #[gpui::test]
+    fn a_link_opens_over_a_program_with_the_mouse(cx: &mut TestAppContext) {
+        let (view, typed, events, cx) = terminal("\x1b[?1000hsee src/lib.rs:4 now", cx);
+        let at = cell(&view, 6, 0, cx);
+        cx.simulate_mouse_move(at, None, Modifiers::control());
+        view.update(cx, |v, cx| v.link_checked(&src_lib(), true, cx));
+        cx.simulate_click(at, Modifiers::control());
+        assert_eq!(events.borrow().last(), Some(&(true, src_lib())));
+        assert!(typed.0.lock().unwrap().is_empty());
+
+        let first = cell(&view, 0, 0, cx);
+        cx.simulate_click(first, Modifiers::none());
+        assert!(!typed.0.lock().unwrap().is_empty());
+    }
+
+    /// A program's own hyperlink (OSC 8) is the link, over the text it's on.
+    #[gpui::test]
+    fn a_programs_hyperlink(cx: &mut TestAppContext) {
+        let text = "go \x1b]8;;https://example.com/x\x1b\\click here\x1b]8;;\x1b\\ ok";
+        let (view, _, events, cx) = terminal(text, cx);
+        let at = cell(&view, 5, 0, cx);
+        cx.simulate_mouse_move(at, None, Modifiers::control());
+        let url = Link {
+            found: Found::Url("https://example.com/x".into()),
+            pwd: None,
+        };
+        assert_eq!(*events.borrow(), vec![(false, url)]);
+        let cells = view.read_with(cx, |v, _| v.link.as_ref().map(|h| h.cells.len()));
+        assert_eq!(cells, Some("click here".len()));
     }
 }

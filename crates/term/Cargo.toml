@@ -8,3 +8,6 @@ license.workspace = true
 [dependencies]
 gpui = "0.3.0"
 libghostty-vt = { git = "https://github.com/uzaaft/libghostty-rs", rev = "675952476a348431c333f1c9013e18cfe5e0c640", features = ["vendored"] }
+
+[dev-dependencies]
+gpui = { version = "0.3.0", features = ["test-support"] }
