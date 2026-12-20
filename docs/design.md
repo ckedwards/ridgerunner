@@ -616,10 +616,10 @@ checks and, for a stack, its place in the stack.
   and check state on the run, and opens it with one action. It looks when the run is shown, at
   most once a minute, through `gh pr view` on the run's host, and at once when the folder's
   branch changes, as after a checkout, which moves `HEAD`; one branch's pull request isn't
-  shown on another. The tab row shows the number,
-  draft, merged or closed, the review decision, and the checks: ✓ all passed, ✗ how many
-  failed, ● how many are still running. Clicking it opens the page in a tab, or shows the tab
-  it is already in.
+  shown on another. The run's chip, at the end of its tab row, shows the number, draft,
+  merged or closed, the review decision, and the checks: ✓ all passed, ✗ how many failed, ●
+  how many are still running. A pull request's number in the chip's panel opens its page in a
+  tab, or shows the tab it is already in.
 - **Right base for local changes:** the files tab's Branch mode compares against the pull
   request's base, which in a stack is the branch below, not the trunk; before there is a pull
   request, against the branch below in its stack. Of the base's local branch and the
@@ -640,13 +640,22 @@ top branch down to the trunk.
 - **One run per stack:** the run's worktree walks the stack, checking out the branch above or
   below in place, rather than a run for each branch. Its files tab, Branch mode's base and
   pull request follow the branch checked out, as they already do after a checkout.
-- **Up, down and a new branch, from the app or the agent:** the app has controls that run
-  `gh stack up`, `gh stack down` and `gh stack add <name>` in the run's worktree. The agent
-  runs `gh stack` in its terminal as it likes, making new stacks among other things, and the
-  app follows wherever it leaves the worktree.
-- **Where the run is:** its branch's place in the stack, counted from the bottom as GitHub
-  counts it ("1/2"), with the controls. For now they sit beside the pull request in the tab
-  row; how they look isn't designed yet.
+- **Moving and a new branch, from the app or the agent:** in the chip's panel, a click on a
+  branch moves the run there (`gh stack checkout <branch>`), and Add to stack makes a branch
+  on top (`gh stack add <name>`), in the run's worktree. The agent runs `gh stack` in its
+  terminal as it likes, making new stacks among other things, and the app follows wherever it
+  leaves the worktree.
+- **One chip for where the run is,** at the end of its tab row: the branch, its place in the
+  stack counted from the bottom as GitHub counts it ("2/3"), and its pull request, with an
+  amber ⚠ when the branch needs a rebase or gh has a problem. The tab row holds only the
+  tabs, the chip and the run's ⋯ menu.
+- **The chip's panel,** drawn after GitHub's stack panel: the stack's branches from the top
+  down to the trunk, each with its pull request's title, number and checks, and the run's
+  marked; Add to stack; the rebase note, with `gh stack rebase` to copy; and gh's problems, as
+  in [gh on the host](#gh-on-the-host). A branch in no stack gets the panel with its pull
+  request alone.
+- **The run's actions in a ⋯ menu** at the end of the row, New run and Close run, in place of
+  the "+ run" and "close run" there with one run.
 - **The pull request tab follows the run:** when the run's branch changes, up or down the
   stack or a new branch, from the app or the agent, its open pull request tab goes to the new
   branch's pull request.
@@ -664,6 +673,25 @@ top branch down to the trunk.
   request's or the default branch, as before. A branch added to the stack only on GitHub
   ("Add to stack") reaches the file with `gh stack sync`; until then the pull request's base
   still gives Branch mode the branch below.
+
+### gh on the host
+
+Pull requests and stacks go through `gh` and `gh stack` on the workspace's host, so the app
+says when they're missing, rather than leaving the chip's parts out without a word.
+
+- **What's asked,** on the workspace's host, when the run is first shown, when its chip's
+  panel opens, and when its agent finishes a turn: whether `gh` is installed, whether it's
+  signed in (`gh auth status`), and whether `gh stack` is installed.
+- **Said only where it matters:** a missing or signed-out `gh` for a repository with a remote
+  on GitHub, and a missing `gh stack` for a branch in a stack. A folder elsewhere never hears
+  of them.
+- **On the chip and in its panel:** the chip turns amber with a short word ("no gh", "gh
+  signed out", "no gh stack"), and its panel says what's off and the fix, with the command to
+  copy. Never a popup or a system notification.
+- **Fix with AI,** for `gh` or `gh stack` not installed: the note's button sends the run's
+  agent a request to install it, which it works through in its own terminal, and shows the
+  agent. Signing in isn't offered: `gh auth login` is the user's to run, and the note gives it
+  to copy.
 
 ### The run follows its agent
 
@@ -1165,6 +1193,8 @@ one 908-byte version from January 2021, a library only, with no command and no r
 | 2026-12-19 | A run is one stack: its worktree walks the stack, checking out the branch above or below in place. Rejected: a run for each branch of a stack |
 | 2026-12-19 | The app moves a run up and down its stack and adds a branch on top, through `gh stack`, and the agent can do the same and make new stacks in its terminal, the app following. In place of the app keeping its hands off the branches; it still never rebases, restacks or merges |
 | 2026-12-19 | A run's pull request tab follows the run up and down its stack; moving along the stack on GitHub's page doesn't move the run |
+| 2026-12-19 | A run's branch, place in its stack and pull request are one chip at the end of its tab row, opening a panel after GitHub's stack panel; its actions go in a ⋯ menu. Picked from mockups over the stack as a path on a line of its own, a status bar, and everything on the tab row |
+| 2026-12-19 | A missing `gh`, a signed-out `gh` and a missing `gh stack` are said on the run's chip and in its panel, only where they matter; a missing `gh` or `gh stack` has Fix with AI, which asks the run's agent to install it |
 | 2026-12-19 | A run follows the worktree its agent is working in, when that's one worktree; subagents and edits across many worktrees don't move it |
 | 2026-12-19 | Before a pull request, Branch mode compares with the branch below in its stack; a branch that needs rebasing on the one below is marked on the run, with its place in the stack |
 
