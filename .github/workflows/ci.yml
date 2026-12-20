@@ -19,12 +19,23 @@ env:
 
 jobs:
   rust:
-    name: Build and test (Linux x86_64)
-    runs-on: ubuntu-24.04
+    name: Build and test (${{ matrix.name }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: Linux x86_64
+            os: ubuntu-24.04
+          - name: Linux aarch64
+            os: ubuntu-24.04-arm
+          - name: macOS arm64
+            os: macos-15
+    runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v7.0.1
       # GPUI's windowing, fonts and sound, and notify-rust's D-Bus
       - name: Install system libraries
+        if: runner.os == 'Linux'
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
@@ -42,22 +53,10 @@ jobs:
         run: cargo build --workspace --locked
       - name: Test
         run: cargo test --workspace --locked
-      # the static builds the app carries to Linux hosts, both linked here by rust-lld
-      - name: Build ridged for Linux
+      # the builds the app carries: both Linux builds anywhere, linked by
+      # rust-lld, and macOS's on a Mac
+      - name: Build ridged for each platform
         run: scripts/ridged.sh target/ridged
-
-  daemon-macos:
-    name: Build and test ridged (macOS arm64)
-    runs-on: macos-15
-    steps:
-      - uses: actions/checkout@v7.0.1
-      - name: Install Rust
-        run: rustup toolchain install
-      - uses: Swatinem/rust-cache@v2.9.3
-      - name: Build
-        run: cargo build --locked -p daemon
-      - name: Test
-        run: cargo test --locked -p daemon -p proto
 
   secrets:
     name: Secrets
