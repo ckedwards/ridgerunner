@@ -14,10 +14,17 @@ if (LINUX OR APPLE)
 endif()
 target_include_directories(ladybird PRIVATE ${LADYBIRD_SOURCE_DIR} ${LADYBIRD_SOURCE_DIR}/Services ${CMAKE_CURRENT_BINARY_DIR})
 
+# On macOS the build lays the host out as the install does, MacOS/ beside Resources/, in a folder named here rather than
+# found from the target: a custom command's OUTPUT can't name a target's folder.
+if (APPLE)
+    set(zgx_build_contents "${CMAKE_BINARY_DIR}/zgx-ladybird-host")
+    set_target_properties(ladybird PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${zgx_build_contents}/MacOS")
+endif()
+
 # Helpers sit where LibWebView looks for them from the host: beside it on macOS, in libexec elsewhere.
 foreach (helper IN LISTS ladybird_helper_processes)
     if (APPLE)
-        set_target_properties(${helper} PROPERTIES RUNTIME_OUTPUT_DIRECTORY "$<TARGET_FILE_DIR:ladybird>")
+        set_target_properties(${helper} PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${zgx_build_contents}/MacOS")
     else()
         set_target_properties(${helper} PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/${IN_BUILD_PREFIX}${CMAKE_INSTALL_LIBEXECDIR}")
     endif()
@@ -34,7 +41,7 @@ add_dependencies(ladybird ridge_webdriver_shim WebDriver)
 # beside <prefix>/bin, or the bundle's Resources on macOS.
 include(${LADYBIRD_SOURCE_DIR}/UI/cmake/ResourceFiles.cmake)
 if (APPLE)
-    copy_resources_to_build("$<TARGET_FILE_DIR:ladybird>/../Resources" ladybird)
+    copy_resources_to_build("${zgx_build_contents}/Resources" ladybird)
 else()
     copy_resources_to_build("${CMAKE_BINARY_DIR}/${IN_BUILD_PREFIX}${CMAKE_INSTALL_DATADIR}/Lagom" ladybird)
 endif()
@@ -86,7 +93,7 @@ if (zgx_vcpkg_dependencies)
 endif()
 
 if (APPLE)
-    install(DIRECTORY "$<TARGET_FILE_DIR:ladybird>/../Resources/" DESTINATION ${zgx_resource_dir} COMPONENT zgx_ladybird)
+    install(DIRECTORY "${zgx_build_contents}/Resources/" DESTINATION ${zgx_resource_dir} COMPONENT zgx_ladybird)
 else()
     install(DIRECTORY "${CMAKE_BINARY_DIR}/${IN_BUILD_PREFIX}${CMAKE_INSTALL_DATADIR}/Lagom/" DESTINATION ${zgx_resource_dir} COMPONENT zgx_ladybird)
 endif()
