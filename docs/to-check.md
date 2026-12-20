@@ -350,3 +350,21 @@ and keys are untried.
 - [ ] **The link under the pointer** shows in the page's bottom-left corner, and goes when the
       pointer leaves it.
 - [ ] **The agent's page** has the bar too.
+
+## Handing a page to the agent
+
+Built; the tools in a handed-over page are untried against a real page.
+
+- [ ] **The robot on the bar** lights when clicked, the tab gets a robot mark, and the page an
+      accent edge; clicking it again takes all three away. The agent's own page has no robot.
+- [ ] **Refused until handed over:** ask the agent to click in one of your pages; it's told the
+      tab isn't shared with it, and that you can turn on "Let the agent use this page".
+- [ ] **`run`** marks a handed-over page as handed to the agent.
+- [ ] **In a handed-over page,** with `tab`: `open` loads and waits, `read` gives the text or an
+      element's, `click` hits the element (scrolled into view first, and at a zoom other than
+      100%), `type` types into a field and `submit` presses Enter, `screenshot` is what the tab
+      shows, and `console` gives what was logged since it was handed over.
+- [ ] **The tab's mark pulses** while the agent acts there, and stops after.
+- [ ] **On GitHub,** in the pull request's tab handed over, the agent can write a comment as
+      you, and can't once you take the page back.
+

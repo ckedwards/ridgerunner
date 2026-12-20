@@ -1,6 +1,7 @@
 //! The agent's view of its run: the tools `run`, `viewing`, `terminal` and
 //! `page`, answered from what the window draws. They only read: the agent
-//! clicks and types only in its own page (`agent_browser`).
+//! clicks and types in its own page (`agent_browser`), and in a page the
+//! user hands it (`handed_page`).
 
 use super::*;
 use futures::future::{Either, select};
@@ -15,7 +16,7 @@ const TERMINAL_MOST: usize = 10_000;
 /// How long `page` waits for a page to answer.
 const PAGE_WAIT: Duration = Duration::from_secs(15);
 /// What `page` evaluates in the page: its URL, title and visible text.
-const PAGE_SCRIPT: &str =
+pub(super) const PAGE_SCRIPT: &str =
     "JSON.stringify([location.href, document.title, document.body ? document.body.innerText : ''])";
 
 impl Root {
@@ -153,6 +154,10 @@ impl Root {
                 Tab::Page { url, view, .. } => {
                     let url = view.as_ref().map_or(url.as_str(), |v| v.read(cx).url());
                     match view {
+                        Some(v) if v.read(cx).agent_may_use() => format!(
+                            "page \"{title}\", {url}, handed to you: the browser tools \
+                             take its number as `tab`"
+                        ),
                         Some(_) => format!("page \"{title}\", {url}"),
                         None => format!("page {url}, not loaded since a restart"),
                     }
@@ -284,7 +289,7 @@ impl Root {
 
 /// The tab a tool's `tab` names, by its number in `run`'s list, past the
 /// files tab: from 1.
-fn tab_number(arguments: &Value, run: &Run) -> Result<usize, String> {
+pub(super) fn tab_number(arguments: &Value, run: &Run) -> Result<usize, String> {
     let tab =
         (arguments["tab"].as_u64()).ok_or("`tab` is missing: `run` lists the tabs.")? as usize;
     match tab {
@@ -298,7 +303,7 @@ fn tab_number(arguments: &Value, run: &Run) -> Result<usize, String> {
 }
 
 /// The URL, title and text `PAGE_SCRIPT` gave, as the agent reads them.
-fn page_text(json: &str) -> Result<String, String> {
+pub(super) fn page_text(json: &str) -> Result<String, String> {
     let v: Value = serde_json::from_str(json).map_err(|e| format!("The page's answer: {e}"))?;
     let (url, title, body) = (
         v[0].as_str().unwrap_or_default(),

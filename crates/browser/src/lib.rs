@@ -32,6 +32,17 @@ pub fn bind_keys(cx: &mut App) {
     ]);
 }
 
+/// RGBA pixels as a PNG, in base64, as screenshots go to the agent.
+pub fn png_base64(width: u32, height: u32, rgba: Vec<u8>) -> Result<String, String> {
+    let image =
+        image::RgbaImage::from_raw(width, height, rgba).ok_or("the frame's size is wrong")?;
+    let mut png = std::io::Cursor::new(Vec::new());
+    image
+        .write_to(&mut png, image::ImageFormat::Png)
+        .map_err(|e| format!("can't make the screenshot: {e}"))?;
+    Ok(webdriver::base64(&png.into_inner()))
+}
+
 /// The Ladybird install: `LADYBIRD_DIR`, else the newest complete one in the
 /// build script's cache.
 pub fn install_dir() -> Option<PathBuf> {

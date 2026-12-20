@@ -14,6 +14,7 @@
 
 mod add_workspace;
 mod agent_browser;
+mod handed_page;
 mod run_tools;
 mod settings;
 mod stack;
@@ -38,9 +39,10 @@ use crate::{
 use add_workspace::AddWorkspace;
 use browser::{PageEvent, PageView};
 use gpui::{
-    AnyElement, App, ClickEvent, Context, Div, DragMoveEvent, Entity, FocusHandle, Focusable,
-    FontWeight, Hsla, KeyDownEvent, MouseButton, MouseDownEvent, Pixels, Point, ScrollHandle,
-    SharedString, Stateful, Window, anchored, deferred, div, prelude::*, px, relative,
+    Animation, AnimationExt, AnyElement, App, ClickEvent, Context, Div, DragMoveEvent, Entity,
+    FocusHandle, Focusable, FontWeight, Hsla, KeyDownEvent, MouseButton, MouseDownEvent, Pixels,
+    Point, ScrollHandle, SharedString, Stateful, Window, anchored, deferred, div, prelude::*, px,
+    relative, svg,
 };
 use gpui_kit::component::input::{IndentInline, InputState, MoveDown, MoveLeft, MoveRight, MoveUp};
 use proto::{AgentState, Container, Place};
@@ -627,19 +629,20 @@ impl Root {
     /// A tab, its bar over it, for each page and agent page that hasn't one,
     /// and none for a page gone.
     fn make_page_tabs(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let views: Vec<Entity<PageView>> = (self.workspaces.iter())
+        let views: Vec<(Entity<PageView>, bool)> = (self.workspaces.iter())
             .flat_map(|ws| ws.runs.iter())
             .flat_map(|r| r.tabs.iter())
             .filter_map(|t| match t {
-                Tab::Page { view: Some(v), .. } | Tab::Agent { view: v, .. } => Some(v.clone()),
+                Tab::Page { view: Some(v), .. } => Some((v.clone(), false)),
+                Tab::Agent { view: v, .. } => Some((v.clone(), true)),
                 _ => None,
             })
             .collect();
         self.page_tabs
-            .retain(|id, _| views.iter().any(|v| v.entity_id() == *id));
-        for view in views {
+            .retain(|id, _| views.iter().any(|(v, _)| v.entity_id() == *id));
+        for (view, agents) in views {
             self.page_tabs.entry(view.entity_id()).or_insert_with(|| {
-                cx.new(|cx| crate::page_tab::PageTab::new(view.clone(), window, cx))
+                cx.new(|cx| crate::page_tab::PageTab::new(view.clone(), agents, window, cx))
             });
         }
     }
@@ -2108,6 +2111,30 @@ impl Root {
                     ),
                 None => div().min_w_0().truncate().child(title),
             };
+            // A page handed to the agent, the mark pulsing while it acts.
+            let handed = match tab {
+                Tab::Page { view: Some(v), .. } if v.read(cx).agent_may_use() => {
+                    Some(v.read(cx).acting())
+                }
+                _ => None,
+            };
+            let mark = handed.map(|acting| {
+                let icon = svg()
+                    .path("icons/bot.svg")
+                    .size(px(14.))
+                    .flex_none()
+                    .text_color(t.accent);
+                if acting {
+                    icon.with_animation(
+                        SharedString::from(format!("tab-agent-{i}")),
+                        Animation::new(std::time::Duration::from_millis(1000)).repeat(),
+                        |icon, delta| icon.opacity(0.35 + 0.65 * (1. - (delta * 2. - 1.).abs())),
+                    )
+                    .into_any_element()
+                } else {
+                    icon.into_any_element()
+                }
+            });
             let group = SharedString::from(format!("tab-{i}"));
             let accent = t.accent;
             let dragged = DraggedTab {
@@ -2156,6 +2183,7 @@ impl Root {
                     .flex_none()
                     .max_w(px(220.))
                     .child(label)
+                    .children(mark)
                     .child(
                         // Seen on the tab shown, and on the one under the
                         // mouse.

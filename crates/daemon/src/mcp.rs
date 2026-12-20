@@ -31,7 +31,9 @@ then `terminal` or `page` for the tab it names. \
 `run` gives the run's branch, stack, pull request and tabs. \
 Look only when it helps with what the user asked. \
 When you find work that belongs on a branch of its own, such as a bug beside the one you're fixing \
-or a follow-up, `start_run` starts a run for it, with a prompt for its agent.";
+or a follow-up, `start_run` starts a run for it, with a prompt for its agent. \
+The browser tools work in your own page, or with `tab` in a page of the user's they handed to you \
+(`run` marks those): there you act with their sign-ins, so do only what they asked.";
 
 /// The tools, as MCP lists them.
 fn tools() -> Value {
@@ -42,6 +44,10 @@ fn tools() -> Value {
     let tab = json!({
         "type": "integer",
         "description": "The tab's number, as `run` lists the run's tabs."
+    });
+    let handed = json!({
+        "type": "integer",
+        "description": "A page of the user's that they handed to you, by its number as `run` lists the run's tabs; your own page without it."
     });
     json!([
         {
@@ -68,7 +74,7 @@ fn tools() -> Value {
         },
         {
             "name": "page",
-            "description": "Reads a browser tab of your run, such as its pull request on GitHub: its URL, title and visible text. Only reads: the user's pages can't be clicked or typed into. Pages are the user's, signed in as them.",
+            "description": "Reads a browser tab of your run, such as its pull request on GitHub: its URL, title and visible text. Pages are the user's, signed in as them; the browser tools click and type only in one they handed to you.",
             "inputSchema": {
                 "type": "object",
                 "properties": {"tab": tab},
@@ -90,42 +96,43 @@ fn tools() -> Value {
         },
         {
             "name": "open",
-            "description": "Opens a URL in your browser page, a tab of your run that the user can see, and waits for it to load. The browser runs on the user's machine with the app, not where you run, and has its own profile: no sign-ins.",
+            "description": "Opens a URL in your browser page, a tab of your run that the user can see, and waits for it to load; or in a page the user handed to you, with `tab`. The browser runs on the user's machine with the app, not where you run. Your own page has its own profile: no sign-ins.",
             "inputSchema": {
                 "type": "object",
-                "properties": {"url": {"type": "string", "description": "The URL to open."}},
+                "properties": {"url": {"type": "string", "description": "The URL to open."}, "tab": handed},
                 "required": ["url"]
             }
         },
         {
             "name": "read",
-            "description": "Reads your browser page: its URL, title and visible text, or the text of one element.",
+            "description": "Reads your browser page, or a page handed to you: its URL, title and visible text, or the text of one element.",
             "inputSchema": {
                 "type": "object",
-                "properties": {"selector": selector}
+                "properties": {"selector": selector, "tab": handed}
             }
         },
         {
             "name": "screenshot",
-            "description": "Takes a screenshot of your browser page, as the user sees it.",
-            "inputSchema": {"type": "object", "properties": {}}
+            "description": "Takes a screenshot of your browser page, or a page handed to you, as the user sees it.",
+            "inputSchema": {"type": "object", "properties": {"tab": handed}}
         },
         {
             "name": "click",
-            "description": "Clicks an element of your browser page.",
+            "description": "Clicks an element of your browser page, or of a page handed to you.",
             "inputSchema": {
                 "type": "object",
-                "properties": {"selector": selector},
+                "properties": {"selector": selector, "tab": handed},
                 "required": ["selector"]
             }
         },
         {
             "name": "type",
-            "description": "Types text into an element of your browser page, such as a field, after clicking it; with `submit`, presses Enter after.",
+            "description": "Types text into an element of your browser page, or of a page handed to you, such as a field, after clicking it; with `submit`, presses Enter after.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
                     "selector": selector,
+                    "tab": handed,
                     "text": {"type": "string"},
                     "submit": {"type": "boolean"}
                 },
@@ -134,8 +141,8 @@ fn tools() -> Value {
         },
         {
             "name": "console",
-            "description": "Reads what your browser page logged to its console, and its errors, since the last time you read it.",
-            "inputSchema": {"type": "object", "properties": {}}
+            "description": "Reads what your browser page logged to its console, and its errors, since the last time you read it. A page handed to you keeps what it logged from when it was handed over or last loaded.",
+            "inputSchema": {"type": "object", "properties": {"tab": handed}}
         }
     ])
 }

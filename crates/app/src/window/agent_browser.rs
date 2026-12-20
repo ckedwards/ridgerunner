@@ -55,6 +55,15 @@ impl Root {
             tool,
             arguments,
         } = call;
+        // A page of the user's that they handed over, named by its tab.
+        let parsed: Value = serde_json::from_str(arguments).unwrap_or_default();
+        match self.browser_target(session, &parsed, cx) {
+            Err(e) => return host.read(cx).answer_tool(*call, Err(e)),
+            Ok(handed_page::Target::Handed(page)) => {
+                return self.handed_call(host, *call, tool, arguments, page, cx);
+            }
+            Ok(handed_page::Target::Own) => {}
+        }
         let known =
             (self.workspaces.iter()).any(|ws| ws.runs.iter().any(|r| r.agent.session == *session));
         if !known {

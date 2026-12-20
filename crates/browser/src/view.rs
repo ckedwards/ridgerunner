@@ -224,7 +224,36 @@ pub struct PageView {
     hovered: SharedString,
     /// Ladybird's zoom: 1 is 100%.
     zoom: f64,
+    /// Whether the user lets the agent use the page, and whether it's
+    /// acting there now.
+    agent_may_use: bool,
+    acting: bool,
+    /// Waiting for the page's next load to finish.
+    loads: Vec<oneshot::Sender<()>>,
 }
+
+/// Keeps what a page the agent may use logs, for its `console` tool: the
+/// agent's own page has WebDriver's console, and the user's pages none.
+/// Installed when the page is handed over and at each load after, so what
+/// was logged before then is missed.
+const CONSOLE_HOOK: &str = r#"(() => {
+  if (window.__ridgerunnerConsole) return;
+  const kept = window.__ridgerunnerConsole = [];
+  const keep = (level, args) => {
+    const text = args.map(a => {
+      if (typeof a === "string") return a;
+      try { return JSON.stringify(a); } catch { return String(a); }
+    }).join(" ");
+    kept.push(level + ": " + text);
+    if (kept.length > 500) kept.shift();
+  };
+  for (const level of ["log", "info", "warn", "error", "debug"]) {
+    const original = console[level].bind(console);
+    console[level] = (...args) => { keep(level, args); original(...args); };
+  }
+  addEventListener("error", e => keep("error", [e.message + " (" + e.filename + ":" + e.lineno + ")"]));
+  addEventListener("unhandledrejection", e => keep("error", ["Unhandled rejection: " + String(e.reason)]));
+})()"#;
 
 /// The zooms Ctrl+= and Ctrl+- step through, as browsers have them.
 const ZOOMS: [f64; 15] = [
@@ -304,7 +333,107 @@ impl PageView {
             favicon: None,
             hovered: SharedString::default(),
             zoom: 1.,
+            agent_may_use: false,
+            acting: false,
+            loads: Vec::new(),
         }
+    }
+
+    /// Whether the user lets the agent click, type and look in the page.
+    pub fn agent_may_use(&self) -> bool {
+        self.agent_may_use
+    }
+
+    pub fn set_agent_may_use(&mut self, may: bool, cx: &mut Context<Self>) {
+        if self.agent_may_use != may {
+            self.agent_may_use = may;
+            if may {
+                self.run_script(CONSOLE_HOOK);
+            }
+            cx.emit(PageEvent::Changed);
+            cx.notify();
+        }
+    }
+
+    /// Whether the agent is acting in the page now.
+    pub fn acting(&self) -> bool {
+        self.acting
+    }
+
+    pub fn set_acting(&mut self, acting: bool, cx: &mut Context<Self>) {
+        if self.acting != acting {
+            self.acting = acting;
+            cx.emit(PageEvent::Changed);
+            cx.notify();
+        }
+    }
+
+    /// Answered when the page next finishes loading; dropped unanswered if
+    /// its host ends first.
+    pub fn next_load(&mut self) -> oneshot::Receiver<()> {
+        let (tx, rx) = oneshot::channel();
+        self.loads.push(tx);
+        rx
+    }
+
+    /// A left click at `(x, y)` in the page's device pixels, as the mouse
+    /// would make it.
+    pub fn click_at(&mut self, x: f64, y: f64) {
+        let modifiers = gpui::Modifiers::default();
+        let at = |kind: u8, button: u8, buttons: u8, clicks: u8| {
+            Message::new(ToHost::Mouse, self.id)
+                .u8(kind)
+                .f64(x)
+                .f64(y)
+                .u8(button)
+                .u8(buttons)
+                .u8(keys::modifiers(&modifiers))
+                .u8(clicks)
+        };
+        self.send(at(MOUSE_MOVE, 0, 0, 0));
+        self.send(at(MOUSE_DOWN, 1, 1, 1));
+        self.send(at(MOUSE_UP, 1, 0, 1));
+    }
+
+    /// Types `text` as keys, one character at a time; `\n` is Enter.
+    pub fn type_text(&mut self, text: &str) {
+        for c in text.chars() {
+            let keystroke = match c {
+                '\n' => gpui::Keystroke::parse("enter").expect("a key"),
+                c => gpui::Keystroke {
+                    modifiers: gpui::Modifiers::default(),
+                    key: c.to_lowercase().to_string(),
+                    key_char: Some(c.to_string()),
+                },
+            };
+            let (code, character) = keys::code(&keystroke);
+            let key = |kind: u8, character: u32| {
+                Message::new(ToHost::Key, self.id)
+                    .u8(kind)
+                    .u32(code)
+                    .u8(0)
+                    .u32(character)
+                    .u8(0)
+            };
+            self.send(key(KEY_DOWN, character));
+            self.send(key(KEY_UP, 0));
+        }
+        self.typed = true;
+    }
+
+    /// What the page logged since this was last asked, while the agent may
+    /// use it: a script for `evaluate`, giving the lines as JSON.
+    pub const TAKE_CONSOLE: &'static str = "JSON.stringify(window.__ridgerunnerConsole ? window.__ridgerunnerConsole.splice(0) : null)";
+
+    /// The frame on screen, as RGBA pixels: its width, height and bytes.
+    pub fn frame_rgba(&self) -> Option<(u32, u32, Vec<u8>)> {
+        let image = self.image.as_ref()?;
+        let size = image.size(0);
+        let mut bytes = image.as_bytes(0)?.to_vec();
+        for pixel in bytes.chunks_exact_mut(4) {
+            pixel.swap(0, 2);
+        }
+        Some((size.width.0 as u32, size.height.0 as u32, bytes))
     }
 
     /// Whether its history has a page before this one.
@@ -496,6 +625,12 @@ impl PageView {
                 // Ladybird can take a zoom kept for the site in its place.
                 if self.zoom != 1. {
                     self.send(Message::new(ToHost::Zoom, self.id).f64(self.zoom));
+                }
+                if self.agent_may_use {
+                    self.run_script(CONSOLE_HOOK);
+                }
+                for load in self.loads.drain(..) {
+                    let _ = load.send(());
                 }
                 cx.emit(PageEvent::Changed);
                 cx.notify();

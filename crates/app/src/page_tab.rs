@@ -25,6 +25,8 @@ enum Menu {
 
 pub struct PageTab {
     page: Entity<PageView>,
+    /// The agent's own page, which needs no handing over.
+    agents: bool,
     address: Entity<InputState>,
     /// The page's address as the field last had it, to follow the page's
     /// changes without overwriting what's being typed.
@@ -36,7 +38,13 @@ pub struct PageTab {
 }
 
 impl PageTab {
-    pub fn new(page: Entity<PageView>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    /// `agents` for the agent's own page.
+    pub fn new(
+        page: Entity<PageView>,
+        agents: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let url = shown_address(page.read(cx).url());
         let address = field::state(&url, "Type an address", window, cx);
         let subscriptions = vec![
@@ -57,6 +65,7 @@ impl PageTab {
         ];
         Self {
             page,
+            agents,
             address,
             shown: url,
             pending_address: None,
@@ -161,6 +170,7 @@ impl PageTab {
             page.zoom(),
         );
         let favicon = page.favicon();
+        let handed = page.agent_may_use();
         let focused = self.address.read(cx).focus_handle(cx).is_focused(window);
         let address = div()
             .flex_1()
@@ -248,6 +258,23 @@ impl PageTab {
                         .on_click(cx.listener(|this, _, _, cx| {
                             this.page.update(cx, |p, cx| p.set_zoom(1., cx))
                         })),
+                )
+            })
+            .when(!self.agents, |bar| {
+                let tip = if handed {
+                    "Stop letting the agent use this page"
+                } else {
+                    "Let the agent use this page"
+                };
+                bar.child(
+                    lit_button(t, "page-agent", "icons/bot.svg", tip, handed).on_click(
+                        cx.listener(|this, _, _, cx| {
+                            this.page.update(cx, |p, cx| {
+                                let may = !p.agent_may_use();
+                                p.set_agent_may_use(may, cx)
+                            })
+                        }),
+                    ),
                 )
             })
             .child(
@@ -392,6 +419,7 @@ impl Render for PageTab {
                 .update(cx, |s, cx| s.set_value(url, window, cx));
         }
         let t = Theme::get(cx);
+        let handed = self.page.read(cx).agent_may_use();
         div()
             .relative()
             .size_full()
@@ -399,7 +427,24 @@ impl Render for PageTab {
             .flex_col()
             .capture_key_down(cx.listener(Self::capture_key))
             .child(self.render_bar(&t, window, cx))
-            .child(div().flex_1().min_h_0().child(self.page.clone()))
+            .child(
+                div()
+                    .relative()
+                    .flex_1()
+                    .min_h_0()
+                    .child(self.page.clone())
+                    // A page handed to the agent has an accent edge, over
+                    // it and taking no clicks.
+                    .when(handed, |d| {
+                        d.child(
+                            div()
+                                .absolute()
+                                .inset_0()
+                                .border_2()
+                                .border_color(t.accent.opacity(0.7)),
+                        )
+                    }),
+            )
             .children(self.render_menu(&t, cx))
     }
 }
@@ -433,6 +478,34 @@ fn button(
                 .hover(|s| s.bg(t.hover))
                 .tooltip(move |window, cx| Tooltip::new(tip).build(window, cx))
         })
+}
+
+/// A button that stays lit in the accent while what it turns on is on.
+fn lit_button(
+    t: &Theme,
+    id: &'static str,
+    path: &'static str,
+    tip: &'static str,
+    lit: bool,
+) -> Stateful<Div> {
+    if !lit {
+        return button(t, id, path, tip, true);
+    }
+    let (on, hover) = (t.accent.opacity(0.15), t.accent.opacity(0.25));
+    div()
+        .id(id)
+        .w(px(28.))
+        .h(px(26.))
+        .flex_none()
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded(px(5.))
+        .bg(on)
+        .cursor_pointer()
+        .hover(move |s| s.bg(hover))
+        .tooltip(move |window, cx| Tooltip::new(tip).build(window, cx))
+        .child(icon(path, t.accent))
 }
 
 /// A small chip on the bar, for something not at its default.
