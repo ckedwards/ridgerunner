@@ -812,12 +812,13 @@ fn worktree_of(path: &str) -> Option<(String, String)> {
 /// run's in `run`: none when `cwd` isn't in the run's repository.
 ///
 /// A folder removed since, as Linux's `/proc` names one, with " (deleted)"
-/// after it, is given as it was, for the app to place by the worktrees it
-/// knows.
+/// after it, or as macOS does, as it was, is given as it was, for the app to
+/// place by the worktrees it knows.
 fn shell_worktrees(run: &str, started: &str, cwd: &str) -> Option<proto::ShellWorktrees> {
     let (run, repo) = worktree_of(run)?;
     let gone = |path: &str| !Path::new(path).exists();
-    let removed = (cwd.strip_suffix(" (deleted)")).filter(|cwd| gone(cwd));
+    // macOS gives a removed folder's path as it was, with nothing after it
+    let removed = Some(cwd.strip_suffix(" (deleted)").unwrap_or(cwd)).filter(|cwd| gone(cwd));
     let now = match removed {
         Some(cwd) => cwd.to_string(),
         None => {
