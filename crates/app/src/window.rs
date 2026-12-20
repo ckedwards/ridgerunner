@@ -4074,12 +4074,16 @@ fn follow_link(
         },
         _ => path.to_string(),
     };
+    // Once the window's update is over: a web address opens at once, from
+    // within the click's, where the window can't be reached again.
     let opened = move |opening: terminal_link::Opening, cx: &mut App| {
-        let _ = handle.update(cx, |_, window, cx| {
-            this.update(cx, |root, cx| {
-                root.open_reference(ws, run, opening, window, cx)
-            })
-        });
+        cx.defer(move |cx| {
+            let _ = handle.update(cx, |_, window, cx| {
+                this.update(cx, |root, cx| {
+                    root.open_reference(ws, run, opening, window, cx)
+                })
+            });
+        })
     };
     match place.wanted(&link) {
         None if open => {

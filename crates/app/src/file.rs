@@ -119,6 +119,8 @@ pub struct FileView {
     /// The line and column to put the cursor on once the file is read,
     /// from 0: a link to it followed.
     go_to: Option<(u32, u32)>,
+    /// Going there, once the editor is laid out.
+    going: Option<gpui::Task<()>>,
 }
 
 /// An image to show, with its decoded frames kept in GPUI's cache while
@@ -302,6 +304,7 @@ impl FileView {
             gutter: Default::default(),
             _scroll: scroll,
             go_to: None,
+            going: None,
         };
         this.restore_unsaved(window, cx);
         this.read(cx);
@@ -777,45 +780,27 @@ impl FileView {
     pub fn go_to(&mut self, line: u32, column: u32, cx: &mut Context<Self>) {
         self.go_to = Some((line.saturating_sub(1), column.saturating_sub(1)));
         if self.base.is_some() {
-            // Asked from within the window's update, as a click is: the
-            // editor's window is reached once that's over.
-            let view = cx.entity().downgrade();
-            cx.defer(move |cx| {
-                let _ = view.update(cx, |v, cx| v.apply_go_to(cx));
-            });
+            self.apply_go_to(cx);
         }
     }
 
+    /// Goes to the line asked for, once the editor is laid out. Rendered
+    /// markdown has no lines to go to.
     fn apply_go_to(&mut self, cx: &mut Context<Self>) {
-        self.try_go_to(0, cx);
-    }
-
-    /// The editor scrolls to its cursor only once it's laid out: a file
-    /// just opened waits a frame or two for it. Rendered markdown has no
-    /// lines to go to.
-    fn try_go_to(&mut self, tries: u32, cx: &mut Context<Self>) {
-        if self.rendered == Some(true) {
-            self.go_to = None;
-        }
-        let Some((line, column)) = self.go_to else {
+        let Some((line, column)) = self.go_to.take() else {
             return;
         };
-        let (editor, view) = (self.editor.clone(), cx.entity().downgrade());
-        let padding = self.padding();
-        let waiting = cx.update_window(self.window, |_, window, cx| {
-            if editor.read(cx).line_height().is_none() && tries < 10 {
-                window.on_next_frame(move |_, cx| {
-                    let _ = view.update(cx, |v, cx| v.try_go_to(tries + 1, cx));
-                });
-                window.refresh();
-                return true;
-            }
-            editor.update(cx, |e, cx| go_to_line(e, line, column, padding, window, cx));
-            false
-        });
-        if let Ok(false) = waiting {
-            self.go_to = None;
+        if self.rendered == Some(true) {
+            return;
         }
+        let (editor, padding) = (self.editor.clone(), self.padding());
+        self.going = Some(go_to_when_laid_out(
+            editor,
+            self.window,
+            (line, column),
+            padding,
+            cx,
+        ));
     }
 
     fn read(&mut self, cx: &mut Context<Self>) {
@@ -1409,6 +1394,36 @@ fn human_bytes(n: usize) -> String {
     }
 }
 
+/// [`go_to_line`], once `editor` is laid out: a file just opened waits a
+/// little for it. Looked at from a task, outside any update of the window,
+/// which can't be reached from within one: a link is clicked inside one,
+/// and a frame's callbacks run inside one.
+fn go_to_when_laid_out(
+    editor: Entity<EditorState>,
+    window: AnyWindowHandle,
+    (line, column): (u32, u32),
+    padding: f64,
+    cx: &mut App,
+) -> gpui::Task<()> {
+    cx.spawn(async move |cx| {
+        for _ in 0..20 {
+            let done = cx.update_window(window, |_, window, cx| {
+                let laid_out = editor.read(cx).line_height().is_some();
+                if laid_out {
+                    editor.update(cx, |e, cx| go_to_line(e, line, column, padding, window, cx));
+                }
+                laid_out
+            });
+            if matches!(done, Ok(true)) {
+                return;
+            }
+            cx.background_executor()
+                .timer(std::time::Duration::from_millis(16))
+                .await;
+        }
+    })
+}
+
 /// Puts the cursor on `line` and `column`, from 0, and scrolls the line a
 /// quarter of the way down, below the pinned lines; `padding` is how far
 /// below the top the text starts. The cursor's own scroll only just shows
@@ -1516,6 +1531,55 @@ mod tests {
         assert_eq!(editor.read_with(cx, |e, _| e.cursor_position().line), 299);
         let at = drawn_at(&editor, 299, cx);
         assert!((5.0..12.0).contains(&at), "line 300 drawn {at} lines down");
+    }
+
+    /// A file read before its editor was ever drawn, as a file tab opened
+    /// from a link can be: the jump waits for the first layout, from inside
+    /// the window's update, as frames run.
+    #[gpui::test]
+    fn goes_to_a_line_once_the_editor_is_first_drawn(cx: &mut gpui::TestAppContext) {
+        cx.update(gpui_kit::init);
+        let shown = std::cell::RefCell::new(None);
+        let (_, cx) = cx.add_window_view(|window, cx| {
+            let view = cx.new(|_| Later(None));
+            *shown.borrow_mut() = Some(view.clone());
+            gpui_kit::base::Root::new(view, window, cx)
+        });
+        cx.simulate_resize(gpui::size(px(800.), px(600.)));
+        cx.run_until_parked();
+        let shown = shown.into_inner().unwrap();
+        let (editor, _going) = cx.update(|window, cx| {
+            let editor = cx.new(|cx| EditorState::new(window, cx).line_number(true));
+            editor.update(cx, |e, cx| e.set_value(text(500), window, cx));
+            assert!(editor.read(cx).line_height().is_none());
+            let handle = window.window_handle();
+            let going = go_to_when_laid_out(editor.clone(), handle, (299, 0), 0., cx);
+            (editor, going)
+        });
+        cx.run_until_parked();
+        assert_eq!(editor.read_with(cx, |e, _| e.cursor_position().line), 0);
+        shown.update(cx, |s, cx| {
+            s.0 = Some(editor.clone());
+            cx.notify();
+        });
+        cx.run_until_parked();
+        cx.executor()
+            .advance_clock(std::time::Duration::from_millis(16));
+        cx.run_until_parked();
+        assert_eq!(editor.read_with(cx, |e, _| e.cursor_position().line), 299);
+        let at = drawn_at(&editor, 299, cx);
+        assert!((5.0..12.0).contains(&at), "line 300 drawn {at} lines down");
+    }
+
+    /// A window that shows an editor only once given one.
+    struct Later(Option<Entity<EditorState>>);
+
+    impl Render for Later {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            div()
+                .size_full()
+                .children(self.0.as_ref().map(|e| Editor::new(e).size_full()))
+        }
     }
 
     /// A file open already: the line goes near the top, not to the bottom
