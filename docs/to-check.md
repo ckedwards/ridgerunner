@@ -416,13 +416,13 @@ Built; the tools in a handed-over page are untried against a real page.
 Tests moved the pointer and clicked with Ctrl held over a terminal's text; opening what was
 clicked in the real app is untried.
 
-- [ ] **Ctrl over a path** in the agent's output, such as `crates/app/src/main.rs:12`,
+- [x] **Ctrl over a path** in the agent's output, such as `crates/app/src/main.rs:12`,
       underlines it and shows a hand; letting go of Ctrl takes them away. A word that names no
       file, such as `e.g`, isn't underlined.
-- [ ] **Ctrl+click on a file of the worktree** shows it in the files tab, its cursor on the
+- [x] **Ctrl+click on a file of the worktree** shows it in the files tab, its cursor on the
       line given and that line about a quarter of the way down, both for a file not open yet
       and for one already open. Tried: a file not open didn't scroll to its line, and one
-      open left the line on the bottom edge; both fixed, with tests, and not yet tried again.
+      open left the line on the bottom edge; both fixed, with tests, and then both worked.
 - [ ] **Ctrl+click on a file outside the worktree,** such as `~/.bashrc`, opens a file tab of
       its own, named by the file, at the line given. Tried: a tab restored after a restart, not
       shown since, didn't go to its line; fixed, and still didn't. A file read before its
@@ -433,14 +433,16 @@ clicked in the real app is untried.
 - [ ] **Ctrl+click on a web address** opens a page tab, or shows the one already on it. Tried:
       it worked, then stopped after a change that opened it from within the click's update of
       the window, as a program's own hyperlink did too; fixed, and not yet tried again.
-- [ ] **In Claude Code,** which takes the mouse, Ctrl+click opens the link and Claude Code
+- [x] **In Claude Code,** which takes the mouse, Ctrl+click opens the link and Claude Code
       doesn't react to the click; a plain click still reaches it.
 - [x] **In a shell after `cd`,** a relative path opens from the new folder, in any shell: from
       what the shell reports (OSC 7), else from the folder `ridged` reads for it. Tried in bash:
       it looked in the run's folder; fixed, and then it worked.
-- [ ] **A file tab of a file outside the worktree** comes back after a restart.
+- [x] **A file tab of a file outside the worktree** comes back after a restart.
 - [ ] **Ctrl+click on a path that isn't there,** such as a branch name or a deleted file, shows
       "No file at" and the full path in a note just above the pointer, which fades after about
       two seconds; on the top lines it shows below the pointer, and in the narrow agent sidebar
       the path gives up its middle folders to fit. Moving the pointer well away fades it at once.
-      Tried: near the sidebar's right edge it ran off it; fixed, and not yet tried again.
+      Tried: near the sidebar's right edge it ran off it; fixed, and then that worked. Scrolling,
+      in Claude Code, left the note where it was over other text; it now keeps to its row and
+      fades once the row is gone, and that's not yet tried.

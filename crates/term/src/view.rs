@@ -194,8 +194,9 @@ pub struct TerminalView {
     link: Option<Hovered>,
     /// A press opened a link: its release isn't the program's either.
     link_pressed: bool,
-    /// The link last clicked, and where, for a note if it leads nowhere.
-    clicked: Option<(Link, Point<Pixels>)>,
+    /// The link last clicked, where, and its row, for a note if it leads
+    /// nowhere.
+    clicked: Option<(Link, Point<Pixels>, Anchor)>,
     /// What's said by the pointer when a click led nowhere.
     note: Option<Note>,
     notes: usize,
@@ -203,10 +204,19 @@ pub struct TerminalView {
 
 /// Said by the pointer for two seconds after a link clicked led nowhere:
 /// "No file at" and the path looked for.
+/// The row of the terminal a note belongs to: where it is in the viewport,
+/// and its text, to find it again once the text has moved.
+#[derive(Clone, Debug, PartialEq)]
+struct Anchor {
+    row: u32,
+    text: String,
+}
+
 struct Note {
     lead: String,
     path: String,
     at: Point<Pixels>,
+    anchor: Anchor,
     /// Restarts the fade for each note.
     id: usize,
     shown: Instant,
@@ -214,6 +224,8 @@ struct Note {
     /// from how faded it was then.
     leaving: Option<f32>,
     _gone: gpui::Task<()>,
+    /// Its row out of sight: fading if it's still gone after a moment.
+    lost: Option<gpui::Task<()>>,
 }
 
 /// How long a note shows, fading out over its last part.
@@ -222,6 +234,8 @@ const NOTE_SHOWN: Duration = Duration::from_millis(2400);
 const NOTE_LEAVING: Duration = Duration::from_millis(250);
 /// How far the pointer goes from where it clicked to be done with the note.
 const NOTE_AWAY: f32 = 100.;
+/// How long a note's row may be out of sight before the note fades.
+const NOTE_LOST: Duration = Duration::from_millis(120);
 
 /// A note's path, given up in its middle to fit, and its left edge, in a
 /// terminal `width` wide with cells `cw` wide, for a click at `x`: inside
@@ -362,6 +376,7 @@ impl TerminalView {
     /// The session's output.
     pub fn feed(&mut self, bytes: &[u8], cx: &mut Context<Self>) {
         self.term.vt_write(bytes);
+        self.follow_note(cx);
         self.find_link(cx);
         cx.notify();
     }
@@ -941,9 +956,9 @@ impl TerminalView {
     /// The link clicked leads nowhere: says so by the pointer, as `lead` and
     /// the path looked for, such as "No file at" and `~/a/b.md`.
     pub fn link_failed(&mut self, link: &Link, lead: &str, path: &str, cx: &mut Context<Self>) {
-        let Some(at) = (self.clicked.as_ref())
-            .filter(|(clicked, _)| clicked == link)
-            .map(|(_, at)| *at)
+        let Some((at, anchor)) = (self.clicked.as_ref())
+            .filter(|(clicked, ..)| clicked == link)
+            .map(|(_, at, anchor)| (*at, anchor.clone()))
         else {
             return;
         };
@@ -952,12 +967,82 @@ impl TerminalView {
             lead: lead.to_string(),
             path: path.to_string(),
             at,
+            anchor,
             id: self.notes,
             shown: Instant::now(),
             leaving: None,
             _gone: Self::note_gone(NOTE_SHOWN, cx),
+            lost: None,
         });
         cx.notify();
+    }
+
+    /// Keeps the note by its row as the text moves, scrolled by the
+    /// terminal or redrawn by the program, as Claude Code scrolls its own:
+    /// to the nearest row with the same text. With the row gone from sight
+    /// a moment, longer than a program takes to draw its screen, the note
+    /// fades.
+    fn follow_note(&mut self, cx: &mut Context<Self>) {
+        let Some(anchor) = self.note.as_ref().map(|n| n.anchor.clone()) else {
+            return;
+        };
+        let found = self.find_row(&anchor);
+        let ch = self.metrics.as_ref().map(|m| m.cell_h());
+        let note = self.note.as_mut().expect("a note");
+        match (found, ch) {
+            (Some(row), _) if row == anchor.row => note.lost = None,
+            (Some(row), Some(ch)) => {
+                note.at.y += ch * (row as f32 - anchor.row as f32);
+                note.anchor.row = row;
+                note.lost = None;
+                cx.notify();
+            }
+            _ if note.lost.is_none() => {
+                note.lost = Some(cx.spawn(async move |this, cx| {
+                    cx.background_executor().timer(NOTE_LOST).await;
+                    let _ = this.update(cx, |v, cx| {
+                        let Some(note) = v.note.as_mut() else { return };
+                        note.lost = None;
+                        let anchor = note.anchor.clone();
+                        if v.find_row(&anchor).is_none() {
+                            v.leave_note(None, cx);
+                        } else {
+                            v.follow_note(cx);
+                        }
+                    });
+                }));
+            }
+            _ => {}
+        }
+    }
+
+    /// The viewport's row nearest `anchor`'s with its text, if any.
+    fn find_row(&self, anchor: &Anchor) -> Option<u32> {
+        if self.row_text(anchor.row).as_ref() == Some(&anchor.text) {
+            return Some(anchor.row);
+        }
+        let rows = self.term.rows().unwrap_or(0) as u32;
+        (0..rows)
+            .filter(|&row| self.row_text(row).as_ref() == Some(&anchor.text))
+            .min_by_key(|row| row.abs_diff(anchor.row))
+    }
+
+    /// The text of the viewport's row `row`, one char a cell.
+    fn row_text(&self, row: u32) -> Option<String> {
+        let cols = self.term.cols().ok()?;
+        let mut buf = ['\0'; 16];
+        let mut text = String::new();
+        for col in 0..cols {
+            let g = (self.term)
+                .grid_ref(GridPoint::Viewport(Coordinate { x: col, y: row }))
+                .ok()?;
+            text.push(match g.graphemes(&mut buf) {
+                Ok(0) => ' ',
+                Ok(_) => buf[0],
+                Err(_) => '\u{FFFD}',
+            });
+        }
+        Some(text)
     }
 
     /// Takes the note away after `after`.
@@ -1215,7 +1300,14 @@ impl TerminalView {
             let at = self.grid_point(ev.position);
             if let Some(hovered) = self.link.as_ref().filter(|h| h.covers(at)) {
                 let link = hovered.link.clone();
-                self.clicked = Some((link.clone(), ev.position));
+                let anchor = match at {
+                    GridPoint::Viewport(Coordinate { y, .. }) => {
+                        self.row_text(y).map(|text| Anchor { row: y, text })
+                    }
+                    _ => None,
+                };
+                let Some(anchor) = anchor else { return };
+                self.clicked = Some((link.clone(), ev.position, anchor));
                 cx.emit(LinkEvent::Open(link));
                 self.link_pressed = true;
                 return;
@@ -1396,6 +1488,7 @@ impl TerminalView {
             let _ = self
                 .term
                 .scroll_viewport(ScrollViewport::Delta(-(whole as isize)));
+            self.follow_note(cx);
             self.find_link(cx);
             cx.notify();
         }
@@ -1986,6 +2079,46 @@ mod tests {
         cx.executor().advance_clock(NOTE_SHOWN);
         cx.run_until_parked();
         assert!(view.read_with(cx, |v, _| v.note.is_none()));
+    }
+
+    /// The text moves under the note, as Claude Code scrolling its own
+    /// screen moves it: the note moves with its row, and fades once the row
+    /// is gone.
+    #[gpui::test]
+    fn a_note_keeps_to_its_row(cx: &mut TestAppContext) {
+        let (view, _, _, cx) = terminal("one\r\ntwo\r\nsee src/lib.rs:4 now\r\nfour", cx);
+        let at = cell(&view, 6, 2, cx);
+        cx.simulate_mouse_move(at, None, Modifiers::control());
+        view.update(cx, |v, cx| v.link_checked(&src_lib(), false, cx));
+        cx.simulate_click(at, Modifiers::control());
+        view.update(cx, |v, cx| v.link_failed(&src_lib(), "No file at", "x", cx));
+        let note_at = |cx: &mut VisualTestContext| {
+            view.read_with(cx, |v, _| {
+                v.note.as_ref().map(|n| (n.at, n.leaving.is_some()))
+            })
+        };
+
+        // Redrawn two rows up, as a program with the mouse scrolls.
+        let feed = |bytes: &str, cx: &mut VisualTestContext| {
+            let bytes = bytes.as_bytes().to_vec();
+            view.update(cx, |v, cx| v.feed(&bytes, cx));
+            cx.run_until_parked();
+        };
+        feed("\x1b[2J\x1b[Hsee src/lib.rs:4 now\r\nfour", cx);
+        assert_eq!(note_at(cx), Some((cell(&view, 6, 0, cx), false)));
+
+        // Drawn again over several writes, the row missing between them.
+        feed("\x1b[2J\x1b[Hblank", cx);
+        feed("\x1b[2J\x1b[Hzero\r\nsee src/lib.rs:4 now", cx);
+        cx.executor().advance_clock(NOTE_LOST);
+        cx.run_until_parked();
+        assert_eq!(note_at(cx), Some((cell(&view, 6, 1, cx), false)));
+
+        // Gone from the screen: the note fades.
+        feed("\x1b[2J\x1b[Hsomething else", cx);
+        cx.executor().advance_clock(NOTE_LOST);
+        cx.run_until_parked();
+        assert_eq!(note_at(cx).map(|(_, leaving)| leaving), Some(true));
     }
 
     /// A link's answer comes after another link was clicked: no note.
