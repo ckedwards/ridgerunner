@@ -11,6 +11,10 @@
 #            rather than attaching to the terminals of an app on the same
 #            build
 #
+# It runs with the checkout's own Ladybird install, built if its host changed,
+# rather than a LADYBIRD_DIR it was started with: the installed app sets one
+# in its terminals, and its host would lack what this checkout added.
+#
 # The first two are set as XDG_STATE_HOME and XDG_DATA_HOME, which its
 # terminals inherit too. gh keeps its extensions, such as gh stack, in its
 # folder under XDG_DATA_HOME, so data/gh links to the user's own. Delete
@@ -26,6 +30,8 @@ run() { if command -v mise >/dev/null; then mise exec -- "$@"; else "$@"; fi; }
 
 run cargo build --release -p daemon --target x86_64-unknown-linux-musl
 run cargo build --release -p ridgerunner
+ladybird=$(python3 crates/browser/engine/ladybird/build.py --print-install-dir | tail -n 1)
+[ -f "$ladybird/.complete" ] || { echo "dev.sh: no Ladybird install at $ladybird" >&2; exit 1; }
 
 mkdir -p "$dev/state" "$dev/data"
 gh_data=${XDG_DATA_HOME:-$HOME/.local/share}/gh
@@ -39,4 +45,4 @@ mv -f "$dev/ridged.new" "$dev/ridged"
 # A relative folder is from where this was run, not the checkout.
 cd "$OLDPWD"
 XDG_STATE_HOME="$dev/state" XDG_DATA_HOME="$dev/data" RIDGED="$dev/ridged" \
-    exec "$dev/../release/ridge" "$@"
+    LADYBIRD_DIR="$ladybird" exec "$dev/../release/ridge" "$@"
