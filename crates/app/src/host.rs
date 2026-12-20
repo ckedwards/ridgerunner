@@ -53,7 +53,7 @@ pub struct Branches {
 pub struct Session {
     pty: Arc<SessionPty>,
     pub view: Entity<TerminalView>,
-    cwd: String,
+    cwd: Vec<String>,
     command: Option<String>,
     env: Vec<(String, String)>,
     /// The program ended, with its exit code if it had one.
@@ -214,12 +214,13 @@ impl Host {
         host
     }
 
-    /// Starts a terminal session, or attaches to the one of that name if
-    /// `ridged` still has it, and returns its view.
+    /// Starts a terminal session, in the first folder of `cwd` there is, or
+    /// attaches to the one of that name if `ridged` still has it, and
+    /// returns its view.
     pub fn open_session(
         &mut self,
         name: String,
-        cwd: String,
+        cwd: Vec<String>,
         command: Option<String>,
         env: Vec<(String, String)>,
         attach_only: bool,

@@ -918,8 +918,9 @@ many worktrees don't move it.
 - **Kept with the layout,** so a restart reopens the run on the worktree it had moved to.
 - **The agent's terminal starts where the run began:** Claude Code keeps a conversation by the
   folder it began in, and the agent is resumed there.
-- **New shells start in the run's worktree,** where it's gone since it began; in a container,
-  where the run began, as its folders are the container's.
+- **New shells start in the run's worktree,** where it's gone since it began, or where it began
+  if that worktree has been removed since; in a container, where the run began, as its
+  folders are the container's.
 - **A shell left behind says so:** a shell belongs to the worktree it started in, or the one it
   last followed the run to. While it's at its prompt in that worktree and the run is in
   another, a bar across the top of its tab says so ("This shell is still in feat-a; the run

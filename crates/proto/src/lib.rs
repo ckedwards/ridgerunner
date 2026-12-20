@@ -39,7 +39,9 @@ pub enum Request {
     /// recent output is replayed, then it goes on.
     PtyOpen {
         session: String,
-        cwd: String,
+        /// Where it starts: the first of these folders there is, else `/`.
+        /// A shell's run may have moved to a worktree removed since.
+        cwd: Vec<String>,
         /// A command line for the user's login shell to run, or `None` for
         /// the shell itself. Through the shell, a program gets the PATH and
         /// environment a login gives, as when typed.

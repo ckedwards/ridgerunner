@@ -981,12 +981,19 @@ fn prompt_cwd(master: &dyn MasterPty, shell: Option<u32>) -> Option<String> {
     Some(cwd.to_string_lossy().into_owned())
 }
 
+/// The first of `folders` there is, else `/`.
+fn start_folder(folders: &[String]) -> String {
+    (folders.iter())
+        .find(|f| Path::new(f).is_dir())
+        .map_or_else(|| "/".into(), String::clone)
+}
+
 fn pty_open(
     server: &Arc<Server>,
     client: u64,
     tx: &Sender<Event>,
     name: &str,
-    cwd: &str,
+    cwd: &[String],
     line: Option<String>,
     env: Vec<(String, String)>,
     term: &str,
@@ -1038,7 +1045,8 @@ fn pty_open(
         command.env("RIDGED", exe);
     }
     command.env("COLORTERM", "truecolor");
-    command.cwd(if Path::new(cwd).is_dir() { cwd } else { "/" });
+    let cwd = start_folder(cwd);
+    command.cwd(&cwd);
     let mut child = pty.slave.spawn_command(command)?;
     drop(pty.slave);
     let mut reader = pty.master.try_clone_reader()?;
@@ -1052,7 +1060,7 @@ fn pty_open(
             agent: None,
             conversation: None,
             attached: Some((client, tx.clone())),
-            cwd: cwd.into(),
+            cwd,
         }),
     });
     server
@@ -1962,6 +1970,14 @@ mod tests {
         // A program it started in front, in a group of its own, as a shell
         // with job control runs one.
         assert_eq!(prompt_cwd_of("cd /tmp; set -m; sleep 5"), None);
+    }
+
+    #[test]
+    fn a_terminal_starts_in_the_first_folder_there_is() {
+        let gone = "/nonexistent-ridged-folder".to_string();
+        assert_eq!(start_folder(&[gone.clone(), "/tmp".into()]), "/tmp");
+        assert_eq!(start_folder(&["/tmp".into(), "/usr".into()]), "/tmp");
+        assert_eq!(start_folder(&[gone]), "/");
     }
 
     #[test]

@@ -650,7 +650,7 @@ impl Workspace {
         }
         let agent = open(
             &place,
-            &place.cwd,
+            &[place.cwd.clone()],
             &self.path,
             id,
             "agent",
@@ -1114,7 +1114,7 @@ impl Run {
         self.kind = kind;
         self.conversation = new_conversation();
         let command = kind.command(&self.conversation, None);
-        let cwd = self.place.cwd.clone();
+        let cwd = vec![self.place.cwd.clone()];
         self.agent = open(
             &self.place,
             &cwd,
@@ -1207,11 +1207,12 @@ impl Run {
     ) {
         self.next_shell = self.next_shell.max(n + 1);
         let name = format!("shell{n}");
-        // In the run's worktree, where it's gone since it began; a
-        // container's folders are its own, so there where it began.
+        // In the run's worktree, where it's gone since it began, or where
+        // it began if that worktree's been removed since. A container's
+        // folders are its own, so there where it began.
         let cwd = match self.place.container {
-            Some(_) => self.place.cwd.clone(),
-            None => self.path.clone(),
+            Some(_) => vec![self.place.cwd.clone()],
+            None => vec![self.path.clone(), self.place.cwd.clone()],
         };
         let mut tab = open(
             &self.place,
@@ -1306,13 +1307,13 @@ impl Run {
     }
 }
 
-/// A terminal at a run's place, in `cwd` there, named by workspace folder,
-/// run and terminal, so opening the app again attaches to the sessions
-/// `ridged` kept.
+/// A terminal at a run's place, in the first folder of `cwd` there is,
+/// named by workspace folder, run and terminal, so opening the app again
+/// attaches to the sessions `ridged` kept.
 #[allow(clippy::too_many_arguments)]
 fn open(
     place: &Place,
-    cwd: &str,
+    cwd: &[String],
     workspace: &str,
     run: u32,
     what: &str,
@@ -1325,7 +1326,7 @@ fn open(
     let view = place.host.update(cx, |host, cx| {
         host.open_session(
             session.clone(),
-            cwd.to_string(),
+            cwd.to_vec(),
             command,
             place.env.clone(),
             attach_only,
