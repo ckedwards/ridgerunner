@@ -1336,6 +1336,9 @@ impl TerminalView {
             cx.notify();
             return;
         }
+        // The primary selection is X11's and Wayland's; elsewhere the middle
+        // button goes to the program, as any other does.
+        #[cfg(any(target_os = "linux", target_os = "freebsd"))]
         if ev.button == MouseButton::Middle && self.selecting_allowed(ev.modifiers) {
             if let Some(text) = cx.read_from_primary().and_then(|c| c.text()) {
                 self.paste(&text, cx);
@@ -1374,6 +1377,7 @@ impl TerminalView {
                 .release_event
                 .apply(&mut self.gesture, &self.term, grid_ref);
             // Selecting copies to the primary selection, as on X11.
+            #[cfg(any(target_os = "linux", target_os = "freebsd"))]
             if let Some(text) = self.selection_text() {
                 cx.write_to_primary(ClipboardItem::new_string(text));
             }
