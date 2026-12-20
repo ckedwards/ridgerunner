@@ -11,7 +11,10 @@ use std::{
     time::{Duration, Instant},
 };
 
-use futures::{StreamExt, channel::mpsc};
+use futures::{
+    StreamExt,
+    channel::{mpsc, oneshot},
+};
 use gpui::{
     App, Bounds, ClipboardItem, Context, Corners, Entity, EventEmitter, FocusHandle, Focusable,
     KeyDownEvent, KeyUpEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels,
@@ -206,6 +209,9 @@ pub struct PageView {
     hidden_since: Option<Instant>,
     /// Whether something was typed into it since its page last loaded.
     typed: bool,
+    /// Evaluations asked of the host and not answered yet, by request.
+    evaluations: HashMap<u64, oneshot::Sender<Result<String, String>>>,
+    next_evaluation: u64,
 }
 
 impl EventEmitter<PageEvent> for PageView {}
@@ -273,6 +279,8 @@ impl PageView {
             visible: true,
             hidden_since: None,
             typed: false,
+            evaluations: HashMap::new(),
+            next_evaluation: 1,
         }
     }
 
@@ -313,6 +321,25 @@ impl PageView {
         self.send(Message::new(ToHost::RunScript, self.id).str(script));
     }
 
+    /// Evaluates `script` in the page, as its console would, for the string
+    /// it gives. Its answer is dropped, unanswered, if the host ends first.
+    pub fn evaluate(&mut self, script: &str) -> oneshot::Receiver<Result<String, String>> {
+        let (tx, rx) = oneshot::channel();
+        if self.host.is_none() {
+            let _ = tx.send(Err("The page's browser isn't running.".into()));
+            return rx;
+        }
+        let request = self.next_evaluation;
+        self.next_evaluation += 1;
+        self.evaluations.insert(request, tx);
+        self.send(
+            Message::new(ToHost::Evaluate, self.id)
+                .u64(request)
+                .str(script),
+        );
+        rx
+    }
+
     pub fn load(&self, url: &str) {
         self.send(Message::new(ToHost::LoadUrl, self.id).str(url));
     }
@@ -325,6 +352,7 @@ impl PageView {
 
     fn gone(&mut self, cx: &mut Context<Self>) {
         self.host = None;
+        self.evaluations.clear();
         self.error = Some("The browser's host process ended. Open the page again.".into());
         cx.notify();
     }
@@ -339,6 +367,13 @@ impl PageView {
             FromHost::Url { url, .. } => {
                 self.url = url.into();
                 cx.notify();
+            }
+            FromHost::Evaluated {
+                request, result, ..
+            } => {
+                if let Some(tx) = self.evaluations.remove(&request) {
+                    let _ = tx.send(result);
+                }
             }
             FromHost::LoadFinished { url, .. } => {
                 self.url = url.into();

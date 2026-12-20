@@ -21,6 +21,7 @@
 #include <LibGfx/SystemTheme.h>
 #include <LibMain/Main.h>
 #include <LibURL/Parser.h>
+#include <LibWebCommon/WebView/Debugger.h>
 #include <LibWebCommon/Page/InputEvent.h>
 #include <LibWebCommon/WebView/Utilities.h>
 #include <LibWebView/Application.h>
@@ -183,6 +184,14 @@ public:
         request_screenshot_of_page();
     }
 
+    // A script evaluated as the console would, its answer to the app as `ToZgx::Evaluated`: for the agent to read the
+    // run's pages, which aren't WebDriver's.
+    void evaluate(u64 request, String const& script)
+    {
+        m_evaluations.append(request);
+        js_console_input(script);
+    }
+
     // The app is done reading the frame it was last sent, up to `bitmap_id`'s: every backing store Ladybird let go
     // of before it may be painted into again.
     void done(i32 bitmap_id)
@@ -305,6 +314,22 @@ private:
                     .u8_(static_cast<u8>(bitmap.format()))
                     .u8_(bitmap.alpha_type() == Gfx::AlphaType::Premultiplied ? 1 : 0)
                     .bytes({ bitmap.scanline_u8(0), bitmap.size_in_bytes() });
+            }
+            s_connection->send(writer);
+        };
+        // Console input is evaluated in order and answered in order, so each answer is the oldest evaluation's.
+        on_received_js_console_result = [this](WebView::DebuggerValue result) {
+            if (m_evaluations.is_empty())
+                return;
+            auto request = m_evaluations.take_first();
+            Writer writer { ToZgx::Evaluated };
+            writer.u64_(m_id).u64_(request);
+            if (result.type == WebView::DebuggerValueType::String) {
+                auto text = result.text.to_utf8();
+                writer.u8_(1).str(text.bytes_as_string_view());
+            } else {
+                auto what = result.object_class.is_empty() ? "not a string"sv : result.object_class.bytes_as_string_view();
+                writer.u8_(0).str(what);
             }
             s_connection->send(writer);
         };
@@ -487,6 +512,8 @@ private:
     Vector<i32> m_held_releases;
     i32 m_last_sent_bitmap { -1 };
     Optional<u64> m_snapshot_request;
+    // Evaluations not answered yet, oldest first.
+    Vector<u64> m_evaluations;
 };
 
 class Application final : public WebView::Application {
@@ -737,6 +764,13 @@ private:
         case ToHost::Snapshot:
             target->snapshot(reader.u64_());
             break;
+        case ToHost::Evaluate: {
+            auto request = reader.u64_();
+            auto script = reader.str();
+            if (!reader.failed())
+                target->evaluate(request, MUST(String::from_byte_string(script)));
+            break;
+        }
         case ToHost::Visible:
             target->set_system_visibility_state(reader.u8_() ? Web::HTML::VisibilityState::Visible : Web::HTML::VisibilityState::Hidden);
             break;

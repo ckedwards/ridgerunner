@@ -50,6 +50,9 @@ enum class ToHost : u8 {
     // Added for Ridgerunner: the color scheme pages are told the app is in (`prefers-color-scheme`), for every view:
     // 0 the system's, 1 light, 2 dark. The view id is ignored.
     ColorScheme = 27,
+    // Added for Ridgerunner: a script to evaluate in the page, with a request id, for the agent to read the run's
+    // pages: answered by `ToZgx::Evaluated`.
+    Evaluate = 28,
 };
 
 enum class ToZgx : u8 {
@@ -77,6 +80,9 @@ enum class ToZgx : u8 {
     SecurityKeyPrompt = 121,
     PasskeyMessage = 122,
     PasskeyDismiss = 123,
+    // Added for Ridgerunner: an `Evaluate`'s answer, by its request id: whether the script gave a string, and the
+    // string, or what it gave instead.
+    Evaluated = 124,
 };
 
 class Writer {

@@ -42,6 +42,9 @@ pub(crate) enum ToHost {
     SecurityKeyCancel = 26,
     /// Added for Ridgerunner: the color scheme pages are told, for all.
     ColorScheme = 27,
+    /// Added for Ridgerunner: a script to evaluate in the page, answered by
+    /// `FromHost::Evaluated`, for the agent to read the run's pages.
+    Evaluate = 28,
 }
 
 /// A message to the host, written field by field.
@@ -210,6 +213,13 @@ pub(crate) enum FromHost {
         view: u64,
         color: Option<(u8, u8, u8, u8)>,
     },
+    /// An evaluation asked for (`ToHost::Evaluate`): the string the script
+    /// gave, or what it gave instead.
+    Evaluated {
+        view: u64,
+        request: u64,
+        result: Result<String, String>,
+    },
     /// A snapshot asked for (`ToHost::Snapshot`): its buffer (whose
     /// descriptor came with it), or none.
     Snapshot {
@@ -244,6 +254,7 @@ impl FromHost {
             | Editing { view, .. }
             | LinkHovered { view, .. }
             | ThemeColor { view, .. }
+            | Evaluated { view, .. }
             | Snapshot { view, .. } => Some(*view),
         }
     }
@@ -432,6 +443,16 @@ pub(crate) fn parse(kind: u8, fields: &[u8]) -> Option<FromHost> {
                 image,
             }
         }
+        124 => {
+            let request = f.u64()?;
+            let given = f.u8()? != 0;
+            let text = f.str()?;
+            FromHost::Evaluated {
+                view,
+                request,
+                result: if given { Ok(text) } else { Err(text) },
+            }
+        }
         113 => FromHost::LinkHovered {
             view,
             url: f.str()?,
@@ -506,5 +527,24 @@ mod tests {
                 title: "Hi!".into()
             })
         );
+    }
+
+    #[test]
+    fn an_evaluation_answers_by_its_request() {
+        let answer = |given: u8, text: &[u8]| {
+            let mut fields = 9u64.to_le_bytes().to_vec();
+            fields.extend_from_slice(&5u64.to_le_bytes());
+            fields.push(given);
+            fields.extend_from_slice(&(text.len() as u32).to_le_bytes());
+            fields.extend_from_slice(text);
+            parse(124, &fields)
+        };
+        let evaluated = |result| FromHost::Evaluated {
+            view: 9,
+            request: 5,
+            result,
+        };
+        assert_eq!(answer(1, b"text"), Some(evaluated(Ok("text".into()))));
+        assert_eq!(answer(0, b"Object"), Some(evaluated(Err("Object".into()))));
     }
 }
