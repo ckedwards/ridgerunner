@@ -122,7 +122,7 @@ def main():
     work = cache / f"work-{RELEASE}"
     build = work / "build"
     downloads = cache / "downloads"
-    prepare.manifest(source, work)
+    prepare.manifest(source, work, vcpkg)
     prepare.hsts(downloads)
 
     env = dict(os.environ)
