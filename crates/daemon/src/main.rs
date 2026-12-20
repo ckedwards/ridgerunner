@@ -1004,11 +1004,32 @@ fn pull_request_of(path: &str, branch: Option<&str>) -> Result<Option<proto::Pul
 
 /// `gh pr view --json`'s answer, with its checks counted: a check run by its
 /// conclusion, or its status while it runs; a commit status by its state.
+/// A check that ran more than once, as when a re-run or an edit to the pull
+/// request starts it again, counts once, by its latest run, as GitHub's own
+/// page does.
 fn parse_pull_request(json: &str) -> Result<proto::PullRequest, String> {
     let v: serde_json::Value = serde_json::from_str(json).map_err(|e| e.to_string())?;
     let text = |key: &str| v[key].as_str().unwrap_or_default().to_string();
-    let mut checks = (0, 0, 0);
+    let mut latest = std::collections::HashMap::new();
     for check in v["statusCheckRollup"].as_array().into_iter().flatten() {
+        let word = |key: &str| check[key].as_str().unwrap_or_default();
+        let name = (
+            word("__typename"),
+            word("workflowName"),
+            word("name"),
+            word("context"),
+        );
+        latest
+            .entry(name)
+            .and_modify(|kept: &mut &serde_json::Value| {
+                if word("startedAt") > kept["startedAt"].as_str().unwrap_or_default() {
+                    *kept = check;
+                }
+            })
+            .or_insert(check);
+    }
+    let mut checks = (0, 0, 0);
+    for check in latest.into_values() {
         let word = |key: &str| check[key].as_str().unwrap_or_default();
         let outcome = match (word("__typename"), word("status"), word("conclusion")) {
             ("StatusContext", ..) => word("state"),
@@ -1939,16 +1960,28 @@ mod tests {
         let json = r#"{"number":12,"title":"Add it","url":"https://github.com/o/r/pull/12",
             "state":"OPEN","isDraft":false,"reviewDecision":"APPROVED","baseRefName":"main",
             "statusCheckRollup":[
-              {"__typename":"CheckRun","status":"COMPLETED","conclusion":"SUCCESS"},
-              {"__typename":"CheckRun","status":"COMPLETED","conclusion":"FAILURE"},
-              {"__typename":"CheckRun","status":"IN_PROGRESS","conclusion":""},
-              {"__typename":"StatusContext","state":"SUCCESS"},
-              {"__typename":"StatusContext","state":"PENDING"}]}"#;
+              {"__typename":"CheckRun","name":"a","status":"COMPLETED","conclusion":"SUCCESS"},
+              {"__typename":"CheckRun","name":"b","status":"COMPLETED","conclusion":"FAILURE"},
+              {"__typename":"CheckRun","name":"c","status":"IN_PROGRESS","conclusion":""},
+              {"__typename":"StatusContext","context":"d","state":"SUCCESS"},
+              {"__typename":"StatusContext","context":"e","state":"PENDING"}]}"#;
         let pr = parse_pull_request(json).unwrap();
         assert_eq!(pr.number, 12);
         assert_eq!(pr.review.as_deref(), Some("APPROVED"));
         assert_eq!(pr.checks, (2, 1, 2));
         assert_eq!(pr.base, "main");
+        let rerun = r#"{"number":242,"title":"","url":"","state":"OPEN","isDraft":false,
+            "reviewDecision":"","baseRefName":"main",
+            "statusCheckRollup":[
+              {"__typename":"CheckRun","workflowName":"Pull request","name":"title",
+               "status":"COMPLETED","conclusion":"FAILURE","startedAt":"2026-12-19T22:57:50Z"},
+              {"__typename":"CheckRun","workflowName":"CI","name":"check",
+               "status":"COMPLETED","conclusion":"SUCCESS","startedAt":"2026-12-19T22:57:51Z"},
+              {"__typename":"CheckRun","workflowName":"Pull request","name":"title",
+               "status":"COMPLETED","conclusion":"SUCCESS","startedAt":"2026-12-19T22:58:00Z"},
+              {"__typename":"CheckRun","workflowName":"CI","name":"title",
+               "status":"COMPLETED","conclusion":"FAILURE","startedAt":"2026-12-19T22:57:40Z"}]}"#;
+        assert_eq!(parse_pull_request(rerun).unwrap().checks, (2, 1, 0));
         let none = r#"{"number":3,"title":"","url":"","state":"OPEN","isDraft":true,
             "reviewDecision":"","statusCheckRollup":[],"baseRefName":"feat/a"}"#;
         let pr = parse_pull_request(none).unwrap();
