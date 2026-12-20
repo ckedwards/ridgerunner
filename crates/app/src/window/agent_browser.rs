@@ -2,10 +2,11 @@
 //! of the agent's own, shown in a tab of its run and driven through
 //! Ladybird's WebDriver (`browser::webdriver`).
 //!
-//! The first call starts WebDriver and a session for the run. WebDriver
-//! starts the session's host through the shim, which connects to the app;
-//! the app makes its one view, which WebDriver takes as its window, and
-//! shows it in an agent tab. Closing that tab ends the session.
+//! The first call starts a WebDriver for the run, and its session: WebDriver
+//! holds one session at a time, so each run has its own. WebDriver starts the
+//! session's host through the shim, which connects to the app; the app makes
+//! its one view, which WebDriver takes as its window, and shows it in an
+//! agent tab. Closing that tab ends the session and its WebDriver.
 
 use super::*;
 use browser::webdriver::{Session, WebDriver};
@@ -22,17 +23,14 @@ pub(super) const READ_CHARS: usize = 40_000;
 
 #[derive(Default)]
 pub(super) struct AgentBrowser {
-    driver: Option<Arc<WebDriver>>,
     /// Each agent's page, by its session.
     runs: HashMap<String, AgentPage>,
-    /// The session each tag given to WebDriver stands for.
-    tags: HashMap<u64, String>,
-    next_tag: u64,
-    _accepting: Option<Task<()>>,
 }
 
 #[derive(Default)]
 struct AgentPage {
+    /// The run's WebDriver, which ends with it.
+    driver: Option<Arc<WebDriver>>,
     session: Option<Arc<Session>>,
     starting: bool,
     /// Calls that came while the session was starting.
@@ -40,6 +38,7 @@ struct AgentPage {
     page: Option<gpui::WeakEntity<PageView>>,
     _engine: Option<Entity<browser::Engine>>,
     _titles: Option<gpui::Subscription>,
+    _accepting: Option<Task<()>>,
 }
 
 impl Root {
@@ -80,26 +79,21 @@ impl Root {
         }
     }
 
-    /// A WebDriver session for the agent in `session`, then its waiting calls.
+    /// A WebDriver and its session for the agent in `session`, then its
+    /// waiting calls.
     fn start_session(&mut self, session: String, cx: &mut Context<Self>) {
-        let driver = match self.driver(cx) {
+        let driver = match self.driver(&session, cx) {
             Ok(driver) => driver,
             Err(e) => return self.session_failed(&session, e, cx),
         };
-        let tag = self.agent_browser.next_tag;
-        self.agent_browser.next_tag += 1;
-        self.agent_browser.tags.insert(tag, session.clone());
         let made = cx
             .background_executor()
-            .spawn(async move { driver.session(tag) });
+            .spawn(async move { driver.session() });
         cx.spawn(async move |this, cx| {
             let made = made.await;
-            let _ = this.update(cx, |root, cx| {
-                root.agent_browser.tags.remove(&tag);
-                match made {
-                    Ok(s) => root.session_made(session, Arc::new(s), cx),
-                    Err(e) => root.session_failed(&session, e, cx),
-                }
+            let _ = this.update(cx, |root, cx| match made {
+                Ok(s) => root.session_made(session, Arc::new(s), cx),
+                Err(e) => root.session_failed(&session, e, cx),
             });
         })
         .detach();
@@ -116,36 +110,42 @@ impl Root {
         }
     }
 
+    /// The session wasn't made: its WebDriver ends, so the next call starts
+    /// afresh rather than finding a session it has no id for.
     fn session_failed(&mut self, session: &str, error: String, cx: &mut Context<Self>) {
-        let Some(page) = self.agent_browser.runs.get_mut(session) else {
+        let Some(page) = self.agent_browser.runs.remove(session) else {
             return;
         };
-        page.starting = false;
-        for (host, call, ..) in std::mem::take(&mut page.waiting) {
+        if let Some(driver) = page.driver {
+            cx.background_executor()
+                .spawn(async move { drop(driver) })
+                .detach();
+        }
+        for (host, call, ..) in page.waiting {
             let error = format!("The browser didn't start: {error}");
             host.read(cx).answer_tool(call, Err(error));
         }
     }
 
-    /// WebDriver, started if it isn't, with the hosts its sessions start
-    /// made into pages.
-    fn driver(&mut self, cx: &mut Context<Self>) -> Result<Arc<WebDriver>, String> {
-        if let Some(driver) = &self.agent_browser.driver {
-            return Ok(driver.clone());
-        }
-        let (tx, mut rx) = mpsc::unbounded::<(UnixStream, u64)>();
-        let driver = WebDriver::start(move |stream, tag| {
-            let _ = tx.unbounded_send((stream, tag));
-        })?;
+    /// The run's WebDriver, started, with the host its session starts made
+    /// into the run's page.
+    fn driver(&mut self, session: &str, cx: &mut Context<Self>) -> Result<Arc<WebDriver>, String> {
+        let (tx, mut rx) = mpsc::unbounded::<UnixStream>();
+        let driver = Arc::new(WebDriver::start(move |stream| {
+            let _ = tx.unbounded_send(stream);
+        })?);
         let handle = self.handle;
-        self.agent_browser._accepting = Some(cx.spawn(async move |this, cx| {
-            while let Some((stream, tag)) = rx.next().await {
+        let run = session.to_string();
+        let accepting = cx.spawn(async move |this, cx| {
+            while let Some(stream) = rx.next().await {
                 let _ = cx.update_window(handle, |_, window, cx| {
-                    let _ = this.update(cx, |root, cx| root.agent_host(stream, tag, window, cx));
+                    let _ = this.update(cx, |root, cx| root.agent_host(stream, &run, window, cx));
                 });
             }
-        }));
-        self.agent_browser.driver = Some(driver.clone());
+        });
+        let page = self.agent_browser.runs.entry(session.into()).or_default();
+        page.driver = Some(driver.clone());
+        page._accepting = Some(accepting);
         Ok(driver)
     }
 
@@ -153,13 +153,18 @@ impl Root {
     fn agent_host(
         &mut self,
         stream: UnixStream,
-        tag: u64,
+        session: &str,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(session) = self.agent_browser.tags.get(&tag).cloned() else {
+        let Some(entry) = self.agent_browser.runs.get(session) else {
             return;
         };
+        // One page a session: WebDriver starts no second host for it.
+        if entry.page.as_ref().is_some_and(|p| p.upgrade().is_some()) {
+            return;
+        }
+        let session = session.to_string();
         let dark = Theme::get(cx).dark;
         let engine = cx.new(|cx| {
             let mut engine = browser::Engine::connected(stream, cx);
@@ -167,9 +172,11 @@ impl Root {
             engine
         });
         let page = cx.new(|cx| PageView::new(&engine, "about:blank".into(), window, cx));
-        let gone = session.clone();
-        cx.observe_release(&page, move |root, _, cx| root.agent_page_closed(&gone, cx))
-            .detach();
+        let (gone, id) = (session.clone(), page.entity_id());
+        cx.observe_release(&page, move |root, _, cx| {
+            root.agent_page_closed(&gone, id, cx)
+        })
+        .detach();
         // Its title shows on the tab.
         let titles = cx.subscribe(&page, |_, _, _: &PageEvent, cx| cx.notify());
         for ws in &mut self.workspaces {
@@ -187,14 +194,22 @@ impl Root {
         cx.notify();
     }
 
-    /// The agent's tab closed: its session ends, and the next call starts
-    /// another.
-    fn agent_page_closed(&mut self, session: &str, cx: &mut Context<Self>) {
-        if let Some(page) = self.agent_browser.runs.remove(session)
-            && let Some(s) = page.session
-        {
+    /// The agent's tab closed: its session and WebDriver end, and the next
+    /// call starts others.
+    /// A page left from a session that failed is not the run's page now, and
+    /// closing it leaves the run's session be.
+    fn agent_page_closed(&mut self, session: &str, id: gpui::EntityId, cx: &mut Context<Self>) {
+        let current = (self.agent_browser.runs.get(session))
+            .is_some_and(|p| p.page.as_ref().is_some_and(|p| p.entity_id() == id));
+        if current && let Some(page) = self.agent_browser.runs.remove(session) {
+            let (s, driver) = (page.session, page.driver);
             cx.background_executor()
-                .spawn(async move { s.close() })
+                .spawn(async move {
+                    if let Some(s) = s {
+                        s.close();
+                    }
+                    drop(driver);
+                })
                 .detach();
         }
     }

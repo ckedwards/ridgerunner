@@ -540,11 +540,13 @@ How it's built:
   `screenshot`, `click` and `type` by CSS selector, and `console`, what the page logged since
   the last read. Claude Code asks before each, as for any MCP tool, unless allowed.
 - **WebDriver is in the Ladybird install,** built with the host, and beside it the shim
-  WebDriver starts as its browser (`engine/host/shim.cpp`). The app starts WebDriver with the
-  first call, and a session for each run that calls.
+  WebDriver starts as its browser (`engine/host/shim.cpp`). Each run that calls gets a WebDriver
+  of its own, started with its first call, and its session: a WebDriver holds one session at a
+  time, as the standard has it for an endpoint, and refuses a second.
 - **The agent's page is a tab of its run,** titled "agent · " and its title. It appears without
   taking the screen, stays alive while hidden, since WebDriver needs its window, and isn't
-  restored after a restart. Closing it ends the session; the next call starts another.
+  restored after a restart. Closing it ends the session and its WebDriver; the next call starts
+  others.
 
 ### The agent sees its run
 
@@ -1297,6 +1299,7 @@ one 908-byte version from January 2021, a library only, with no command and no r
 | 2026-12-19 | The agent can start a run in its workspace, a new worktree on a branch with a first prompt for its agent, through `start_run` in `ridged mcp`. The run doesn't take the screen; Claude Code's permission prompt is the only confirmation; a devcontainer workspace's new container takes the settings' defaults; a plain container's workspace refuses. Left out: closing runs and driving another run's agent |
 | 2026-12-19 | The state file is written half a second after any change, and when the window closes or the app quits, in place of after some actions and when the window lost focus, which missed closing and opening shells and the files tab. A logout's SIGTERM skips gpui's quit handlers, so the save after each change is what covers it |
 | 2026-12-19 | A state file that doesn't read is moved aside as `state.json.bad-<time>`, in place of being written over by the launch's save. A saved workspace that doesn't read, or whose target doesn't, is kept in the file as it was, in place of being dropped. The fields that say what a workspace or a run is have no default, so a renamed one fails to read and is kept, where a default would read it as empty and lose it |
+| 2026-12-19 | Each run's agent page has a WebDriver of its own, ended with its tab, in place of one WebDriver for every run: Ladybird's WebDriver holds one session at a time, so a second run's agent was refused with "There is already an active HTTP session" |
 
 ## References
 

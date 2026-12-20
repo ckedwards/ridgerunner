@@ -118,6 +118,9 @@ machine, with a test trigger in place of closing the tab.
 - [ ] **Clicking and typing in the agent's tab yourself,** beside the agent.
 - [ ] **Closing the agent's tab** (middle click) ends its session; the agent's next call opens
       a new tab.
+- [ ] **Two runs' agents at once,** each with its own page: the second's `open` works while the
+      first's tab is open, and closing a tab leaves no `ladybird-driver` behind (`pgrep -a
+      ladybird-driver`, one for each agent tab).
 
 ## The agent starts a run
 

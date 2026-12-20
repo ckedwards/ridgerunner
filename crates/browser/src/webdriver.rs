@@ -1,6 +1,9 @@
 //! The agent's pages: Ladybird's own WebDriver, unmodified, as the third
 //! spike found it works with the embedding.
 //!
+//! A WebDriver holds one session at a time, as the standard has it for an
+//! endpoint, so each agent's page has a WebDriver of its own.
+//!
 //! WebDriver starts a browser for each session: the install's `ladybird` is
 //! the shim (`engine/host/shim.cpp`), which connects to the app's socket and
 //! runs the host on it. The app makes the session's one view, which WebDriver
@@ -14,7 +17,8 @@ use std::net::TcpStream;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::os::unix::process::CommandExt;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::process::Child;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -25,25 +29,31 @@ const ELEMENT: &str = "element-6066-11e4-a52e-4f735466cecf";
 /// The most console entries kept for a session between reads.
 const CONSOLE_KEPT: usize = 500;
 
+/// One WebDriver process, for one session. Dropping it ends the process, and
+/// with it the session's host.
 pub struct WebDriver {
     port: u16,
-    /// The session being made: the tag the next host to connect belongs to.
-    expecting: Arc<AtomicU64>,
-    /// One session made at a time, so each host is matched to its own.
-    making: Mutex<()>,
     socket: PathBuf,
+    child: Child,
+    /// Tells the thread taking hosts to stop.
+    ended: Arc<AtomicBool>,
 }
 
 impl Drop for WebDriver {
     fn drop(&mut self) {
+        self.ended.store(true, Ordering::SeqCst);
+        // Wakes the thread waiting for a host, so it sees it's ended.
+        let _ = UnixStream::connect(&self.socket);
         let _ = std::fs::remove_file(&self.socket);
+        let _ = self.child.kill();
+        let _ = self.child.wait();
     }
 }
 
 impl WebDriver {
-    /// Starts WebDriver from the install. Each host its sessions start is
-    /// handed to `accepted`, with the tag given to [`WebDriver::session`].
-    pub fn start(accepted: impl Fn(UnixStream, u64) + Send + 'static) -> Result<Arc<Self>, String> {
+    /// Starts WebDriver from the install. The host its session starts is
+    /// handed to `accepted`.
+    pub fn start(accepted: impl Fn(UnixStream) + Send + 'static) -> Result<Self, String> {
         let install = crate::install_dir().ok_or(
             "Ladybird isn't installed: run crates/browser/engine/ladybird/build.py, \
              or point LADYBIRD_DIR at an install",
@@ -58,7 +68,12 @@ impl WebDriver {
         let runtime = std::env::var_os("XDG_RUNTIME_DIR")
             .map(PathBuf::from)
             .unwrap_or_else(std::env::temp_dir);
-        let socket = runtime.join(format!("ridgerunner-webdriver-{}.sock", std::process::id()));
+        static NEXT: AtomicU64 = AtomicU64::new(1);
+        let socket = runtime.join(format!(
+            "ridgerunner-webdriver-{}-{}.sock",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        ));
         let _ = std::fs::remove_file(&socket);
         let listener =
             UnixListener::bind(&socket).map_err(|e| format!("{}: {e}", socket.display()))?;
@@ -77,28 +92,28 @@ impl WebDriver {
                 Ok(())
             });
         }
-        let mut child = command
+        let child = command
             .spawn()
             .map_err(|e| format!("can't start {}: {e}", driver.display()))?;
-        std::thread::spawn(move || {
-            let _ = child.wait();
-        });
-        let expecting = Arc::new(AtomicU64::new(0));
-        let tag = expecting.clone();
+        let ended = Arc::new(AtomicBool::new(false));
+        // Made now, so a failure below still ends the process.
+        let this = Self {
+            port,
+            socket,
+            child,
+            ended: ended.clone(),
+        };
         std::thread::Builder::new()
             .name("webdriver-hosts".into())
             .spawn(move || {
                 for stream in listener.incoming().flatten() {
-                    accepted(stream, tag.load(Ordering::SeqCst));
+                    if ended.load(Ordering::SeqCst) {
+                        break;
+                    }
+                    accepted(stream);
                 }
             })
             .map_err(|e| e.to_string())?;
-        let this = Arc::new(Self {
-            port,
-            expecting,
-            making: Mutex::new(()),
-            socket,
-        });
         // WebDriver listens once it has started.
         for _ in 0..100 {
             if TcpStream::connect(("127.0.0.1", port)).is_ok() {
@@ -109,11 +124,10 @@ impl WebDriver {
         Err("WebDriver didn't start listening".into())
     }
 
-    /// A new session, its host handed to `accepted` with `tag` while this
-    /// waits; it returns once the app has made the session's view.
-    pub fn session(self: &Arc<Self>, tag: u64) -> Result<Session, String> {
-        let _making = self.making.lock().unwrap();
-        self.expecting.store(tag, Ordering::SeqCst);
+    /// Its session, its host handed to `accepted` while this waits; it
+    /// returns once the app has made the session's view. WebDriver refuses a
+    /// second while the first lasts.
+    pub fn session(&self) -> Result<Session, String> {
         let made = http(
             self.port,
             "POST",
