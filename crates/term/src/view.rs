@@ -687,7 +687,27 @@ impl TerminalView {
         cx.notify();
     }
 
-    fn selection_text(&self) -> Option<String> {
+    /// The last `lines` lines of its screen and scrollback, as plain text,
+    /// wrapped lines joined: for the agent to read.
+    pub fn text(&self, lines: usize) -> String {
+        let mut f = match Formatter::new(&self.term) {
+            Ok(f) => f,
+            Err(_) => return String::new(),
+        };
+        let formatted = (f.set_format(Format::Plain))
+            .and_then(|f| f.set_trim(true))
+            .and_then(|f| f.set_unwrap(true))
+            .and_then(|f| f.format_alloc(None));
+        let Ok(bytes) = formatted else {
+            return String::new();
+        };
+        let text = String::from_utf8_lossy(&bytes);
+        let all: Vec<&str> = text.lines().collect();
+        all[all.len().saturating_sub(lines)..].join("\n")
+    }
+
+    /// The text selected in it, if any.
+    pub fn selection_text(&self) -> Option<String> {
         let selection = self.term.selection().ok()??;
         let mut f = Formatter::new(&self.term).ok()?;
         f.set_format(Format::Plain)
