@@ -29,8 +29,8 @@ use crate::{
     state::{self, AgentPane, Appearance, SavedRun, SavedWorkspace, State},
     theme::{self, Theme},
     workspace::{
-        AskedPullRequest, Credentials, Pending, Place as RunPlace, Run, RunState, Tab, Workspace,
-        agent_command, container_target,
+        AskedPullRequest, Attention, Credentials, Pending, Place as RunPlace, Run, RunState, Tab,
+        Workspace, agent_command, container_target,
     },
 };
 use add_workspace::AddWorkspace;
@@ -1703,7 +1703,9 @@ impl Root {
 
     /// The overview, then the workspace tabs, as a window's native tabs:
     /// equal widths across the title bar. A count is the runs that need you;
-    /// a green dot, a run that finished since you last looked.
+    /// a green dot, a run that finished since you last looked; a blue one, a
+    /// run working. A workspace's × sits at its tab's right edge, away from
+    /// its name, so it isn't clicked by mistake.
     fn title_bar(&self, t: &Theme, cx: &mut Context<Self>) -> Div {
         let mut bar = div()
             .h(px(34.))
@@ -1712,11 +1714,11 @@ impl Root {
             .bg(t.chrome)
             .border_b_1()
             .border_color(t.border);
-        let (need, done) = self
+        let all = self
             .workspaces
             .iter()
             .map(|ws| ws.attention(cx))
-            .fold((0, false), |(n, d), (wn, wd)| (n + wn, d || wd));
+            .fold(Attention::default(), Attention::and);
         bar = bar.child(
             div()
                 .flex_none()
@@ -1740,7 +1742,7 @@ impl Root {
             .cursor_pointer()
             .on_click(cx.listener(|this, _, window, cx| this.show_overview(window, cx)))
             .child("Overview")
-            .children(badges(t, need, done));
+            .children(badges(t, all));
         overview = if self.overview {
             overview.bg(t.bg)
         } else {
@@ -1749,7 +1751,7 @@ impl Root {
         bar = bar.child(overview);
         for (i, ws) in self.workspaces.iter().enumerate() {
             let selected = i == self.active && !self.overview;
-            let (need, done) = ws.attention(cx);
+            let attention = ws.attention(cx);
             let host = ws.host.read(cx);
             let label = match host.target.hops.is_empty() {
                 true => ws.name.clone(),
@@ -1761,9 +1763,8 @@ impl Root {
                 .min_w_0()
                 .flex()
                 .items_center()
-                .justify_center()
-                .gap(px(6.))
-                .px(px(12.))
+                .pl(px(WS_CLOSE + 6.))
+                .pr(px(6.))
                 .text_size(px(13.))
                 .text_color(if selected { t.bright } else { t.muted })
                 .border_r_1()
@@ -1777,21 +1778,35 @@ impl Root {
             } else {
                 tab = tab.hover(|s| s.bg(t.hover));
             }
-            if !host.is_up() {
-                tab = tab.child(dot(t.faint, true));
-            }
+            // The name and badges centered in the tab, padded on the left
+            // as wide as the × on the right, so they stay centered.
+            let name = div()
+                .flex_1()
+                .min_w_0()
+                .flex()
+                .items_center()
+                .justify_center()
+                .gap(px(6.))
+                .when(!host.is_up(), |d| d.child(dot(t.faint, true)))
+                .child(div().truncate().child(label))
+                .children(badges(t, attention));
             let ws_id = ws.id;
             bar = bar.child(
-                tab.child(div().truncate().child(label))
-                    .children(badges(t, need, done))
-                    .child(
-                        close_x(t, SharedString::from(format!("ws-close-{i}"))).on_click(
-                            cx.listener(move |this, _, window, cx| {
-                                cx.stop_propagation();
-                                this.ask_close(ws_id, None, window, cx);
-                            }),
+                tab.child(name).child(
+                    div()
+                        .w(px(WS_CLOSE))
+                        .flex_none()
+                        .flex()
+                        .justify_end()
+                        .child(
+                            close_x(t, SharedString::from(format!("ws-close-{i}"))).on_click(
+                                cx.listener(move |this, _, window, cx| {
+                                    cx.stop_propagation();
+                                    this.ask_close(ws_id, None, window, cx);
+                                }),
+                            ),
                         ),
-                    ),
+                ),
             );
         }
         let need = self.queue(cx).len();
@@ -3506,9 +3521,18 @@ fn state_dot(t: &Theme, state: RunState) -> Div {
     }
 }
 
-/// A tab's count of runs that need you, and a green dot for one finished
-/// unseen.
-fn badges(t: &Theme, need: usize, done: bool) -> Vec<AnyElement> {
+/// The width a workspace tab keeps at its right edge for its ×, and pads on
+/// its left to match.
+const WS_CLOSE: f32 = 20.;
+
+/// A tab's count of runs that need you, a green dot for one finished
+/// unseen, and a blue one for one working.
+fn badges(t: &Theme, attention: Attention) -> Vec<AnyElement> {
+    let Attention {
+        need,
+        done,
+        working,
+    } = attention;
     let mut out = Vec::new();
     if need > 0 {
         out.push(
@@ -3531,6 +3555,9 @@ fn badges(t: &Theme, need: usize, done: bool) -> Vec<AnyElement> {
     }
     if done {
         out.push(dot(t.done, false).into_any_element());
+    }
+    if working {
+        out.push(dot(t.working, false).into_any_element());
     }
     out
 }

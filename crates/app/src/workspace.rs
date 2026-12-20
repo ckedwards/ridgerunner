@@ -80,6 +80,28 @@ fn hooks() -> String {
     format!(r#"{{"hooks":{{{}}}}}"#, hooks.join(","))
 }
 
+/// The runs a tab in the title bar speaks for, as its badges show them.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Attention {
+    /// How many need you.
+    pub need: usize,
+    /// Whether one finished since you last looked.
+    pub done: bool,
+    /// Whether one is working.
+    pub working: bool,
+}
+
+impl Attention {
+    /// Both together, as the overview's tab shows every workspace.
+    pub fn and(self, other: Attention) -> Attention {
+        Attention {
+            need: self.need + other.need,
+            done: self.done || other.done,
+            working: self.working || other.working,
+        }
+    }
+}
+
 pub struct Workspace {
     /// Unique while the app runs: answers that arrive later find their
     /// workspace by it, as others may have closed meanwhile.
@@ -724,12 +746,15 @@ impl Workspace {
     }
 
     /// How many runs need you, and whether one finished unseen.
-    pub fn attention(&self, cx: &App) -> (usize, bool) {
+    /// What the workspace's tab shows of its runs: how many need you,
+    /// whether one finished unseen, and whether one is working.
+    pub fn attention(&self, cx: &App) -> Attention {
         let states: Vec<RunState> = self.runs.iter().map(|r| r.state(cx).0).collect();
-        (
-            states.iter().filter(|s| **s == RunState::NeedsYou).count(),
-            states.contains(&RunState::Done),
-        )
+        Attention {
+            need: states.iter().filter(|s| **s == RunState::NeedsYou).count(),
+            done: states.contains(&RunState::Done),
+            working: states.contains(&RunState::Working),
+        }
     }
 
     pub fn select_tab(&mut self, index: usize) {

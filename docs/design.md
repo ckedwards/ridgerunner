@@ -76,7 +76,9 @@ checkpoints, and notes.
 
 - **Workspace tabs** in the title bar, one per workspace, as macOS draws a window's native
   tabs. A number counts the runs that need you; a green dot means one finished since you last
-  looked. Nothing else, to keep it quiet.
+  looked; a blue dot means one is working. The overview's tab shows them for every workspace.
+  Nothing else, to keep it quiet. A workspace's × sits at its tab's right edge, away from its
+  name, so it isn't clicked by mistake.
 - **The overview** is the first tab: every run in every workspace, sorted into needs you,
   done, working and idle.
 - **The run strip** under the workspace tabs: each run's state and branch. A workspace with one
@@ -1197,6 +1199,7 @@ one 908-byte version from January 2021, a library only, with no command and no r
 | 2026-12-19 | A missing `gh`, a signed-out `gh` and a missing `gh stack` are said on the run's chip and in its panel, only where they matter; a missing `gh` or `gh stack` has Fix with AI, which asks the run's agent to install it |
 | 2026-12-19 | A run follows the worktree its agent is working in, when that's one worktree; subagents and edits across many worktrees don't move it |
 | 2026-12-19 | Before a pull request, Branch mode compares with the branch below in its stack; a branch that needs rebasing on the one below is marked on the run, with its place in the stack |
+| 2026-12-19 | A workspace's tab, and the overview's, show a blue dot while any of its runs is working, so whether agents are running shows from the title bar; it had shown only runs that need you or finished. A workspace's × moves to its tab's right edge, from beside its name, to be harder to click by mistake |
 
 ## References
 
