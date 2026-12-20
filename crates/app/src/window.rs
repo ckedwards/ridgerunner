@@ -4160,23 +4160,18 @@ fn follow_link(
             let looked_for = path.clone();
             host.update(cx, |h, _| {
                 h.find_file(path, move |found, cx| {
-                    let opening = (found.as_ref()).and_then(|f| place.opening(f, line, column));
+                    let opening = (found.as_ref()).map(|f| place.opening(f, line, column));
                     if !open {
                         view.update(cx, |v, cx| v.link_checked(&link, opening.is_some(), cx));
                         return;
                     }
-                    let Some(opening) = opening else {
-                        // There, but an image on another machine, which the
-                        // browser here can't load.
-                        let (lead, path) = match &found {
-                            Some(found) => ("Can't show a remote host's image", found),
-                            None => ("No file at", &looked_for),
-                        };
-                        let path = shown(path);
-                        view.update(cx, |v, cx| v.link_failed(&link, lead, &path, cx));
-                        return;
-                    };
-                    opened(opening, cx)
+                    match opening {
+                        Some(opening) => opened(opening, cx),
+                        None => {
+                            let path = shown(&looked_for);
+                            view.update(cx, |v, cx| v.link_failed(&link, "No file at", &path, cx));
+                        }
+                    }
                 })
             });
         }

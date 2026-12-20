@@ -697,9 +697,9 @@ terminal does:
   - **A file of the run's worktree** opens in the files tab, at the line and column given.
   - **Any other file** opens in a file tab of its own, as a full path. It isn't followed on disk
     yet: `ridged` watches worktrees, and a folder such as `~` is too big to watch that way.
-  - **An image or an HTML page** outside the worktree, and an image in it, opens in a page tab,
-    for workspaces on this machine; on a remote host or in a container an image isn't a link,
-    and an HTML page opens as its source.
+  - **An image** opens as any file does, and shows as a picture in its file tab, on any host.
+  - **An HTML page** outside the worktree opens in a page tab, for workspaces on this machine;
+    on a remote host or in a container it opens as its source.
   - **A web address** opens in a page tab of the run.
   - **A relative path** is from the folder the shell last reported (OSC 7); else from the
     folder of the program in front in the terminal, which `ridged` reads from `/proc`, as bash
@@ -1436,6 +1436,7 @@ one 908-byte version from January 2021, a library only, with no command and no r
 | 2026-12-20 | A click in the page takes find's highlights away and leaves its box open, as Ladybird's own browser does. Rejected: closing the box with them, or finding again after each click, which would clear the click's selection and move the page |
 | 2026-12-20 | Images and SVGs open as pictures in their file tab, drawn by GPUI from bytes `ridged` reads; an SVG has "Source" for its text, as markdown has |
 | 2026-12-20 | Paths and addresses in a terminal's text open: a file of the run's worktree in the files tab, any other file, an image or an HTML page in a new tab of the run |
+| 2026-12-20 | An image Ctrl+clicked in a terminal opens in its file tab, the files tab's in the worktree, now that a file tab shows pictures from any host. Replaces its page tab, which only showed on this machine |
 | 2026-12-20 | A Ctrl+click on a path that names no file says so in a note by the pointer, which fades after two seconds. Picked from mockups over the note in the terminal's corner. Rejected: marking every word that looks like a path on hover, which marks branch names and versions, and the window's notice bar, too heavy for a missed click |
 | 2026-12-20 | GitHub Copilot's CLI is a second agent beside Claude Code. The default is asked at the first launch and kept in settings; the new-run dialog picks it per run; the agent's bar switches a run's agent, which ends its conversation, as there's no handoff. Each agent shows its mark, and one a host doesn't have is grayed out |
 

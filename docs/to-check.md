@@ -423,16 +423,20 @@ clicked in the real app is untried.
       line given and that line about a quarter of the way down, both for a file not open yet
       and for one already open. Tried: a file not open didn't scroll to its line, and one
       open left the line on the bottom edge; both fixed, with tests, and then both worked.
-- [ ] **Ctrl+click on a file outside the worktree,** such as `~/.bashrc`, opens a file tab of
+- [x] **Ctrl+click on a file outside the worktree,** such as `~/.bashrc`, opens a file tab of
       its own, named by the file, at the line given. Tried: a tab restored after a restart, not
       shown since, didn't go to its line; fixed, and still didn't. A file read before its
       editor was first drawn waited a frame, and the frame's callback couldn't reach the window;
-      fixed again, and not yet tried again.
-- [ ] **Ctrl+click on an image or an HTML file,** such as `/tmp/shot.png` or a report under
-      `target/`, opens a page tab showing it.
-- [ ] **Ctrl+click on a web address** opens a page tab, or shows the one already on it. Tried:
+      fixed again, and then it worked.
+- [x] **Ctrl+click on an image,** such as `/tmp/shot.png`, opens a file tab of its own showing
+      the picture, and one in the worktree, a PNG or an SVG, shows in the files tab.
+- [ ] **Ctrl+click on an image on a remote host or in a container** opens it in a file tab the
+      same way, where it used to say "Can't show a remote host's image".
+- [x] **Ctrl+click on an HTML file,** such as a report under `target/`, opens a page tab showing
+      it.
+- [x] **Ctrl+click on a web address** opens a page tab, or shows the one already on it. Tried:
       it worked, then stopped after a change that opened it from within the click's update of
-      the window, as a program's own hyperlink did too; fixed, and not yet tried again.
+      the window, as a program's own hyperlink did too; fixed, and then both worked.
 - [x] **In Claude Code,** which takes the mouse, Ctrl+click opens the link and Claude Code
       doesn't react to the click; a plain click still reaches it.
 - [x] **In a shell after `cd`,** a relative path opens from the new folder, in any shell: from

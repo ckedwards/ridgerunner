@@ -1,7 +1,7 @@
 //! Where a path or an address in a terminal's text opens, held with Ctrl and
 //! clicked: a file of the run's worktree in its files tab, any other file in
-//! a tab of its own, and a web address, an image or an HTML page in a page
-//! tab.
+//! a tab of its own, images among them, and a web address or an HTML page in
+//! a page tab.
 
 use term::{Link, links::Found};
 
@@ -101,52 +101,35 @@ impl RunPaths {
         }
     }
 
-    /// Where the file the host found at `path` opens, if anywhere. An image
-    /// or a page shows only where the browser can load it, on this machine.
-    pub fn opening(&self, path: &str, line: Option<u32>, column: Option<u32>) -> Option<Opening> {
-        let kind = kind(path);
-        if kind == Kind::Image {
-            return (self.local).then(|| Opening::Page(crate::markdown::file_url(path.as_ref())));
-        }
+    /// Where the file the host found at `path` opens. An image shows in its
+    /// file tab, from bytes `ridged` reads, on any host. An HTML page outside
+    /// the worktree shows only where the browser can load it, on this
+    /// machine; elsewhere it opens as its source.
+    pub fn opening(&self, path: &str, line: Option<u32>, column: Option<u32>) -> Opening {
         let root = format!("{}/", self.path.trim_end_matches('/'));
         if let Some(file) = path.strip_prefix(&root) {
-            return Some(Opening::RunFile {
+            return Opening::RunFile {
                 file: file.to_string(),
                 line,
                 column,
-            });
+            };
         }
-        match kind {
-            Kind::Page if self.local => {
-                Some(Opening::Page(crate::markdown::file_url(path.as_ref())))
-            }
-            _ => Some(Opening::File {
-                path: path.to_string(),
-                line,
-                column,
-            }),
+        if self.local && is_page(path) {
+            return Opening::Page(crate::markdown::file_url(path.as_ref()));
+        }
+        Opening::File {
+            path: path.to_string(),
+            line,
+            column,
         }
     }
 }
 
-#[derive(Debug, PartialEq, Eq)]
-enum Kind {
-    Image,
-    Page,
-    Text,
-}
-
-fn kind(path: &str) -> Kind {
+fn is_page(path: &str) -> bool {
     let ext = (path.rsplit('/').next().unwrap_or(path))
         .rsplit_once('.')
         .map(|(_, ext)| ext.to_ascii_lowercase());
-    match ext.as_deref() {
-        Some("png" | "jpg" | "jpeg" | "gif" | "webp" | "svg" | "bmp" | "ico" | "avif") => {
-            Kind::Image
-        }
-        Some("html" | "htm" | "xhtml") => Kind::Page,
-        _ => Kind::Text,
-    }
+    matches!(ext.as_deref(), Some("html" | "htm" | "xhtml"))
 }
 
 /// The path in a `file:` URL, its host left out: OSC 7's
@@ -288,55 +271,74 @@ mod tests {
         );
     }
 
+    fn other_file(path: &str) -> Opening {
+        Opening::File {
+            path: path.into(),
+            line: None,
+            column: None,
+        }
+    }
+
+    fn run_file(file: &str) -> Opening {
+        Opening::RunFile {
+            file: file.into(),
+            line: None,
+            column: None,
+        }
+    }
+
     #[test]
     fn where_each_opens() {
         let p = place(true);
         assert_eq!(
             p.opening("/srv/app/src/a.rs", Some(4), Some(2)),
-            Some(Opening::RunFile {
+            Opening::RunFile {
                 file: "src/a.rs".into(),
                 line: Some(4),
                 column: Some(2)
-            })
+            }
         );
         assert_eq!(
             p.opening("/srv/app/index.html", None, None),
-            Some(Opening::RunFile {
-                file: "index.html".into(),
-                line: None,
-                column: None
-            })
-        );
-        assert_eq!(
-            p.opening("/srv/app/shot.png", None, None),
-            Some(Opening::Page("file:///srv/app/shot.png".into()))
+            run_file("index.html")
         );
         assert_eq!(
             p.opening("/srv/application/a.rs", None, None),
-            Some(Opening::File {
-                path: "/srv/application/a.rs".into(),
-                line: None,
-                column: None
-            })
+            other_file("/srv/application/a.rs")
         );
         assert_eq!(
             p.opening("/tmp/report.html", None, None),
-            Some(Opening::Page("file:///tmp/report.html".into()))
+            Opening::Page("file:///tmp/report.html".into())
         );
     }
 
+    /// Drawn in the file tab from the bytes `ridged` reads, an image shows
+    /// as well from another machine as from this one.
     #[test]
-    fn a_remote_hosts_images_and_pages_dont_show() {
+    fn an_image_opens_in_its_file_tab_on_any_host() {
+        for local in [true, false] {
+            let p = place(local);
+            assert_eq!(
+                p.opening("/srv/app/shot.png", None, None),
+                run_file("shot.png")
+            );
+            assert_eq!(
+                p.opening("/tmp/Shot.PNG", None, None),
+                other_file("/tmp/Shot.PNG")
+            );
+            assert_eq!(
+                p.opening("/tmp/logo.svg", None, None),
+                other_file("/tmp/logo.svg")
+            );
+        }
+    }
+
+    #[test]
+    fn a_remote_hosts_page_opens_as_its_source() {
         let p = place(false);
-        assert_eq!(p.opening("/tmp/a.png", None, None), None);
-        assert_eq!(p.opening("/srv/app/a.png", None, None), None);
         assert_eq!(
             p.opening("/tmp/report.html", None, None),
-            Some(Opening::File {
-                path: "/tmp/report.html".into(),
-                line: None,
-                column: None
-            })
+            other_file("/tmp/report.html")
         );
     }
 }
