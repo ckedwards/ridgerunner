@@ -1,0 +1,55 @@
+# Checks every pull request, whatever branch it's on (a stack's pull requests
+# are on the branch below), and each push to master.
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [master]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  rust:
+    name: Build and test (Linux x86_64)
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7.0.1
+      # GPUI's windowing, fonts and sound, and notify-rust's D-Bus
+      - name: Install system libraries
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libasound2-dev libfontconfig-dev libfreetype-dev libwayland-dev \
+            libxkbcommon-dev libxkbcommon-x11-dev libx11-xcb-dev
+      # Zig, which builds libghostty, pinned in mise.toml
+      - uses: jdx/mise-action@v5.6.2
+      # the toolchain pinned in rust-toolchain.toml
+      - name: Install Rust
+        run: rustup toolchain install
+      - uses: Swatinem/rust-cache@v2.9.3
+      - name: Layout
+        run: cargo fmt --all --check
+      - name: Build
+        run: cargo build --workspace --locked
+      - name: Test
+        run: cargo test --workspace --locked
+
+  secrets:
+    name: Secrets
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          fetch-depth: 0
+      # every commit in the branch's history, as the pre-commit hook checks only what's staged
+      - name: Scan with Betterleaks
+        run: scripts/secrets.sh history

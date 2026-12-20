@@ -1,0 +1,30 @@
+# A pull request's title becomes the first line of its squash merge, so it
+# follows the commit rules in CONTRIBUTING.md, as do its commits. Run again
+# when the title is edited.
+name: Pull request
+
+on:
+  pull_request:
+    types: [opened, edited, reopened, synchronize]
+
+permissions:
+  contents: read
+
+jobs:
+  commits:
+    name: Title and commits
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          fetch-depth: 0
+          ref: ${{ github.event.pull_request.head.sha }}
+      - name: Commit messages
+        env:
+          RANGE: ${{ github.event.pull_request.base.sha }}..${{ github.event.pull_request.head.sha }}
+        run: scripts/commit-lint.sh --range "$RANGE"
+      - name: Title
+        env:
+          TITLE: ${{ github.event.pull_request.title }}
+          RANGE: ${{ github.event.pull_request.base.sha }}..${{ github.event.pull_request.head.sha }}
+        run: scripts/commit-lint.sh --title "$TITLE" "$RANGE"
