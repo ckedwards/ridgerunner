@@ -198,7 +198,8 @@ pub struct PageView {
     /// The frame to draw, and frames drawn before it, to free from the atlas.
     image: Option<Arc<RenderImage>>,
     stale: Rc<std::cell::RefCell<Vec<Arc<RenderImage>>>>,
-    /// The page's box, and the size and scale last asked of the host.
+    /// Where the page is drawn: its box, or a forced size's place in it;
+    /// and the size and scale last asked of the host.
     bounds: Rc<Cell<Bounds<Pixels>>>,
     asked: Rc<Cell<(u32, u32, f32)>>,
     scale: Rc<Cell<f32>>,
@@ -235,6 +236,28 @@ pub struct PageView {
     scrolled: (f64, f64),
     scroll_to: Option<(f64, f64)>,
     scroll_check: Option<Task<()>>,
+    /// A size forced on it, in CSS pixels, in place of fitting its box.
+    forced: Option<(u32, u32)>,
+}
+
+/// The smallest and largest size that can be forced, in CSS pixels.
+pub const MIN_FORCED: u32 = 200;
+pub const MAX_FORCED: u32 = 4096;
+
+/// The margin around a forced size, in the page's box.
+const FORCED_MARGIN: f32 = 28.;
+
+/// Where a forced size goes in a box of `area`: its corner, from the box's,
+/// and the scale it's drawn at, smaller when it doesn't fit, never larger.
+pub fn fit(area: gpui::Size<Pixels>, forced: (u32, u32)) -> (gpui::Point<Pixels>, f32) {
+    let (w, h) = (forced.0.max(1) as f32, forced.1.max(1) as f32);
+    let (aw, ah) = (f32::from(area.width), f32::from(area.height));
+    let room = |a: f32, n: f32| (a - 2. * FORCED_MARGIN).max(1.) / n;
+    let scale = room(aw, w).min(room(ah, h)).min(1.);
+    let x = ((aw - w * scale) / 2.).max(0.);
+    // A little above the middle, leaving room for the size under it.
+    let y = ((ah - h * scale) / 2. - 8.).max(FORCED_MARGIN - 10.);
+    (gpui::point(px(x), px(y)), scale)
 }
 
 /// How long after the wheel or a key the page is asked where it's scrolled.
@@ -347,19 +370,44 @@ impl PageView {
             scrolled: (0., 0.),
             scroll_to: None,
             scroll_check: None,
+            forced: None,
         }
     }
 
-    /// Puts back how the user left it before a restart: its zoom, whether
-    /// the agent may use it, and, once it loads, where it was scrolled.
+    /// The size forced on it, in CSS pixels; none while it fits its box.
+    pub fn forced_size(&self) -> Option<(u32, u32)> {
+        self.forced
+    }
+
+    /// Forces a size on it, laid out at that size and drawn smaller when it
+    /// doesn't fit; none to fit its box again.
+    pub fn set_forced_size(&mut self, size: Option<(u32, u32)>, cx: &mut Context<Self>) {
+        let size = size.map(|(w, h)| {
+            (
+                w.clamp(MIN_FORCED, MAX_FORCED),
+                h.clamp(MIN_FORCED, MAX_FORCED),
+            )
+        });
+        if size != self.forced {
+            self.forced = size;
+            cx.emit(PageEvent::Changed);
+            cx.notify();
+        }
+    }
+
+    /// Puts back how the user left it before a restart: its zoom, its forced
+    /// size, whether the agent may use it, and, once it loads, where it was
+    /// scrolled.
     pub fn restore(
         &mut self,
         zoom: f64,
         scrolled: Option<(f64, f64)>,
+        forced: Option<(u32, u32)>,
         agent_may_use: bool,
         cx: &mut Context<Self>,
     ) {
         self.set_zoom(zoom, cx);
+        self.set_forced_size(forced, cx);
         self.set_agent_may_use(agent_may_use, cx);
         self.scroll_to = scrolled.filter(|s| *s != (0., 0.));
     }
@@ -850,6 +898,30 @@ impl PageView {
 
     /// The link under the pointer, in the page's bottom-left corner, as
     /// browsers show it.
+    /// A forced size, and the scale it's drawn at when smaller, under it.
+    fn render_forced_size(&self, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
+        let (w, h) = self.forced?;
+        let shown = self.bounds.get().size.width;
+        let shrink = f32::from(shown) / w as f32;
+        let mut label = format!("{w} × {h}");
+        if shrink < 0.995 {
+            label.push_str(&format!(" · drawn at {}%", (shrink * 100.).round()));
+        }
+        Some(
+            div()
+                .absolute()
+                .left_0()
+                .right_0()
+                .bottom(px(6.))
+                .flex()
+                .justify_center()
+                .text_size(px(12.))
+                .text_color(Palette::get(cx).text.opacity(0.6))
+                .child(label)
+                .into_any_element(),
+        )
+    }
+
     fn render_hovered(&self, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
         if self.hovered.is_empty() {
             return None;
@@ -1148,10 +1220,15 @@ impl Render for PageView {
             self.host.clone(),
             self.id,
         );
+        let forced = self.forced;
+        let p = Palette::get(cx);
+        let edge = p.border;
         div()
             .id("page")
             .relative()
             .size_full()
+            // Around a forced size: the window's own color, not the page's.
+            .when(forced.is_some(), |d| d.bg(p.bg))
             .key_context(crate::KEY_CONTEXT)
             .track_focus(&self.focus)
             .on_any_mouse_down(cx.listener(Self::mouse_down))
@@ -1164,27 +1241,58 @@ impl Render for PageView {
             .on_key_up(cx.listener(Self::key_up))
             .child(
                 canvas(
-                    move |bounds, window, _| {
-                        bounds_cell.set(bounds);
+                    move |area, window, _| {
                         let scale = window.scale_factor();
                         scale_cell.set(scale);
-                        let width = (f32::from(bounds.size.width) * scale).round().max(1.) as u32;
-                        let height = (f32::from(bounds.size.height) * scale).round().max(1.) as u32;
-                        if asked.get() != (width, height, scale) {
-                            asked.set((width, height, scale));
+                        // A forced size is laid out at its size, and drawn
+                        // smaller by asking for fewer device pixels to each
+                        // CSS pixel: sharp, and a device pixel to each of
+                        // the screen's still.
+                        let (bounds, ratio) = match forced {
+                            None => (area, scale),
+                            Some((w, h)) => {
+                                let (corner, shrink) = fit(area.size, (w, h));
+                                let shown = size(px(w as f32 * shrink), px(h as f32 * shrink));
+                                (Bounds::new(area.origin + corner, shown), scale * shrink)
+                            }
+                        };
+                        bounds_cell.set(bounds);
+                        // Up for a forced size, which Ladybird would otherwise
+                        // lay out a pixel short.
+                        let device = |logical: Pixels| {
+                            let d = f32::from(logical) * scale;
+                            (if forced.is_some() {
+                                d.ceil()
+                            } else {
+                                d.round()
+                            })
+                            .max(1.) as u32
+                        };
+                        let (width, height) =
+                            (device(bounds.size.width), device(bounds.size.height));
+                        if asked.get() != (width, height, ratio) {
+                            asked.set((width, height, ratio));
                             if let Some(host) = &host {
                                 host.send(
                                     Message::new(ToHost::Resize, id)
                                         .u32(width)
                                         .u32(height)
-                                        .f64(scale as f64),
+                                        .f64(ratio as f64),
                                 );
                             }
                         }
+                        bounds
                     },
-                    move |bounds, _, window, _| {
+                    move |_, bounds, window, _| {
                         for old in stale.borrow_mut().drain(..) {
                             let _ = window.drop_image(old);
+                        }
+                        if forced.is_some() {
+                            window.paint_quad(gpui::outline(
+                                bounds.dilate(px(1.)),
+                                edge,
+                                gpui::BorderStyle::Solid,
+                            ));
                         }
                         if let Some(image) = image {
                             // The image is in device pixels: draw it at its
@@ -1211,8 +1319,33 @@ impl Render for PageView {
                 )
                 .size_full(),
             )
+            .children(self.render_forced_size(cx))
             .children(self.render_hovered(cx))
             .children(self.render_prompt(cx))
             .into_any_element()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_forced_size_that_fits_is_drawn_at_its_size_in_the_middle() {
+        let (corner, scale) = fit(size(px(800.), px(1000.)), (390, 844));
+        assert_eq!(scale, 1.);
+        assert_eq!(f32::from(corner.x), 205.);
+        assert_eq!(f32::from(corner.y), 70.);
+    }
+
+    #[test]
+    fn a_forced_size_too_big_is_drawn_smaller_never_cropped() {
+        let area = size(px(600.), px(900.));
+        let (corner, scale) = fit(area, (1920, 1080));
+        assert!((scale - (600. - 56.) / 1920.).abs() < 1e-6, "{scale}");
+        let right = f32::from(corner.x) + 1920. * scale;
+        let bottom = f32::from(corner.y) + 1080. * scale;
+        assert!(f32::from(corner.x) >= 0. && right <= 600.);
+        assert!(f32::from(corner.y) >= 0. && bottom <= 900.);
     }
 }

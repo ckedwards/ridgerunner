@@ -288,6 +288,7 @@ pub enum Tab {
 pub struct Kept {
     pub zoom: f64,
     pub scrolled: Option<(f64, f64)>,
+    pub forced: Option<(u32, u32)>,
     pub agent: bool,
 }
 
@@ -296,6 +297,7 @@ impl Default for Kept {
         Self {
             zoom: 1.,
             scrolled: None,
+            forced: None,
             agent: false,
         }
     }
@@ -306,6 +308,7 @@ impl Kept {
         Self {
             zoom: view.zoom(),
             scrolled: Some(view.scrolled()).filter(|s| *s != (0., 0.)),
+            forced: view.forced_size(),
             agent: view.agent_may_use(),
         }
     }
@@ -315,6 +318,7 @@ impl Kept {
             url,
             zoom: self.zoom,
             scroll: self.scrolled.map(|(x, y)| [x, y]),
+            size: self.forced.map(|(w, h)| [w, h]),
             agent: self.agent,
         }
     }
@@ -522,6 +526,7 @@ impl Workspace {
                             kept: Kept {
                                 zoom: page.zoom,
                                 scrolled: page.scroll.map(|[x, y]| (x, y)),
+                                forced: page.size.map(|[w, h]| (w, h)),
                                 agent: page.agent,
                             },
                             url: page.url,
@@ -739,7 +744,7 @@ impl Workspace {
                 let (url, kept) = (url.clone(), *kept);
                 *view = Some(cx.new(|cx| {
                     let mut page = PageView::new(engine, url, window, cx);
-                    page.restore(kept.zoom, kept.scrolled, kept.agent, cx);
+                    page.restore(kept.zoom, kept.scrolled, kept.forced, kept.agent, cx);
                     page
                 }));
             }

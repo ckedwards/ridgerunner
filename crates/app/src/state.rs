@@ -208,6 +208,9 @@ pub struct SavedPage {
     /// Where it was scrolled to, in CSS pixels.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub scroll: Option<[f64; 2]>,
+    /// The size forced on it, in CSS pixels.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub size: Option<[u32; 2]>,
     /// Whether the user let the agent use it.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub agent: bool,
@@ -219,6 +222,7 @@ impl SavedPage {
             url: url.into(),
             zoom: 1.,
             scroll: None,
+            size: None,
             agent: false,
         }
     }
@@ -244,6 +248,8 @@ enum PageForm {
         #[serde(default)]
         scroll: Option<[f64; 2]>,
         #[serde(default)]
+        size: Option<[u32; 2]>,
+        #[serde(default)]
         agent: bool,
     },
 }
@@ -256,11 +262,13 @@ impl From<PageForm> for SavedPage {
                 url,
                 zoom,
                 scroll,
+                size,
                 agent,
             } => SavedPage {
                 url,
                 zoom,
                 scroll,
+                size,
                 agent,
             },
         }
@@ -507,6 +515,7 @@ mod tests {
             url: "http://localhost:5173/".into(),
             zoom: 1.25,
             scroll: Some([0., 840.]),
+            size: Some([390, 844]),
             agent: true,
         };
         let tab = SavedTab {

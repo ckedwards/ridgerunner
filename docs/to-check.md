@@ -355,6 +355,16 @@ and keys are untried.
 - [ ] **The link under the pointer** shows in the page's bottom-left corner, and goes when the
       pointer leaves it.
 - [ ] **The agent's page** has the bar too.
+- [ ] **Page size:** the size button's menu forces Phone, Tablet, Laptop or Desktop; the page
+      lays out at that width (a site's phone layout shows) and is centered, drawn smaller when
+      it doesn't fit, with its size and scale under it; the button lights and a chip shows the
+      size, and clicking the chip or Fit the tab goes back. Custom takes a typed width and height
+      (Enter in either field), and Rotate swaps them. Seeded from the state file and checked
+      drawn at 21% and 89%, the page reporting the size asked; the menu itself is untried.
+- [ ] **Clicking in a page drawn smaller** lands where the pointer is, and the wheel scrolls
+      it. The agent's clicks and typing were checked at 89%; the mouse is untried.
+- [ ] **A narrow page tab** with the zoom and size chips both showing still leaves the address
+      readable enough. In a 450-pixel tab the address shows only about 15 characters.
 
 ## Handing a page to the agent
 

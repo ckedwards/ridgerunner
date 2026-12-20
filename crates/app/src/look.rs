@@ -9,7 +9,8 @@ use gpui::{
 };
 use std::borrow::Cow;
 
-/// The app's own files, then gpui-kit's icons, which its components draw.
+/// The app's own files, the icons it draws that gpui-kit leaves out (see
+/// `assets/icons/`), then gpui-kit's icons, which its components draw.
 pub struct Assets;
 
 const MARK: &str = "ridgerunner/mark.svg";
@@ -19,6 +20,9 @@ impl AssetSource for Assets {
         match path {
             MARK => Ok(Some(Cow::Borrowed(include_bytes!(
                 "../../../identity/logos/mark.svg"
+            )))),
+            "icons/monitor-smartphone.svg" => Ok(Some(Cow::Borrowed(include_bytes!(
+                "../assets/icons/monitor-smartphone.svg"
             )))),
             _ => gpui_kit::assets::Assets.load(path),
         }

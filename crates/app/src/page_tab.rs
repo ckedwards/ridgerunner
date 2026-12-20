@@ -1,8 +1,9 @@
 //! A page tab: a browser page with its bar over it, after VS Code's
 //! integrated browser. Back, forward, reload or stop, the address, the zoom
-//! while it isn't 100%, and a ⋯ menu; see "Pages" in `docs/design.md`. What
-//! the page is, its address, history and zoom, is the page's (`PageView`):
-//! this only shows it and asks for changes.
+//! while it isn't 100%, the page's size, handing it to the agent, and a ⋯
+//! menu; see "Pages" in `docs/design.md`. What the page is, its address,
+//! history, zoom and size, is the page's (`PageView`): this only shows it
+//! and asks for changes.
 
 use crate::field;
 use crate::theme::Theme;
@@ -21,7 +22,19 @@ const BAR: f32 = 36.;
 #[derive(Clone, Copy, PartialEq)]
 enum Menu {
     More,
+    Size,
 }
+
+/// The sizes a page can be forced to, in CSS pixels.
+const SIZES: [(&str, (u32, u32)); 4] = [
+    ("Phone", (390, 844)),
+    ("Tablet", (820, 1180)),
+    ("Laptop", (1280, 800)),
+    ("Desktop", (1920, 1080)),
+];
+
+/// What the custom size's fields start at, when no size is forced.
+const CUSTOM: (u32, u32) = (1024, 768);
 
 pub struct PageTab {
     page: Entity<PageView>,
@@ -34,6 +47,8 @@ pub struct PageTab {
     /// The page's new address, for the field at the next frame.
     pending_address: Option<String>,
     menu: Option<Menu>,
+    /// The custom size's width and height.
+    custom: (Entity<InputState>, Entity<InputState>),
     _subscriptions: Vec<Subscription>,
 }
 
@@ -47,7 +62,22 @@ impl PageTab {
     ) -> Self {
         let url = shown_address(page.read(cx).url());
         let address = field::state(&url, "Type an address", window, cx);
+        let custom = (
+            field::state(&CUSTOM.0.to_string(), "Width", window, cx),
+            field::state(&CUSTOM.1.to_string(), "Height", window, cx),
+        );
+        let custom_enter = |this: &mut Self,
+                            _: &Entity<InputState>,
+                            event: &InputEvent,
+                            _: &mut Window,
+                            cx: &mut Context<Self>| {
+            if let InputEvent::PressEnter { .. } = event {
+                this.force_custom(cx);
+            }
+        };
         let subscriptions = vec![
+            cx.subscribe_in(&custom.0, window, custom_enter),
+            cx.subscribe_in(&custom.1, window, custom_enter),
             cx.subscribe(&page, |this, _, event: &PageEvent, cx| {
                 if matches!(event, PageEvent::Changed | PageEvent::Title) {
                     this.follow_page(cx);
@@ -70,6 +100,7 @@ impl PageTab {
             shown: url,
             pending_address: None,
             menu: None,
+            custom,
             _subscriptions: subscriptions,
         }
     }
@@ -156,9 +187,35 @@ impl PageTab {
         }
     }
 
-    fn toggle_menu(&mut self, menu: Menu, cx: &mut Context<Self>) {
+    fn toggle_menu(&mut self, menu: Menu, window: &mut Window, cx: &mut Context<Self>) {
         self.menu = (self.menu != Some(menu)).then_some(menu);
+        // The custom size's fields start at the size forced, if any.
+        if self.menu == Some(Menu::Size) {
+            let (w, h) = self.page.read(cx).forced_size().unwrap_or(CUSTOM);
+            self.custom
+                .0
+                .update(cx, |s, cx| s.set_value(w.to_string(), window, cx));
+            self.custom
+                .1
+                .update(cx, |s, cx| s.set_value(h.to_string(), window, cx));
+        }
         cx.notify();
+    }
+
+    /// Forces a size on the page, or fits it to the tab again, and closes
+    /// the menu.
+    fn force(&mut self, size: Option<(u32, u32)>, cx: &mut Context<Self>) {
+        self.menu = None;
+        self.page.update(cx, |p, cx| p.set_forced_size(size, cx));
+        cx.notify();
+    }
+
+    /// The size typed in the custom fields, if both are numbers.
+    fn force_custom(&mut self, cx: &mut Context<Self>) {
+        let number = |f: &Entity<InputState>| field::value(f, cx).trim().parse::<u32>().ok();
+        if let (Some(w), Some(h)) = (number(&self.custom.0), number(&self.custom.1)) {
+            self.force(Some((w, h)), cx);
+        }
     }
 
     fn render_bar(&self, t: &Theme, window: &mut Window, cx: &mut Context<Self>) -> Div {
@@ -171,6 +228,7 @@ impl PageTab {
         );
         let favicon = page.favicon();
         let handed = page.agent_may_use();
+        let forced = page.forced_size();
         let focused = self.address.read(cx).focus_handle(cx).is_focused(window);
         let address = div()
             .flex_1()
@@ -260,6 +318,28 @@ impl PageTab {
                         })),
                 )
             })
+            .when_some(forced, |bar, (w, h)| {
+                bar.child(
+                    chip(t, "page-size", format!("{w} × {h}"))
+                        .tooltip(|window, cx| {
+                            Tooltip::new("Back to fitting the tab").build(window, cx)
+                        })
+                        .on_click(cx.listener(|this, _, _, cx| this.force(None, cx))),
+                )
+            })
+            .child(
+                lit_button(
+                    t,
+                    "page-size-menu",
+                    "icons/monitor-smartphone.svg",
+                    "Page size",
+                    forced.is_some(),
+                )
+                .when(self.menu == Some(Menu::Size), |b| b.bg(t.hover))
+                .on_click(
+                    cx.listener(|this, _, window, cx| this.toggle_menu(Menu::Size, window, cx)),
+                ),
+            )
             .when(!self.agents, |bar| {
                 let tip = if handed {
                     "Stop letting the agent use this page"
@@ -280,7 +360,9 @@ impl PageTab {
             .child(
                 button(t, "page-more", "icons/ellipsis.svg", "More", true)
                     .when(self.menu == Some(Menu::More), |b| b.bg(t.hover))
-                    .on_click(cx.listener(|this, _, _, cx| this.toggle_menu(Menu::More, cx))),
+                    .on_click(
+                        cx.listener(|this, _, window, cx| this.toggle_menu(Menu::More, window, cx)),
+                    ),
             )
             .child(
                 // The line under the bar while the page loads.
@@ -294,8 +376,131 @@ impl PageTab {
             )
     }
 
+    /// A menu's box, under the bar, `right` from the tab's right edge.
+    fn menu_box(&self, t: &Theme, right: f32, cx: &mut Context<Self>) -> Div {
+        div()
+            .absolute()
+            .top(px(BAR - 2.))
+            .right(px(right))
+            .p(px(4.))
+            .flex()
+            .flex_col()
+            .bg(t.raised)
+            .border_1()
+            .border_color(t.border)
+            .rounded(px(8.))
+            .shadow_lg()
+            .text_size(px(12.5))
+            .occlude()
+            .on_mouse_down_out(cx.listener(|this, _, _, cx| {
+                this.menu = None;
+                cx.notify();
+            }))
+    }
+
+    /// The size menu: fit the tab, a size of a kind of device, one typed, or
+    /// the one forced turned.
+    fn render_size_menu(&self, t: &Theme, cx: &mut Context<Self>) -> AnyElement {
+        let forced = self.page.read(cx).forced_size();
+        let preset = forced.is_some_and(|f| SIZES.iter().any(|(_, s)| *s == f));
+        let item = |id: &'static str, label: String, key: Option<String>, checked: bool| {
+            div()
+                .id(id)
+                .flex()
+                .items_center()
+                .gap(px(6.))
+                .px(px(6.))
+                .py(px(5.))
+                .rounded(px(5.))
+                .cursor_pointer()
+                .text_color(t.text)
+                .hover(|s| s.bg(t.hover).text_color(t.bright))
+                .child(div().w(px(16.)).flex_none().when(checked, |d| {
+                    d.child(icon("icons/check.svg", t.accent).size(px(14.)))
+                }))
+                .child(div().flex_1().child(label))
+                .children(key.map(|k| div().text_size(px(11.)).text_color(t.faint).child(k)))
+        };
+        let number = |state: &Entity<InputState>| {
+            div()
+                .w(px(62.))
+                .h(px(24.))
+                .px(px(6.))
+                .flex()
+                .items_center()
+                .bg(t.chrome)
+                .border_1()
+                .border_color(t.border)
+                .rounded(px(4.))
+                .child(Input::new(state).appearance(false).px_0())
+        };
+        let ids = [
+            "page-size-phone",
+            "page-size-tablet",
+            "page-size-laptop",
+            "page-size-desktop",
+        ];
+        // The size button sits left of ⋯, and of the robot when it shows.
+        let right = if self.agents { 36. } else { 66. };
+        self.menu_box(t, right, cx)
+            .w(px(230.))
+            .child(
+                item(
+                    "page-size-fit",
+                    "Fit the tab".into(),
+                    None,
+                    forced.is_none(),
+                )
+                .on_click(cx.listener(|this, _, _, cx| this.force(None, cx))),
+            )
+            .child(rule(t))
+            .children(SIZES.iter().zip(ids).map(|((label, (w, h)), id)| {
+                let size = (*w, *h);
+                item(
+                    id,
+                    label.to_string(),
+                    Some(format!("{w} × {h}")),
+                    forced == Some(size),
+                )
+                .on_click(cx.listener(move |this, _, _, cx| this.force(Some(size), cx)))
+            }))
+            .child(
+                item(
+                    "page-size-custom",
+                    "Custom".into(),
+                    None,
+                    forced.is_some() && !preset,
+                )
+                .on_click(cx.listener(|this, _, _, cx| this.force_custom(cx))),
+            )
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(5.))
+                    .pl(px(28.))
+                    .pb(px(4.))
+                    .text_color(t.muted)
+                    .child(number(&self.custom.0))
+                    .child("×")
+                    .child(number(&self.custom.1)),
+            )
+            .child(rule(t))
+            .child(match forced {
+                Some((w, h)) => item("page-size-rotate", "Rotate".into(), None, false)
+                    .on_click(cx.listener(move |this, _, _, cx| this.force(Some((h, w)), cx))),
+                None => item("page-size-rotate", "Rotate".into(), None, false)
+                    .text_color(t.faint)
+                    .cursor_default()
+                    .hover(|s| s.bg(gpui::transparent_black()).text_color(t.faint)),
+            })
+            .into_any_element()
+    }
+
     fn render_menu(&self, t: &Theme, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let Menu::More = self.menu?;
+        if self.menu? == Menu::Size {
+            return Some(self.render_size_menu(t, cx));
+        }
         let zoom = self.page.read(cx).zoom();
         let item = |id: &'static str, label: &'static str, key: Option<&'static str>| {
             div()
@@ -351,25 +556,9 @@ impl PageTab {
                             })),
                     ),
             );
-        let menu = div()
-            .absolute()
-            .top(px(BAR - 2.))
-            .right(px(6.))
+        let menu = self
+            .menu_box(t, 6., cx)
             .w(px(270.))
-            .p(px(4.))
-            .flex()
-            .flex_col()
-            .bg(t.raised)
-            .border_1()
-            .border_color(t.border)
-            .rounded(px(8.))
-            .shadow_lg()
-            .text_size(px(12.5))
-            .occlude()
-            .on_mouse_down_out(cx.listener(|this, _, _, cx| {
-                this.menu = None;
-                cx.notify();
-            }))
             .child(zoom_row)
             .child(rule(t))
             .child(
