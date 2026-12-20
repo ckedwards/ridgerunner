@@ -244,7 +244,8 @@ Adding a workspace goes on to starting its first run, as a workspace without one
 
 A run starts in the workspace whose tab is open, from the "+" at the end of the run strip, or,
 with one run and so no strip, "+ run" at the end of the run's tabs; Ctrl+Shift+N from anywhere.
-It opens a dialog of two pages:
+It opens a dialog of two pages. The agent can start one too, as in
+[The agent starts a run](#the-agent-starts-a-run).
 
 1. **Setup:** a new worktree from a branch, and the new branch's name; or the checkout as it is.
 2. **Credentials,** only when the run gets a new container, that is a new worktree in a
@@ -287,6 +288,8 @@ A run closes from the "×" on its place in the run strip, or, with one run and s
   [The agent and the browser](#the-agent-and-the-browser).
 - **The agent can see its run:** its tabs, terminals and pages, and what the user is looking at,
   as in [The agent sees its run](#the-agent-sees-its-run).
+- **The agent can start a run** in its workspace, on a new branch, with a first prompt for its
+  agent, as in [The agent starts a run](#the-agent-starts-a-run).
 
 ### Restoring after a restart
 
@@ -571,6 +574,50 @@ How it's built:
 - **A page's text,** for a tab that isn't the agent's, comes from Ladybird's console evaluation
   (`js_console_input`, answered by `on_received_js_console_result`), through two messages added
   to the host: a script to evaluate, and its text back.
+
+### The agent starts a run
+
+An agent often finds work that belongs on a branch of its own: a bug beside the one it's fixing,
+or a follow-up. It can start a run for it, rather than writing a prompt for the user to paste
+into a run they started from the "+".
+
+- **A tool, `start_run`,** in `ridged mcp` beside the others, so agents on any host get it. It
+  takes `branch`, the new branch's name; `from`, the branch to start it from, by default the
+  branch of the agent's run; and `prompt`, the new agent's first message. No title: the run strip
+  shows a run's branch.
+- **What it starts:** in the agent's workspace, a run in a new worktree, as the "+" dialog's
+  first page makes one, its agent given the prompt. Never the checkout as it is, nor in another
+  workspace.
+- **It doesn't take the screen:** the new run is added to the strip and the run shown stays
+  shown, as when a run off screen finishes. Its dot shows it working; a workspace that had one
+  run now shows its strip.
+- **Asking first is Claude Code's,** before each call unless allowed, as for the other tools,
+  with the branch, the base and the prompt in the question. The app doesn't ask again: a dialog
+  of its own would come up wherever the user is, perhaps in another workspace, and everything
+  the tool does is undone by closing the run.
+- **In a devcontainer workspace,** the new worktree gets its container with the defaults in
+  settings for the second page, which an agent can't answer: sign-in shared, the SSH agent on,
+  `gh` off. As the checkout's runs there take them.
+- **Refused,** with what to do instead: in a plain container's workspace, which has one run; in a
+  folder that isn't a git repository; and with no `from` when the agent's run has no branch
+  checked out.
+- **The answer** comes once the run has started, its container up in a devcontainer workspace:
+  the new run's branch and folder, and that its agent has the prompt, so the agent can tell the
+  user where to look. A failure, such as a branch that exists, comes back as the tool's error.
+- **The prompt stands alone:** the new agent has none of the other's conversation, which the
+  tool's description says.
+- **Left out:** closing runs, and driving another run's agent once it has started.
+
+How it's built:
+
+- **Through the same relay** as the other tools: the app answers `start_run` with the steps the
+  dialog takes, making the worktree on the workspace's host, then bringing up its container in a
+  devcontainer workspace, then adding the run without showing it.
+- **The prompt goes to Claude Code as its prompt argument,** after `--` so a prompt starting with
+  `-` isn't read as an option, and only on the first start, when `sh` picks `--session-id`. It
+  isn't saved: a resume carries on the conversation that began with it.
+- **The answer waits longer for `start_run`,** 15 minutes in place of 2, as a devcontainer's
+  first build takes minutes.
 
 ## Terminals
 
@@ -1241,6 +1288,7 @@ one 908-byte version from January 2021, a library only, with no command and no r
 | 2026-12-19 | A workspace's tab, and the overview's, show a blue dot while any of its runs is working, so whether agents are running shows from the title bar; it had shown only runs that need you or finished. A workspace's × moves to its tab's right edge, from beside its name, to be harder to click by mistake |
 | 2026-12-19 | A branch in no stack has Create stack in the chip's panel, starting a stack with the branch at the bottom and a new one on top (`gh stack init`), named apart from Add to stack. A stack had been started only by the agent in its terminal, so a run couldn't make its first stacked branch from the panel |
 | 2026-12-19 | The agent can see its run through tools in `ridged mcp`: `run`, `viewing`, `terminal` and `page`, which reads any of the run's browser tabs, the pull request's among them, without clicking or typing there. Rejected: a summary of the run added to every prompt, which adds context the user didn't ask for |
+| 2026-12-19 | The agent can start a run in its workspace, a new worktree on a branch with a first prompt for its agent, through `start_run` in `ridged mcp`. The run doesn't take the screen; Claude Code's permission prompt is the only confirmation; a devcontainer workspace's new container takes the settings' defaults; a plain container's workspace refuses. Left out: closing runs and driving another run's agent |
 
 ## References
 
