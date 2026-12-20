@@ -213,6 +213,11 @@ pub enum StackMove {
     To(String),
     /// A new branch of that name on top: `gh stack add`.
     Add(String),
+    /// A new stack, for a branch in none: the branch checked out at the
+    /// bottom, unless it's the trunk, and a new branch of that name on top:
+    /// `gh stack init`. Its trunk is `base` if given and there, else the
+    /// branch Branch mode compares with.
+    Start { base: Option<String>, name: String },
 }
 
 /// A branch's stack, as `gh stack` keeps it.

@@ -1,7 +1,8 @@
 //! Where a run is: one chip at the end of its tab row, with its branch, its
 //! place in its `gh stack` stack and its pull request, opening a panel drawn
 //! after GitHub's stack panel, where a click moves the run along the stack
-//! and Add to stack makes a branch on top. Missing or signed-out `gh`, and a
+//! and Add to stack makes a branch on top, or Create stack, for a branch in
+//! none, starts one with it. Missing or signed-out `gh`, and a
 //! missing `gh stack`, are said on the chip and in the panel, with Fix with
 //! AI for what the agent can install. Also Branch mode's base before there's
 //! a pull request, the pull request's tab following the run, and the run's
@@ -333,7 +334,8 @@ impl Root {
         cx.notify();
     }
 
-    /// Closes the field: with `keep` and a name, adds the branch on top.
+    /// Closes the field: with `keep` and a name, adds the branch on top of
+    /// the run's stack, or starts one with it for a branch in none.
     pub(super) fn finish_naming_branch(
         &mut self,
         keep: bool,
@@ -346,13 +348,26 @@ impl Root {
         let name = field::value(&naming.name, cx).trim().to_string();
         if keep && !name.is_empty() {
             self.chip_panel = None;
-            self.move_in_stack(naming.ws, naming.run, StackMove::Add(name), cx);
+            let to = self.workspace_by_id(naming.ws).and_then(|ws| {
+                let run = ws.runs.iter().find(|r| r.id == naming.run)?;
+                Some(match ws.host.read(cx).stack(&run.path) {
+                    Some(_) => StackMove::Add(name),
+                    None => StackMove::Start {
+                        base: branch_base(ws, &run.path, cx),
+                        name,
+                    },
+                })
+            });
+            if let Some(to) = to {
+                self.move_in_stack(naming.ws, naming.run, to, cx);
+            }
         }
         self.focus_active(window, cx);
         cx.notify();
     }
 
-    /// Keys for the name's field that it leaves: Enter adds, Esc doesn't.
+    /// Keys for the name's field that it leaves: Enter makes the branch,
+    /// Esc doesn't.
     pub(super) fn naming_branch_key(
         &mut self,
         key: &str,
@@ -517,7 +532,8 @@ impl Root {
 
     /// The chip's panel, open: gh's problem and the rebase note, then the
     /// stack from the top branch down to the trunk, each with its pull
-    /// request, and Add to stack; or, in no stack, the pull request alone.
+    /// request, and Add to stack; or, in no stack, Create stack and the
+    /// pull request.
     pub(super) fn chip_panel_card(&self, t: &Theme, cx: &mut Context<Self>) -> Option<AnyElement> {
         let Opened {
             ws: ws_id,
@@ -619,30 +635,43 @@ impl Root {
                     d.bg(t.hover).border_l_2().border_color(t.accent)
                 })
         };
+        // A new branch: on top of the stack, or starting one. Either needs
+        // gh stack.
+        let can_make = match &stack {
+            Some(s) => s.can_move,
+            None => host.gh(&run.path).is_some_and(|g| g.stack),
+        };
+        let naming = (self.naming_branch.as_ref()).filter(|n| n.ws == ws_id && n.run == run_id);
+        let make = if let Some(naming) = naming {
+            Some(
+                row("stack-add".into(), false)
+                    .items_center()
+                    .child(div().text_color(t.muted).child("+"))
+                    .child(field::view(&naming.name, 24., t).flex_1()),
+            )
+        } else if can_make {
+            let label = if stack.is_some() {
+                "Add to stack"
+            } else {
+                "Create stack"
+            };
+            Some(
+                row("stack-add".into(), false)
+                    .cursor_pointer()
+                    .hover(|d| d.bg(t.hover))
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.start_naming_branch(ws_id, run_id, window, cx)
+                    }))
+                    .child(div().text_color(t.muted).child("+"))
+                    .child(div().text_color(t.bright).child(label)),
+            )
+        } else {
+            None
+        };
         match stack {
             Some(s) => {
                 let movable = s.can_move;
-                let naming =
-                    (self.naming_branch.as_ref()).filter(|n| n.ws == ws_id && n.run == run_id);
-                if let Some(naming) = naming {
-                    panel = panel.child(
-                        row("stack-add".into(), false)
-                            .items_center()
-                            .child(div().text_color(t.muted).child("+"))
-                            .child(field::view(&naming.name, 24., t).flex_1()),
-                    );
-                } else if movable {
-                    panel = panel.child(
-                        row("stack-add".into(), false)
-                            .cursor_pointer()
-                            .hover(|d| d.bg(t.hover))
-                            .on_click(cx.listener(move |this, _, window, cx| {
-                                this.start_naming_branch(ws_id, run_id, window, cx)
-                            }))
-                            .child(div().text_color(t.muted).child("+"))
-                            .child(div().text_color(t.bright).child("Add to stack")),
-                    );
-                }
+                panel = panel.children(make);
                 for (i, b) in s.branches.iter().enumerate().rev() {
                     let current = i == s.at;
                     let pr = pull_of(b);
@@ -677,6 +706,7 @@ impl Root {
                 }
             }
             None => {
+                panel = panel.children(make);
                 panel = match shown {
                     Some(pr) => panel.child(
                         row("pull-request".into(), false)

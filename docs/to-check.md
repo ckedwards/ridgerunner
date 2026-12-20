@@ -266,6 +266,10 @@ worktree and back, also across a restart. The rest needs clicks, GitHub or a rea
 - [ ] **Add to stack** opens a field in the panel: Enter adds the branch on top through
       `gh stack add`, Esc drops it. What `gh stack` refuses shows as a notice, such as adding
       from a branch that isn't the top, if it does refuse that.
+- [ ] **Create stack,** on a branch in no stack with gh stack installed: the same field, and
+      Enter makes the branch the bottom of a new stack with the new one on top, checked out;
+      the chip then shows "2/2" and the panel the stack. On the trunk itself the new branch
+      alone is the stack ("1/1"). Without gh stack there's no Create stack row.
 - [ ] **The ⋯ menu,** with one run: New run opens the new-run dialog, Close run asks to close
       it. With two runs or more it isn't there, as the run strip has both.
 - [ ] **A pull request's number** in the panel opens its page in a tab, or shows its tab.

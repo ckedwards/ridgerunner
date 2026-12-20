@@ -627,7 +627,7 @@ checks and, for a stack, its place in the stack.
   request, against the branch below in its stack. Of the base's local branch and the
   remote's, it compares from the nearer merge-base: the branch below is often ahead of what
   was pushed, and the trunk behind what was fetched.
-- **Hands off the history:** the app moves along a stack and adds to it, as in
+- **Hands off the history:** the app moves along a stack, adds to it and starts one, as in
   [Stacks](#stacks), but never rebases, restacks or merges. That stays with `gh stack`, run in
   a terminal.
 - **Sign-in:** the pull request is looked up through `gh`, so the app stores no tokens. The
@@ -644,9 +644,11 @@ top branch down to the trunk.
   pull request follow the branch checked out, as they already do after a checkout.
 - **Moving and a new branch, from the app or the agent:** in the chip's panel, a click on a
   branch moves the run there (`gh stack checkout <branch>`), and Add to stack makes a branch
-  on top (`gh stack add <name>`), in the run's worktree. The agent runs `gh stack` in its
-  terminal as it likes, making new stacks among other things, and the app follows wherever it
-  leaves the worktree.
+  on top (`gh stack add <name>`), in the run's worktree. A branch in no stack has Create stack
+  in its place, which makes the branch the bottom of a new stack and the new one above it
+  (`gh stack init --base <trunk> <branch> <name>`); its trunk is the one Branch mode compares
+  with, and on the trunk itself the new branch is the stack. The agent runs `gh stack` in its
+  terminal as it likes, and the app follows wherever it leaves the worktree.
 - **One chip for where the run is,** at the end of its tab row: the branch, its place in the
   stack counted from the bottom as GitHub counts it ("2/3"), and its pull request, with an
   amber ⚠ when the branch needs a rebase or gh has a problem. The tab row holds only the
@@ -655,7 +657,7 @@ top branch down to the trunk.
   down to the trunk, each with its pull request's title, number and checks, and the run's
   marked; Add to stack; the rebase note, with `gh stack rebase` to copy; and gh's problems, as
   in [gh on the host](#gh-on-the-host). A branch in no stack gets the panel with its pull
-  request alone.
+  request and Create stack.
 - **The run's actions in a ⋯ menu** at the end of the row, New run and Close run, in place of
   the "+ run" and "close run" there with one run.
 - **The pull request tab follows the run:** when the run's branch changes, up or down the
@@ -671,8 +673,8 @@ top branch down to the trunk.
   directory, which lists each stack's trunk and its branches from the bottom, and watches it
   with the branches. It works out "needs rebase" itself with git, rather than running
   `gh stack view --json`, which costs a process and can reach GitHub, on every look. A host
-  without `gh stack`, or a branch in no stack, has no controls, and its base is the pull
-  request's or the default branch, as before. A branch added to the stack only on GitHub
+  without `gh stack` has no controls, and a branch in no stack only Create stack; their base
+  is the pull request's or the default branch, as before. A branch added to the stack only on GitHub
   ("Add to stack") reaches the file with `gh stack sync`; until then the pull request's base
   still gives Branch mode the branch below.
 
@@ -1200,6 +1202,7 @@ one 908-byte version from January 2021, a library only, with no command and no r
 | 2026-12-19 | A run follows the worktree its agent is working in, when that's one worktree; subagents and edits across many worktrees don't move it |
 | 2026-12-19 | Before a pull request, Branch mode compares with the branch below in its stack; a branch that needs rebasing on the one below is marked on the run, with its place in the stack |
 | 2026-12-19 | A workspace's tab, and the overview's, show a blue dot while any of its runs is working, so whether agents are running shows from the title bar; it had shown only runs that need you or finished. A workspace's × moves to its tab's right edge, from beside its name, to be harder to click by mistake |
+| 2026-12-19 | A branch in no stack has Create stack in the chip's panel, starting a stack with the branch at the bottom and a new one on top (`gh stack init`), named apart from Add to stack. A stack had been started only by the agent in its terminal, so a run couldn't make its first stacked branch from the panel |
 
 ## References
 

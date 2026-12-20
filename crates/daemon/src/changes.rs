@@ -172,6 +172,12 @@ impl Look {
 }
 
 /// A file's contents, for viewing, up to 64 MiB.
+/// The branch Branch mode compares the folder at `path` with, given the
+/// `wanted` one: see [`Repo::base_branch`].
+pub fn base_branch(path: &str, wanted: Option<&str>) -> Option<String> {
+    Repo::new(path).base_branch(wanted)
+}
+
 pub fn read_file(path: &str) -> Result<proto::FileText> {
     const LIMIT: u64 = 64 << 20;
     let meta = std::fs::metadata(path).map_err(|e| format!("{path}: {e}"))?;

@@ -783,11 +783,18 @@ fn stack_pull_requests(
 }
 
 /// Moves the worktree at `path` along its stack with `gh stack`: a checkout,
-/// or a new branch on top. Never a rebase.
+/// a new branch on top, or a new stack. Never a rebase.
 fn stack_move(path: &str, to: &proto::StackMove) -> Result<(), String> {
-    let args: Vec<String> = match to {
+    let args = match to {
         proto::StackMove::To(branch) => vec!["stack".into(), "checkout".into(), branch.clone()],
         proto::StackMove::Add(name) => vec!["stack".into(), "add".into(), name.clone()],
+        proto::StackMove::Start { base, name } => {
+            let trunk = changes::base_branch(path, base.as_deref())
+                .ok_or("no trunk: no origin/HEAD, main or master")?;
+            let branch = git(path, &["symbolic-ref", "--short", "-q", "HEAD"])
+                .map_err(|_| "no branch checked out".to_string())?;
+            start_args(&trunk, &branch, name)
+        }
     };
     let output = in_login_shell("gh", &args)
         .current_dir(path)
@@ -804,6 +811,18 @@ fn stack_move(path: &str, to: &proto::StackMove) -> Result<(), String> {
             error.to_string()
         })
     }
+}
+
+/// `gh stack init`'s arguments for a stack going into `trunk`, from the
+/// branch checked out, and `name` on top. The trunk itself isn't adopted:
+/// on it, the stack is `name` alone.
+fn start_args(trunk: &str, branch: &str, name: &str) -> Vec<String> {
+    let mut args: Vec<String> = ["stack", "init", "--base", trunk].map(String::from).into();
+    if branch != trunk {
+        args.push(branch.to_string());
+    }
+    args.push(name.to_string());
+    args
 }
 
 fn size(cols: u16, rows: u16) -> PtySize {
@@ -1833,6 +1852,16 @@ mod tests {
             });
         assert!(heard, "no change heard for refs/heads/feat/below");
         std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn a_new_stack_starts_from_the_branch_unless_it_is_the_trunk() {
+        let args = |branch| start_args("main", branch, "top").join(" ");
+        assert_eq!(
+            args("feat/scroll"),
+            "stack init --base main feat/scroll top"
+        );
+        assert_eq!(args("main"), "stack init --base main top");
     }
 
     #[test]
