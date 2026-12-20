@@ -426,6 +426,11 @@ fn handle(
                 let _ = s.master.lock().unwrap().resize(size(cols, rows));
             }
         }
+        Request::SessionCwd { session } => {
+            let cwd = (server.sessions.lock().unwrap().get(&session).cloned())
+                .and_then(|s| foreground_cwd(&**s.master.lock().unwrap()));
+            send(Event::SessionCwd { session, cwd });
+        }
         Request::PtyClose { session } => {
             if let Some(s) = server.sessions.lock().unwrap().get(&session).cloned() {
                 let _ = s.killer.lock().unwrap().kill();
@@ -852,6 +857,15 @@ fn size(cols: u16, rows: u16) -> PtySize {
 }
 
 #[allow(clippy::too_many_arguments)]
+/// The folder of a terminal's foreground process: the shell at its prompt,
+/// or the program it's running, Claude Code among them. Read from `/proc`,
+/// so none off Linux.
+fn foreground_cwd(master: &dyn MasterPty) -> Option<String> {
+    let pid = master.process_group_leader()?;
+    let cwd = std::fs::read_link(format!("/proc/{pid}/cwd")).ok()?;
+    Some(cwd.to_string_lossy().into_owned())
+}
+
 fn pty_open(
     server: &Arc<Server>,
     client: u64,
@@ -1738,6 +1752,22 @@ fn count_dirs(root: &Path) -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_terminals_folder_is_its_programs() {
+        let pty = native_pty_system().openpty(size(80, 24)).unwrap();
+        let mut command = CommandBuilder::new("sh");
+        command.args(["-c", "cd /tmp && exec sleep 5"]);
+        let mut child = pty.slave.spawn_command(command).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let mut cwd = None;
+        while Instant::now() < deadline && cwd.as_deref() != Some("/tmp") {
+            std::thread::sleep(Duration::from_millis(20));
+            cwd = foreground_cwd(&*pty.master);
+        }
+        let _ = child.kill();
+        assert_eq!(cwd.as_deref(), Some("/tmp"));
+    }
 
     #[test]
     fn worktree_folders_are_one_name() {

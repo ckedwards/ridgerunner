@@ -424,17 +424,19 @@ clicked in the real app is untried.
       and for one already open. Tried: a file not open didn't scroll to its line, and one
       open left the line on the bottom edge; both fixed, with tests, and not yet tried again.
 - [ ] **Ctrl+click on a file outside the worktree,** such as `~/.bashrc`, opens a file tab of
-      its own, named by the file.
+      its own, named by the file, at the line given. Tried: a tab restored after a restart, not
+      shown since, didn't go to its line; fixed, and not yet tried again.
 - [ ] **Ctrl+click on an image or an HTML file,** such as `/tmp/shot.png` or a report under
       `target/`, opens a page tab showing it.
 - [ ] **Ctrl+click on a web address** opens a page tab, or shows the one already on it.
 - [ ] **In Claude Code,** which takes the mouse, Ctrl+click opens the link and Claude Code
       doesn't react to the click; a plain click still reaches it.
-- [ ] **In a shell after `cd`,** a relative path opens from the new folder, where the shell
-      reports it (OSC 7); fish does by default, bash and zsh only with their own setup.
+- [ ] **In a shell after `cd`,** a relative path opens from the new folder, in any shell: from
+      what the shell reports (OSC 7), else from the folder `ridged` reads for it. Tried in bash:
+      it looked in the run's folder; fixed, and not yet tried again.
 - [ ] **A file tab of a file outside the worktree** comes back after a restart.
 - [ ] **Ctrl+click on a path that isn't there,** such as a branch name or a deleted file, shows
       "No file at" and the full path in a note just above the pointer, which fades after about
       two seconds; on the top lines it shows below the pointer, and in the narrow agent sidebar
-      the path gives up its middle folders to fit. Tests checked when it shows and goes; how it
-      looks in the app is untried.
+      the path gives up its middle folders to fit. Moving the pointer well away fades it at once.
+      Tried: near the sidebar's right edge it ran off it; fixed, and not yet tried again.

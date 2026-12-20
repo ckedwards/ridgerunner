@@ -144,6 +144,11 @@ pub enum Request {
     FindFile {
         path: String,
     },
+    /// The folder the program in front in a session's terminal is in: a
+    /// relative path in its text is from there.
+    SessionCwd {
+        session: String,
+    },
     /// How many uncommitted changes the checkout or worktree at `path` has,
     /// untracked files among them.
     Dirty {
@@ -368,6 +373,11 @@ pub enum Event {
     FileFound {
         path: String,
         found: Option<String>,
+    },
+    /// None where the host can't say, as off Linux.
+    SessionCwd {
+        session: String,
+        cwd: Option<String>,
     },
     /// The branch's pull request; none if it has none.
     PullRequest {

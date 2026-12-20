@@ -697,12 +697,23 @@ impl Workspace {
             .tabs
             .iter()
             .position(|t| matches!(t, Tab::File { path, .. } if *path == file));
+        let (root, full) = (run.file_root(&file), run.file_path(&file));
+        let engine = engine.clone();
+        let made = || cx.new(|cx| FileView::new(host, engine, root, full, window, cx));
         let index = match open {
-            Some(index) => index,
+            Some(index) => {
+                // Restored, and not shown since: its view is made now, for
+                // the line to go to.
+                if let Some(Tab::File {
+                    view: view @ None, ..
+                }) = run.tabs.get_mut(index)
+                {
+                    *view = Some(made());
+                }
+                index
+            }
             None => {
-                let (root, full) = (run.file_root(&file), run.file_path(&file));
-                let engine = engine.clone();
-                let view = cx.new(|cx| FileView::new(host, engine, root, full, window, cx));
+                let view = made();
                 run.tabs.push(Tab::File {
                     path: file,
                     view: Some(view),

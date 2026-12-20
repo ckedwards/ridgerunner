@@ -147,6 +147,7 @@ fn answer_key(event: &Event) -> Option<String> {
         Event::FileRead { path, .. } => format!("read {path}"),
         Event::FileBytes { path, unless, .. } => format!("bytes {path}\0{unless:?}"),
         Event::FileFound { path, .. } => format!("find {path}"),
+        Event::SessionCwd { session, .. } => format!("cwd {session}"),
         Event::FileWritten { path, .. } => format!("write {path}"),
         Event::PullRequest { path, .. } => format!("pr {path}"),
         Event::StackPullRequests { path, .. } => format!("stack prs {path}"),
@@ -554,6 +555,21 @@ impl Host {
         self.ask(key, Request::FindFile { path }, move |event, cx| {
             if let Event::FileFound { found, .. } = event {
                 then(found, cx)
+            }
+        });
+    }
+
+    /// The folder the program in front in `session`'s terminal is in, if
+    /// the host can say.
+    pub fn session_cwd(
+        &mut self,
+        session: String,
+        then: impl FnOnce(Option<String>, &mut App) + 'static,
+    ) {
+        let key = format!("cwd {session}");
+        self.ask(key, Request::SessionCwd { session }, move |event, cx| {
+            if let Event::SessionCwd { cwd, .. } = event {
+                then(cwd, cx)
             }
         });
     }
@@ -1086,6 +1102,7 @@ impl Host {
             | Event::FileRead { .. }
             | Event::FileBytes { .. }
             | Event::FileFound { .. }
+            | Event::SessionCwd { .. }
             | Event::FileWritten { .. }
             | Event::PullRequest { .. }
             | Event::StackPullRequests { .. }

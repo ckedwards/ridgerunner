@@ -811,64 +811,35 @@ impl Root {
             return;
         };
         let host = workspace.host.clone();
-        let local = host.read(cx).target.hops.is_empty();
-        let place = terminal_link::RunPaths {
+        let mut place = terminal_link::RunPaths {
             path: r.path.clone(),
             cwd: r.place.cwd.clone(),
             container: r.place.container.is_some(),
-            local,
+            folder: None,
+            local: host.read(cx).target.hops.is_empty(),
         };
-        // A path as the note shows it: from `~` on this machine.
-        let shown = move |path: &str| match std::env::var("HOME") {
-            Ok(home) if local => match path.strip_prefix(&home) {
-                Some(rest) if rest.is_empty() || rest.starts_with('/') => format!("~{rest}"),
-                _ => path.to_string(),
-            },
-            _ => path.to_string(),
+        let session = (std::iter::once(&r.agent))
+            .chain(r.tabs.iter().filter_map(|t| match t {
+                Tab::Terminal(t) => Some(t),
+                _ => None,
+            }))
+            .find(|t| t.view == view)
+            .map(|t| t.session.clone());
+        let (this, handle) = (cx.entity().downgrade(), window.window_handle());
+        let wants_folder = place.wants_folder(&link);
+        let follow = move |place, cx: &mut App| {
+            follow_link(this, handle, ws, run, view, link, open, place, host, cx)
         };
-        match place.wanted(&link) {
-            None if open => {
-                let text = match &link.found {
-                    term::links::Found::Url(url) => url.clone(),
-                    term::links::Found::Path { path, .. } => path.clone(),
-                };
-                view.update(cx, |v, cx| v.link_failed(&link, "Can't open", &text, cx))
-            }
-            None => view.update(cx, |v, cx| v.link_checked(&link, false, cx)),
-            Some(terminal_link::Wanted::Page(url)) if open => self.open_page(ws, run, url, cx),
-            Some(terminal_link::Wanted::Page(_)) => {
-                view.update(cx, |v, cx| v.link_checked(&link, true, cx))
-            }
-            Some(terminal_link::Wanted::File { path, line, column }) => {
-                let this = cx.entity().downgrade();
-                let handle = window.window_handle();
-                let looked_for = path.clone();
-                host.update(cx, |h, _| {
-                    h.find_file(path, move |found, cx| {
-                        let opening = (found.as_ref()).and_then(|f| place.opening(f, line, column));
-                        if !open {
-                            view.update(cx, |v, cx| v.link_checked(&link, opening.is_some(), cx));
-                            return;
-                        }
-                        let Some(opening) = opening else {
-                            // There, but an image on another machine, which
-                            // the browser here can't load.
-                            let (lead, path) = match &found {
-                                Some(found) => ("Can't show a remote host's image", found),
-                                None => ("No file at", &looked_for),
-                            };
-                            let path = shown(path);
-                            view.update(cx, |v, cx| v.link_failed(&link, lead, &path, cx));
-                            return;
-                        };
-                        let _ = handle.update(cx, |_, window, cx| {
-                            this.update(cx, |root, cx| {
-                                root.open_reference(ws, run, opening, window, cx)
-                            })
-                        });
-                    })
-                });
-            }
+        match session.filter(|_| wants_folder) {
+            // A relative path the shell gave no folder for, as bash gives
+            // none unless set up to: from the folder its program is in.
+            Some(session) => r.place.host.clone().update(cx, |h, _| {
+                h.session_cwd(session, move |folder, cx| {
+                    place.folder = folder;
+                    follow(place, cx)
+                })
+            }),
+            None => follow(place, cx),
         }
     }
 
@@ -4075,6 +4046,80 @@ fn tab_button(id: SharedString, t: &Theme, selected: bool) -> Stateful<Div> {
         )
     } else {
         d.text_color(t.muted).hover(|s| s.bg(t.hover))
+    }
+}
+
+/// A terminal's link, once the folder its program is in is known, if it was
+/// asked for: whether it leads anywhere, told the terminal, or, clicked,
+/// opened or said to lead nowhere.
+#[allow(clippy::too_many_arguments)]
+fn follow_link(
+    this: gpui::WeakEntity<Root>,
+    handle: gpui::AnyWindowHandle,
+    ws: u64,
+    run: u32,
+    view: Entity<TerminalView>,
+    link: term::Link,
+    open: bool,
+    place: terminal_link::RunPaths,
+    host: Entity<Host>,
+    cx: &mut App,
+) {
+    // A path as the note shows it: from `~` on this machine.
+    let local = place.local;
+    let shown = move |path: &str| match std::env::var("HOME") {
+        Ok(home) if local => match path.strip_prefix(&home) {
+            Some(rest) if rest.is_empty() || rest.starts_with('/') => format!("~{rest}"),
+            _ => path.to_string(),
+        },
+        _ => path.to_string(),
+    };
+    let opened = move |opening: terminal_link::Opening, cx: &mut App| {
+        let _ = handle.update(cx, |_, window, cx| {
+            this.update(cx, |root, cx| {
+                root.open_reference(ws, run, opening, window, cx)
+            })
+        });
+    };
+    match place.wanted(&link) {
+        None if open => {
+            let text = match &link.found {
+                term::links::Found::Url(url) => url.clone(),
+                term::links::Found::Path { path, .. } => path.clone(),
+            };
+            view.update(cx, |v, cx| v.link_failed(&link, "Can't open", &text, cx))
+        }
+        None => view.update(cx, |v, cx| v.link_checked(&link, false, cx)),
+        Some(terminal_link::Wanted::Page(url)) if open => {
+            opened(terminal_link::Opening::Page(url), cx)
+        }
+        Some(terminal_link::Wanted::Page(_)) => {
+            view.update(cx, |v, cx| v.link_checked(&link, true, cx))
+        }
+        Some(terminal_link::Wanted::File { path, line, column }) => {
+            let looked_for = path.clone();
+            host.update(cx, |h, _| {
+                h.find_file(path, move |found, cx| {
+                    let opening = (found.as_ref()).and_then(|f| place.opening(f, line, column));
+                    if !open {
+                        view.update(cx, |v, cx| v.link_checked(&link, opening.is_some(), cx));
+                        return;
+                    }
+                    let Some(opening) = opening else {
+                        // There, but an image on another machine, which the
+                        // browser here can't load.
+                        let (lead, path) = match &found {
+                            Some(found) => ("Can't show a remote host's image", found),
+                            None => ("No file at", &looked_for),
+                        };
+                        let path = shown(path);
+                        view.update(cx, |v, cx| v.link_failed(&link, lead, &path, cx));
+                        return;
+                    };
+                    opened(opening, cx)
+                })
+            });
+        }
     }
 }
 

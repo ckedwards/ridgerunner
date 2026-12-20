@@ -209,11 +209,45 @@ struct Note {
     at: Point<Pixels>,
     /// Restarts the fade for each note.
     id: usize,
+    shown: Instant,
+    /// The pointer went away from it, done with it: fading out quickly,
+    /// from how faded it was then.
+    leaving: Option<f32>,
     _gone: gpui::Task<()>,
 }
 
 /// How long a note shows, fading out over its last part.
 const NOTE_SHOWN: Duration = Duration::from_millis(2400);
+/// How quickly it fades once the pointer goes away from it.
+const NOTE_LEAVING: Duration = Duration::from_millis(250);
+/// How far the pointer goes from where it clicked to be done with the note.
+const NOTE_AWAY: f32 = 100.;
+
+/// A note's path, given up in its middle to fit, and its left edge, in a
+/// terminal `width` wide with cells `cw` wide, for a click at `x`: inside
+/// the terminal, a little left of the click where it fits. Its width is
+/// worked out, not measured: the path is in the terminal's font and size, a
+/// cell a char, and the lead is taken at a little more than its font's
+/// usual width.
+fn note_fit(lead: &str, path: &str, width: f32, cw: f32, x: f32) -> (String, f32) {
+    let lead = lead.chars().count() as f32 * 7.;
+    // Border, padding, the dot and the gaps either side of the lead.
+    let frame = 2. + 20. + 6. + 8. + 8.;
+    let room = (width - 8. - frame - lead) / cw;
+    let path = links::elide(path, room.max(8.) as usize);
+    let wide = frame + lead + path.chars().count() as f32 * cw;
+    let left = (x - 40.).min(width - 4. - wide).max(4.);
+    (path, left)
+}
+
+/// A note's opacity, `t` of the way through [`NOTE_SHOWN`].
+fn note_opacity(t: f32) -> f32 {
+    match t {
+        t if t < 0.06 => t / 0.06,
+        t if t > 0.7 => ((1.0 - t) / 0.3).max(0.),
+        _ => 1.0,
+    }
+}
 
 /// A path or an address in a terminal's text, and the folder the shell said
 /// it was in (OSC 7), for a relative path.
@@ -914,21 +948,45 @@ impl TerminalView {
             return;
         };
         self.notes += 1;
-        let gone = cx.spawn(async move |this, cx| {
-            cx.background_executor().timer(NOTE_SHOWN).await;
-            let _ = this.update(cx, |v, cx| {
-                v.note = None;
-                cx.notify();
-            });
-        });
         self.note = Some(Note {
             lead: lead.to_string(),
             path: path.to_string(),
             at,
             id: self.notes,
-            _gone: gone,
+            shown: Instant::now(),
+            leaving: None,
+            _gone: Self::note_gone(NOTE_SHOWN, cx),
         });
         cx.notify();
+    }
+
+    /// Takes the note away after `after`.
+    fn note_gone(after: Duration, cx: &mut Context<Self>) -> gpui::Task<()> {
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(after).await;
+            let _ = this.update(cx, |v, cx| {
+                v.note = None;
+                cx.notify();
+            });
+        })
+    }
+
+    /// The pointer is at `at`, or gone from the terminal: far from where the
+    /// note was clicked, the note fades out at once.
+    fn leave_note(&mut self, at: Option<Point<Pixels>>, cx: &mut Context<Self>) {
+        let Some(note) = self.note.as_mut().filter(|n| n.leaving.is_none()) else {
+            return;
+        };
+        let away = at.is_none_or(|at| {
+            let d = at - note.at;
+            (f32::from(d.x).powi(2) + f32::from(d.y).powi(2)).sqrt() > NOTE_AWAY
+        });
+        if away {
+            let t = note.shown.elapsed().as_secs_f32() / NOTE_SHOWN.as_secs_f32();
+            note.leaving = Some(note_opacity(t));
+            note._gone = Self::note_gone(NOTE_LEAVING, cx);
+            cx.notify();
+        }
     }
 
     /// The note, over the grid by where the link was clicked: above the
@@ -940,9 +998,13 @@ impl TerminalView {
         let origin = self.grid_bounds.origin - point(pad, pad);
         let width = self.grid_bounds.size.width + pad * 2.0;
         let at = note.at - origin;
-        let cols = self.term.cols().unwrap_or(80) as usize;
-        let room = cols.saturating_sub(note.lead.chars().count() + 8).max(12);
-        let path = links::elide(&note.path, room);
+        let (path, left) = note_fit(
+            &note.lead,
+            &note.path,
+            f32::from(width),
+            f32::from(m.cell_w()),
+            f32::from(at.x),
+        );
 
         let c = &self.colors;
         let mix = |t: f32| hsla(blend(c.background, c.foreground, t));
@@ -975,6 +1037,7 @@ impl TerminalView {
             .child(
                 div()
                     .font_family(self.family.clone())
+                    .text_size(m.font_size)
                     .text_color(hsla(c.foreground))
                     .child(path),
             );
@@ -982,24 +1045,24 @@ impl TerminalView {
             true => el.top(at.y - gap * 2.0),
             false => el.top(at.y + gap),
         };
-        el = match at.x > width / 2.0 {
-            true => el.right((width - at.x - px(40.)).max(px(4.))),
-            false => el.left((at.x - px(40.)).max(px(4.))),
-        };
-        let fade = |t: f32| match t {
-            t if t < 0.06 => t / 0.06,
-            t if t > 0.7 => (1.0 - t) / 0.3,
-            _ => 1.0,
-        };
-        Some(
-            gpui::AnimationExt::with_animation(
+        el = el.left(px(left));
+        let faded = match note.leaving {
+            Some(from) => gpui::AnimationExt::with_animation(
+                el,
+                gpui::ElementId::NamedInteger("link-note-leaving".into(), note.id as u64),
+                gpui::Animation::new(NOTE_LEAVING),
+                move |el, t| el.opacity(from * (1.0 - t)),
+            )
+            .into_any_element(),
+            None => gpui::AnimationExt::with_animation(
                 el,
                 gpui::ElementId::NamedInteger("link-note".into(), note.id as u64),
                 gpui::Animation::new(NOTE_SHOWN),
-                move |el, t| el.opacity(fade(t)),
+                |el, t| el.opacity(note_opacity(t)),
             )
             .into_any_element(),
-        )
+        };
+        Some(faded)
     }
 
     /// Looks again at what's under the pointer, as after it moves, the keys
@@ -1138,6 +1201,7 @@ impl TerminalView {
     fn hover(&mut self, hovered: &bool, _window: &mut Window, cx: &mut Context<Self>) {
         if !*hovered {
             self.pointer = None;
+            self.leave_note(None, cx);
             self.find_link(cx);
         }
     }
@@ -1238,6 +1302,7 @@ impl TerminalView {
 
     fn mouse_move(&mut self, ev: &MouseMoveEvent, window: &mut Window, cx: &mut Context<Self>) {
         self.pointer = Some(ev.position);
+        self.leave_note(Some(ev.position), cx);
         self.link_keys = ev.modifiers.secondary(cx);
         self.find_link(cx);
         if self.is_selecting() {
@@ -1932,6 +1997,46 @@ mod tests {
             pwd: None,
         };
         view.update(cx, |v, cx| v.link_failed(&other, "No file at", "x", cx));
+        assert!(view.read_with(cx, |v, _| v.note.is_none()));
+    }
+
+    /// Clicked near the right of the narrow agent sidebar: the note keeps
+    /// inside it, its path shortened to fit.
+    #[test]
+    fn a_note_fits_inside_the_terminal() {
+        let path =
+            "~/Work/ridgerunner.worktrees/feat-open-references/docs/handoffs/language-detection.md";
+        let (shown, left) = note_fit("No file at", path, 380., 7.2, 330.);
+        let wide = 44. + 70. + shown.chars().count() as f32 * 7.2;
+        assert!(left >= 4. && left + wide <= 376., "{left} + {wide} in 380");
+        assert!(shown.ends_with("language-detection.md"), "{shown}");
+        // With room, a little left of the click.
+        let (shown, left) = note_fit("No file at", "src/a.rs", 1200., 7.2, 300.);
+        assert_eq!((shown.as_str(), left), ("src/a.rs", 260.));
+    }
+
+    /// Moving away from where it was clicked, or out of the terminal, is
+    /// done with the note: it goes at once rather than after two seconds.
+    #[gpui::test]
+    fn a_note_goes_when_the_pointer_goes_away(cx: &mut TestAppContext) {
+        let (view, _, _, cx) = terminal("see src/lib.rs:4 now", cx);
+        let at = cell(&view, 6, 0, cx);
+        cx.simulate_mouse_move(at, None, Modifiers::control());
+        cx.simulate_click(at, Modifiers::control());
+        view.update(cx, |v, cx| v.link_failed(&src_lib(), "No file at", "x", cx));
+
+        // Nearby: it stays.
+        cx.simulate_mouse_move(at + point(px(30.), px(10.)), None, Modifiers::none());
+        assert!(view.read_with(cx, |v, _| {
+            v.note.as_ref().is_some_and(|n| n.leaving.is_none())
+        }));
+
+        cx.simulate_mouse_move(at + point(px(200.), px(40.)), None, Modifiers::none());
+        assert!(view.read_with(cx, |v, _| {
+            v.note.as_ref().is_some_and(|n| n.leaving.is_some())
+        }));
+        cx.executor().advance_clock(NOTE_LEAVING);
+        cx.run_until_parked();
         assert!(view.read_with(cx, |v, _| v.note.is_none()));
     }
 }

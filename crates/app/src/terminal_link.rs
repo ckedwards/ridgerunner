@@ -15,6 +15,9 @@ pub struct RunPaths {
     /// Its terminals are in a container, whose folder `cwd` is the
     /// worktree's.
     pub container: bool,
+    /// The folder the program in front in the terminal is in, as `ridged`
+    /// read it, for a relative path the shell gave no folder for.
+    pub folder: Option<String>,
     /// The workspace is on this machine, where the browser can load its
     /// files.
     pub local: bool,
@@ -54,6 +57,15 @@ pub enum Opening {
 
 impl RunPaths {
     /// What `link` asks for: a page, or a file to look for.
+    /// Whether `link` is a relative path the shell gave no folder for, to be
+    /// read from the one its program is in: not in a container, whose
+    /// folders aren't the host's.
+    pub fn wants_folder(&self, link: &Link) -> bool {
+        let relative = matches!(&link.found, Found::Path { path, .. }
+            if !path.starts_with('/') && path != "~" && !path.starts_with("~/"));
+        relative && link.pwd.is_none() && !self.container
+    }
+
     pub fn wanted(&self, link: &Link) -> Option<Wanted> {
         let (path, line, column) = match &link.found {
             Found::Url(url) if url.starts_with("http://") || url.starts_with("https://") => {
@@ -69,6 +81,7 @@ impl RunPaths {
         } else {
             let base = (link.pwd.as_deref())
                 .and_then(from_file_url)
+                .or_else(|| self.folder.clone())
                 .unwrap_or_else(|| self.cwd.clone());
             format!("{}/{path}", base.trim_end_matches('/'))
         };
@@ -169,6 +182,7 @@ mod tests {
             path: "/srv/app".into(),
             cwd: "/srv/app".into(),
             container: false,
+            folder: None,
             local,
         }
     }
@@ -211,6 +225,25 @@ mod tests {
     }
 
     #[test]
+    fn a_relative_path_is_from_the_programs_folder_without_the_shells() {
+        let mut p = place(true);
+        assert!(p.wants_folder(&path_link("out.log", None)));
+        assert!(!p.wants_folder(&path_link("out.log", Some("file:///srv"))));
+        assert!(!p.wants_folder(&path_link("/tmp/out.log", None)));
+        assert!(!p.wants_folder(&path_link("~/out.log", None)));
+        p.folder = Some("/tmp/links".into());
+        assert_eq!(
+            p.wanted(&path_link("out.log", None)),
+            file("/tmp/links/out.log")
+        );
+        let pwd = Some("file:///srv/app/docs");
+        assert_eq!(
+            p.wanted(&path_link("x.md", pwd)),
+            file("/srv/app/docs/x.md")
+        );
+    }
+
+    #[test]
     fn home_paths_are_the_hosts_to_expand() {
         assert_eq!(
             place(true).wanted(&path_link("~/notes.txt", None)),
@@ -224,6 +257,7 @@ mod tests {
             path: "/home/me/wt/feat".into(),
             cwd: "/workspaces/feat".into(),
             container: true,
+            folder: None,
             local: true,
         };
         assert_eq!(

@@ -660,8 +660,9 @@ terminal does:
   mouse, as Claude Code does, and the program doesn't see it.
   - **A path that names no file,** Ctrl+clicked, says so in a note by the pointer for two
     seconds: "No file at" and the full path looked for, from `~` on this machine, its middle
-    folders given up to fit. Only a click says it, as branch names and versions look like paths
-    too.
+    folders given up to fit, and kept inside the terminal. Moving the pointer away from it, or
+    out of the terminal, fades it at once. Only a click says it, as branch names and versions
+    look like paths too.
   - **A file of the run's worktree** opens in the files tab, at the line and column given.
   - **Any other file** opens in a file tab of its own, as a full path. It isn't followed on disk
     yet: `ridged` watches worktrees, and a folder such as `~` is too big to watch that way.
@@ -669,8 +670,10 @@ terminal does:
     for workspaces on this machine; on a remote host or in a container an image isn't a link,
     and an HTML page opens as its source.
   - **A web address** opens in a page tab of the run.
-  - **A relative path** is from the folder the shell last reported (OSC 7), else the folder
-    the run's terminals start in. In a container, that folder is the worktree's.
+  - **A relative path** is from the folder the shell last reported (OSC 7); else from the
+    folder of the program in front in the terminal, which `ridged` reads from `/proc`, as bash
+    reports none unless set up to; else the folder the run's terminals start in. In a
+    container, that folder is the worktree's, and `/proc` isn't read.
 
 ## Files
 
