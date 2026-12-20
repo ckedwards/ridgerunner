@@ -744,7 +744,9 @@ one, with no agent toggle, as it's the agent's already.
 - **The ⋯ menu:** Find in page (Ctrl+F), zoom out and in, reload without the cache, copy the
   address, and open the page in the system's browser, for what Ladybird can't do yet.
 - **Find in page:** a box over the page's top right corner, with the matches counted, Enter and
-  Shift+Enter for the next and previous, and Esc to close, through Ladybird's own find.
+  Shift+Enter for the next and previous, and Esc to close, through Ladybird's own find. As in
+  Ladybird's browser, a click in the page takes the highlights away, and the box stays open
+  with its text and count; Enter or the arrows bring them back, from where the click was.
 - **A new page:** the "+" at the end of the run's tabs opens a menu, Shell (Ctrl+Shift+T) or
   Page (Ctrl+Shift+B), which opens a blank page tab with its address field ready.
 - **Kept with the layout:** each page tab's address, where it was scrolled, its zoom, its
@@ -1367,6 +1369,7 @@ one 908-byte version from January 2021, a library only, with no command and no r
 | 2026-12-19 | The run's "+" opens a menu of Shell and Page, so a page can be opened by its address; Page is Ctrl+Shift+B, as Ctrl+Shift+N starts a run |
 | 2026-12-19 | A page tab keeps its address, scroll, zoom, size and agent toggle across a restart, not its back and forward history |
 | 2026-12-19 | The agent can force a page's size, with a `size` tool, in its own page or one handed to it, as the user's size button does; it had no way to see a page at a phone's or tablet's size |
+| 2026-12-20 | A click in the page takes find's highlights away and leaves its box open, as Ladybird's own browser does. Rejected: closing the box with them, or finding again after each click, which would clear the click's selection and move the page |
 
 ## References
 

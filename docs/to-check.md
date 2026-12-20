@@ -355,8 +355,9 @@ and keys are untried.
 - [ ] **Find in page:** Ctrl+F, or Find in page in the ⋯ menu, opens a box at the page's top
       right with its text selected; typing finds as you go, with "2 of 3" or "No results",
       Enter and Shift+Enter (or the arrows) go to the next and previous match, and Esc or ×
-      closes it and takes the highlights away. Checked that a find answers with its count and
-      highlights; the keys and clicks are untried.
+      closes it and takes the highlights away. A click in the page takes the highlights away
+      but leaves the box and its count, and Enter brings them back, as in Ladybird's browser.
+      Checked that a find answers with its count and highlights; the keys are untried.
 - [ ] **The link under the pointer** shows in the page's bottom-left corner, and goes when the
       pointer leaves it.
 - [ ] **The agent's page** has the bar too.
