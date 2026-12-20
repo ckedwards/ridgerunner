@@ -2232,6 +2232,21 @@ fn count_dirs(root: &Path) -> usize {
 mod tests {
     use super::*;
 
+    /// The temporary folder as git and the kernel name it: on macOS it's
+    /// under a symlink, `/var` to `/private/var`.
+    fn temp_dir() -> PathBuf {
+        std::fs::canonicalize(std::env::temp_dir()).unwrap()
+    }
+
+    /// `/tmp`, as the kernel names a process's folder there: `/private/tmp`
+    /// on macOS.
+    fn tmp() -> String {
+        std::fs::canonicalize("/tmp")
+            .unwrap()
+            .to_string_lossy()
+            .into_owned()
+    }
+
     #[test]
     fn a_terminals_folder_is_its_programs() {
         let pty = native_pty_system().openpty(size(80, 24)).unwrap();
@@ -2240,12 +2255,12 @@ mod tests {
         let mut child = pty.slave.spawn_command(command).unwrap();
         let deadline = Instant::now() + Duration::from_secs(5);
         let mut cwd = None;
-        while Instant::now() < deadline && cwd.as_deref() != Some("/tmp") {
+        while Instant::now() < deadline && cwd != Some(tmp()) {
             std::thread::sleep(Duration::from_millis(20));
             cwd = foreground_cwd(&*pty.master);
         }
         let _ = child.kill();
-        assert_eq!(cwd.as_deref(), Some("/tmp"));
+        assert_eq!(cwd, Some(tmp()));
     }
 
     /// The folder `prompt_cwd` gives for a terminal running `script`,
@@ -2258,28 +2273,25 @@ mod tests {
         let pid = child.process_id();
         let deadline = Instant::now() + Duration::from_secs(5);
         let (mut cwd, mut in_front) = (None, None);
-        while Instant::now() < deadline && cwd.as_deref() != Some("/tmp") {
+        while Instant::now() < deadline && cwd != Some(tmp()) {
             std::thread::sleep(Duration::from_millis(20));
             cwd = prompt_cwd(&*pty.master, pid);
             // The program in front has moved too, so the test waited long
             // enough to see it.
             in_front = foreground_cwd(&*pty.master);
-            if cwd.is_none() && in_front.as_deref() == Some("/tmp") {
+            if cwd.is_none() && in_front == Some(tmp()) {
                 break;
             }
         }
         let _ = child.kill();
-        assert_eq!(in_front.as_deref(), Some("/tmp"));
+        assert_eq!(in_front, Some(tmp()));
         cwd
     }
 
     #[test]
     fn a_shell_is_at_its_prompt_while_it_is_in_front() {
         // The shell itself in front, as at its prompt.
-        assert_eq!(
-            prompt_cwd_of("cd /tmp && exec sleep 5").as_deref(),
-            Some("/tmp")
-        );
+        assert_eq!(prompt_cwd_of("cd /tmp && exec sleep 5"), Some(tmp()));
         // A program it started in front, in a group of its own, as a shell
         // with job control runs one.
         assert_eq!(prompt_cwd_of("cd /tmp; set -m; sleep 5"), None);
@@ -2300,7 +2312,7 @@ mod tests {
 
     #[test]
     fn worktrees_are_removed_with_their_changes() {
-        let dir = std::env::temp_dir().join(format!("ridged-remove-{}", std::process::id()));
+        let dir = temp_dir().join(format!("ridged-remove-{}", std::process::id()));
         let repo = dir.join("repo");
         std::fs::create_dir_all(&repo).unwrap();
         let repo_path = repo.to_str().unwrap();
@@ -2332,7 +2344,7 @@ mod tests {
 
     #[test]
     fn worktrees_are_added_beside_the_repository() {
-        let root = std::env::temp_dir().join(format!("ridged-test-{}", std::process::id()));
+        let root = temp_dir().join(format!("ridged-test-{}", std::process::id()));
         let repo = root.join("shop");
         std::fs::create_dir_all(&repo).unwrap();
         let repo = repo.to_str().unwrap();
@@ -2377,7 +2389,7 @@ mod tests {
 
     #[test]
     fn a_worktree_hears_the_branch_below_move() {
-        let root = std::env::temp_dir().join(format!("ridged-below-{}", std::process::id()));
+        let root = temp_dir().join(format!("ridged-below-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         let repo = root.join("shop");
         std::fs::create_dir_all(&repo).unwrap();
@@ -2437,7 +2449,7 @@ mod tests {
 
     #[test]
     fn a_branch_knows_its_place_in_its_stack() {
-        let root = std::env::temp_dir().join(format!("ridged-place-{}", std::process::id()));
+        let root = temp_dir().join(format!("ridged-place-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         let repo = root.join("shop");
         std::fs::create_dir_all(&repo).unwrap();
@@ -2501,7 +2513,7 @@ mod tests {
         );
         assert_eq!(new_cwd(r#"{"new_cwd":""}"#), None);
 
-        let root = std::env::temp_dir().join(format!("ridged-moved-{}", std::process::id()));
+        let root = temp_dir().join(format!("ridged-moved-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         let repo = root.join("shop");
         let elsewhere = root.join("elsewhere");
@@ -2711,7 +2723,7 @@ mod tests {
 
     impl Repo {
         fn new(name: &str) -> Self {
-            let dir = std::env::temp_dir().join(format!(
+            let dir = temp_dir().join(format!(
                 "ridged-test-{name}-{}-{:?}",
                 std::process::id(),
                 Instant::now()
