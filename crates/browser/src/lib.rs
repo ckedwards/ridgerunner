@@ -44,12 +44,19 @@ pub fn png_base64(width: u32, height: u32, rgba: Vec<u8>) -> Result<String, Stri
 }
 
 /// The Ladybird install: `LADYBIRD_DIR`, else the newest complete one in the
-/// build script's cache.
+/// build script's cache (`~/.cache`, or `~/Library/Caches` on macOS).
 pub fn install_dir() -> Option<PathBuf> {
     if let Some(dir) = std::env::var_os("LADYBIRD_DIR") {
         return Some(dir.into());
     }
-    let cache = PathBuf::from(std::env::var_os("HOME")?).join(".cache/ridgerunner-ladybird");
+    let caches = if cfg!(target_os = "macos") {
+        "Library/Caches"
+    } else {
+        ".cache"
+    };
+    let cache = PathBuf::from(std::env::var_os("HOME")?)
+        .join(caches)
+        .join("ridgerunner-ladybird");
     let mut installs: Vec<_> = std::fs::read_dir(cache)
         .ok()?
         .flatten()
@@ -62,4 +69,15 @@ pub fn install_dir() -> Option<PathBuf> {
             .ok()
     });
     installs.pop()
+}
+
+/// One of the install's programs: in `bin/` on Linux, and on macOS in
+/// `MacOS/`, beside the `Resources/` LibWebView looks for from there.
+pub fn program(install: &std::path::Path, name: &str) -> PathBuf {
+    let folder = if cfg!(target_os = "macos") {
+        "MacOS"
+    } else {
+        "bin"
+    };
+    install.join(folder).join(name)
 }

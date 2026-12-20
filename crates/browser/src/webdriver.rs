@@ -59,7 +59,7 @@ impl WebDriver {
             "Ladybird isn't installed: run crates/browser/engine/ladybird/build.py, \
              or point LADYBIRD_DIR at an install",
         )?;
-        let driver = install.join("bin/ladybird-driver");
+        let driver = crate::program(&install, "ladybird-driver");
         if !driver.exists() {
             return Err(format!(
                 "{} has no WebDriver: build the install again",

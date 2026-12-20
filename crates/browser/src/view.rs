@@ -117,7 +117,7 @@ impl Engine {
         std::fs::create_dir_all(&profile).map_err(|e| format!("{}: {e}", profile.display()))?;
         let (tx, rx) = mpsc::unbounded();
         let host = Host::start(
-            &install.join("bin/zgx-ladybird-host"),
+            &crate::program(&install, "zgx-ladybird-host"),
             &[format!("--profile-path={}", profile.display())],
             tx,
         )
