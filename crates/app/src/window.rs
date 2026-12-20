@@ -2694,17 +2694,7 @@ impl Root {
                         .on_click(cx.listener(|this, _, window, cx| this.start_run(window, cx))),
                     ),
             );
-        Some(
-            div()
-                .absolute()
-                .inset_0()
-                .flex()
-                .items_center()
-                .justify_center()
-                .bg(gpui::hsla(0., 0., 0., 0.45))
-                .child(card)
-                .into_any_element(),
-        )
+        Some(overlay(card))
     }
 }
 
