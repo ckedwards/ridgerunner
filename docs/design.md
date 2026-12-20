@@ -207,7 +207,9 @@ General:
 - **Scrollback:** 5,000, 10,000, 50,000 or 100,000 lines, for terminals opened after.
 - **New containers get:** the shared Claude Code sign-in, the SSH agent, `gh`'s sign-in; the
   new-run dialog's second page starts from these.
-- **Closing a run's worktree:** Ask, Keep or Remove.
+- **Closing a run's worktree:** Ask, Keep, Remove or Remove + branch.
+- **Runs by the agent:** Off, Start, or Start and close: what the agent may do to its
+  workspace's runs through `start_run` and `close_run`. Start and close to begin with.
 
 ## Workspaces and runs
 
@@ -248,9 +250,17 @@ with one run and so no strip, "+ run" at the end of the run's tabs; Ctrl+Shift+N
 It opens a dialog of two pages. The agent can start one too, as in
 [The agent starts a run](#the-agent-starts-a-run).
 
-1. **Setup:** a new worktree from a branch, and the new branch's name; or the checkout as it is.
+1. **Setup:** one of four, each with the list it picks from:
+   - **New branch:** a new worktree on a new branch, named in a field, from a branch, local or
+     a remote's.
+   - **A branch that exists:** a new worktree on a local branch in no worktree, or on a
+     remote's branch, which gets a local branch of its name tracking it. The remotes are
+     fetched when this is first picked, so a branch just pushed is there.
+   - **A worktree that exists:** one of the repository's worktrees that no run has open.
+   - **The checkout as it is.**
+
    And the agent, Claude Code or GitHub Copilot, starting from the default in settings.
-2. **Credentials,** only when the run gets a new container, that is a new worktree in a
+2. **Credentials,** only when the run gets a new container, that is a worktree in a
    devcontainer workspace: whether Claude Code there uses the sign-in its containers share or
    signs in itself, and whether to forward the host's SSH agent and share its `gh` sign-in. The answers
    start from the defaults in settings: sign-in shared, the SSH agent on, `gh` off.
@@ -272,11 +282,19 @@ A run closes from the "×" on its place in the run strip, or, with one run and s
 - **What ends:** the run's agent and terminals, and its container, unless another run shares
   it, as the runs in a devcontainer workspace's checkout do.
 - **The worktree:** the app asks whether to keep it or remove it, showing how many uncommitted
-  changes it has. Keeping is the default; removing takes the changes with it, and the branch
-  always stays. A container is removed before its worktree, as it holds the folder.
+  changes it has. Keeping is the default; removing takes the changes with it. A container is
+  removed before its worktree, as it holds the folder.
+- **The branch:** with removing, a box deletes the worktree's local branch too, once the
+  worktree is gone. Each branch shows whether it's merged: into the trunk, its local copy or
+  the remote's, or by its pull request, merged on GitHub with the branch at the same commit,
+  as a squash merge leaves it. A merged branch is deleted; one that isn't is kept, with how
+  many of its commits are in no copy of the trunk, unless "Delete them anyway" is ticked too.
+  Each branch deleted is said in the window's notice with the commit it was at, and the
+  `git branch` command that makes it again; each kept, with why.
 - **Remember this decision:** a box in the same dialog, so later closes don't ask. A remembered
-  removal still asks when a worktree has uncommitted changes. Settings show the answer as
-  "Closing a run's worktree: Ask, Keep or Remove", and can change it.
+  removal still asks when a worktree has uncommitted changes; a remembered Remove + branch
+  keeps a branch that isn't merged, and the notice says so. Settings show the answer as
+  "Closing a run's worktree: Ask, Keep, Remove or Remove + branch", and can change it.
 - **Closing the last workspace** opens the add-workspace dialog, as at a first launch.
 
 ### The agent
@@ -318,8 +336,13 @@ A run closes from the "×" on its place in the run strip, or, with one run and s
   [The agent and the browser](#the-agent-and-the-browser).
 - **The agent can see its run:** its tabs, terminals and pages, and what the user is looking at,
   as in [The agent sees its run](#the-agent-sees-its-run).
-- **The agent can start a run** in its workspace, on a new branch, with a first prompt for its
-  agent, as in [The agent starts a run](#the-agent-starts-a-run).
+- **The agent can start a run** in its workspace, on a new branch, a branch that exists or a
+  worktree that exists, with a first prompt for its agent, as in
+  [The agent starts a run](#the-agent-starts-a-run).
+- **The agent can close a run** of its workspace, its own among them, with its worktree and
+  branch, as in [The agent closes a run](#the-agent-closes-a-run).
+- **How far the agent reaches** into the workspace's runs is a setting, "Runs by the agent":
+  Off, Start, or Start and close, the default.
 
 ### Restoring after a restart
 
@@ -632,12 +655,15 @@ or a follow-up. It can start a run for it, rather than writing a prompt for the 
 into a run they started from the "+".
 
 - **A tool, `start_run`,** in `ridged mcp` beside the others, so agents on any host get it. It
-  takes `branch`, the new branch's name; `from`, the branch to start it from, by default the
-  branch of the agent's run; and `prompt`, the new agent's first message. No title: the run strip
-  shows a run's branch.
-- **What it starts:** in the agent's workspace, a run in a new worktree, as the "+" dialog's
-  first page makes one, its agent given the prompt. Never the checkout as it is, nor in another
-  workspace.
+  takes one of three, as the "+" dialog's first page has them: `branch`, a new branch's name,
+  with `from`, the branch to start it from, by default the branch of the agent's run;
+  `existing_branch`, a branch that exists and is in no worktree, a local one or a remote's as
+  fetched, which gets a local branch tracking it; or `worktree`, the full path of a worktree of
+  the workspace's repository that no run has open. And `prompt`, the new agent's first message.
+  No title: the run strip shows a run's branch.
+- **What it starts:** in the agent's workspace, a run in that worktree, as the "+" dialog makes
+  one, its agent given the prompt. Never the checkout as it is, nor in another workspace.
+- **The setting:** with "Runs by the agent" Off, it's refused, saying so.
 - **It doesn't take the screen:** the new run is added to the strip and the run shown stays
   shown, as when a run off screen finishes. Its dot shows it working; a workspace that had one
   run now shows its strip.
@@ -649,14 +675,16 @@ into a run they started from the "+".
   settings for the second page, which an agent can't answer: sign-in shared, the SSH agent on,
   `gh` off. As the checkout's runs there take them.
 - **Refused,** with what to do instead: in a plain container's workspace, which has one run; in a
-  folder that isn't a git repository; and with no `from` when the agent's run has no branch
-  checked out.
+  folder that isn't a git repository; with no `from` when the agent's run has no branch
+  checked out; and with a `worktree` that a run has open, or that isn't one of the
+  repository's.
 - **The answer** comes once the run has started, its container up in a devcontainer workspace:
   the new run's branch and folder, and that its agent has the prompt, so the agent can tell the
   user where to look. A failure, such as a branch that exists, comes back as the tool's error.
 - **The prompt stands alone:** the new agent has none of the other's conversation, which the
   tool's description says.
-- **Left out:** closing runs, and driving another run's agent once it has started.
+- **Left out:** driving another run's agent once it has started. Closing runs is
+  [`close_run`](#the-agent-closes-a-run)'s.
 
 How it's built:
 
@@ -668,6 +696,37 @@ How it's built:
   isn't saved: a resume carries on the conversation that began with it.
 - **The answer waits longer for `start_run`,** 15 minutes in place of 2, as a devcontainer's
   first build takes minutes.
+
+### The agent closes a run
+
+Once a run's work is merged, its worktree and branch are left to clear away, often by the
+agent that merged it: the agent in the checkout that fast-forwarded the branch, or the run's
+own agent.
+
+- **A tool, `close_run`,** in `ridged mcp`, which closes a run of the agent's workspace, any of
+  them, its own among them, and never one in another workspace. It takes `run`, the run's
+  folder or branch, by default the agent's own; `remove_worktree`; `delete_branch`, which needs
+  `remove_worktree`, as git won't delete a branch checked out in a worktree that stays; and
+  `force`.
+- **A tool, `runs`,** lists the workspace's runs for it: each one's folder, branch, whether
+  it's a worktree or the checkout, what its agent is doing and its pull request, and what the
+  setting lets the agent do.
+- **Asking first is Claude Code's,** before each call unless allowed, with the arguments in
+  the question, as for `start_run`. The app doesn't ask again.
+- **The setting:** closing is refused unless "Runs by the agent" is Start and close.
+- **What it closes,** as the close dialog does: the run's agent and terminals, its container if
+  no other run shares it, then its worktree and branch if asked, a branch deleted only when
+  merged, as in [Closing a run or a workspace](#closing-a-run-or-a-workspace).
+- **Refused unless `force`,** with nothing closed and the answer saying which: when the
+  worktree to remove has uncommitted changes, when the user has unsaved edits in the run, and
+  when the branch to delete isn't merged. The tool's description says to use `force` only when
+  the user said so.
+- **Refused,** with what to do instead: `remove_worktree` for a run in the workspace's checkout,
+  which isn't a worktree, and `delete_branch` for a run whose branch isn't known, as one not up
+  since a restart.
+- **Its own run:** the answer comes first, then the run closes a moment later, as the agent's
+  session ends with it; what's removed shows in the window's notice. Another run's answer
+  waits until its worktree and branch are gone, and gives a deleted branch's commit.
 
 ## Terminals
 
@@ -1453,6 +1512,10 @@ one 908-byte version from January 2021, a library only, with no command and no r
 | 2026-12-20 | New shells start in the run's worktree once it has moved, and the agent's terminal where the run began, as only the agent's conversation is kept by its folder; a container run's shells stay where it began. Reverses: all of a run's terminals starting where it began |
 | 2026-12-20 | A shell left behind in the worktree it belongs to, the one it started in or last followed to, gets a bar with Follow, which types the `cd`, and ×, which hides it until the run moves again; only while the shell is at its prompt there, so not after the user's own `cd` elsewhere or while a program runs, and not in a container |
 | 2026-12-20 | A shell at its prompt in a removed folder of the worktree it belongs to gets the left-behind bar too, saying its folder was removed, with the same Follow and ×; it was the most stranded shell and had no bar, as git can't place a removed folder |
+| 2026-12-20 | The agent can close any run of its workspace, its own among them, through `close_run` in `ridged mcp`, removing its worktree and deleting its local branch if asked, with a `runs` tool to list them. Claude Code's permission prompt is the user's approval, as for `start_run`. In place of closing runs being left out. Rejected: the app asking again in a dialog of its own |
+| 2026-12-20 | Closing a run can delete the local branch of a worktree it removes, from the close dialog or through `close_run`. A branch merged into the trunk, or by a merged pull request, goes freely; one that isn't goes only when forced: "Delete them anyway" in the dialog, `force` for the agent. Remove + branch joins the remembered answers. Rejected: always deleting with `git branch -D` |
+| 2026-12-20 | What the agent may do to its workspace's runs is a setting, "Runs by the agent": Off, Start, or Start and close, the default. Rejected: a box for each action |
+| 2026-12-20 | A run can start on a branch that exists, a local one or a remote's, or in a worktree that exists and no run has open, from the new-run dialog and `start_run`, beside a new branch and the checkout as it is |
 
 ## References
 

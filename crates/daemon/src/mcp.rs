@@ -1,5 +1,5 @@
 //! `ridged mcp`: the agent's tools, as an MCP server over stdio: a browser
-//! page of its own, a view of its run, and starting another run.
+//! page of its own, a view of its run, and starting and closing runs.
 //!
 //! The agent starts it in its session. Each tool call goes to the server,
 //! which hands it to the app attached to the session; the app drives a page
@@ -17,8 +17,9 @@ use std::time::Duration;
 
 /// How long a tool waits for the app before giving up.
 const ANSWER_WAIT: Duration = Duration::from_secs(120);
-/// How long `start_run` waits: a devcontainer's first build takes minutes.
-const START_RUN_WAIT: Duration = Duration::from_secs(15 * 60);
+/// How long `start_run` and `close_run` wait: a devcontainer's first build
+/// takes minutes, and removing a container can take a while.
+const RUNS_WAIT: Duration = Duration::from_secs(15 * 60);
 
 /// What the agent is told when it starts: what the tools are for, and when
 /// to look at the run.
@@ -32,6 +33,8 @@ then `terminal` or `page` for the tab it names. \
 Look only when it helps with what the user asked. \
 When you find work that belongs on a branch of its own, such as a bug beside the one you're fixing \
 or a follow-up, `start_run` starts a run for it, with a prompt for its agent. \
+`runs` lists your workspace's runs; once a run's work is merged and the user agrees it's done, \
+`close_run` closes it, and can remove its worktree and delete its branch. \
 The browser tools work in your own page, or with `tab` in a page of the user's they handed to you \
 (`run` marks those): there you act with their sign-ins, so do only what they asked.";
 
@@ -82,16 +85,36 @@ fn tools() -> Value {
             }
         },
         {
+            "name": "runs",
+            "description": "Lists the runs of your workspace in Ridgerunner, yours among them: each one's folder, branch, whether it's a worktree or the workspace's checkout, what its agent is doing, and its pull request when known; and whether the user's settings let you start and close runs.",
+            "inputSchema": {"type": "object", "properties": {}}
+        },
+        {
             "name": "start_run",
-            "description": "Starts another run in your workspace, for work that belongs on a branch of its own, such as a bug beside the one you're fixing or a follow-up: a new worktree on a new branch, with its own agent, which begins with `prompt`. The run appears in the workspace's run strip without taking the user's screen. The new agent has none of your conversation, so the prompt has to stand alone: what to do, where, and what you found. Answers once the run has started, with its branch and folder.",
+            "description": "Starts another run in your workspace, for work that belongs on a branch of its own, such as a bug beside the one you're fixing or a follow-up, with its own agent, which begins with `prompt`. It works in a new worktree on a new branch (`branch`, from `from`), in a new worktree on a branch that exists (`existing_branch`, a local branch or a remote's such as `origin/fix`, which gets a local branch tracking it), or in a worktree that exists and no run has open (`worktree`): give one of the three. The run appears in the workspace's run strip without taking the user's screen. The new agent has none of your conversation, so the prompt has to stand alone: what to do, where, and what you found. Answers once the run has started, with its branch and folder.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "branch": {"type": "string", "description": "The new branch's name, such as `fix/parser-crash`."},
-                    "from": {"type": "string", "description": "The branch to start it from: your run's branch if not given."},
+                    "branch": {"type": "string", "description": "A new branch's name, such as `fix/parser-crash`."},
+                    "from": {"type": "string", "description": "With `branch`: the branch to start it from, your run's branch if not given."},
+                    "existing_branch": {"type": "string", "description": "A branch that exists and is in no worktree: a local one, or a remote's as fetched, such as `origin/fix`."},
+                    "worktree": {"type": "string", "description": "The full path of a worktree of your workspace's repository that no run has open, as `git worktree list` gives it."},
                     "prompt": {"type": "string", "description": "The new run's agent's first message."}
                 },
-                "required": ["branch", "prompt"]
+                "required": ["prompt"]
+            }
+        },
+        {
+            "name": "close_run",
+            "description": "Closes a run of your workspace, yours if `run` isn't given: its agent and terminals end, and its container if no other run shares it. With `remove_worktree`, its worktree's folder is removed too; with `delete_branch` as well, its local branch is deleted after. Use it once the run's work is merged and the user has agreed it's done. Unless `force`, nothing is closed when the worktree has uncommitted changes, the user has unsaved edits in the run, or the branch isn't merged (into the trunk, or by a merged pull request): the answer says which, to ask the user about. A deleted branch's last commit is in the answer, and in Ridgerunner's notice, to make it again. Closing your own run ends your session: the answer comes first.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "run": {"type": "string", "description": "The run's folder or branch, as `runs` lists them: your own run if not given."},
+                    "remove_worktree": {"type": "boolean", "description": "Remove the run's worktree, its folder. Not for a run in the workspace's checkout."},
+                    "delete_branch": {"type": "boolean", "description": "Delete the run's local branch once its worktree is removed: needs `remove_worktree`."},
+                    "force": {"type": "boolean", "description": "Go ahead though uncommitted changes, unsaved edits or an unmerged branch would be lost. Only when the user said so."}
+                }
             }
         },
         {
@@ -236,7 +259,7 @@ fn call(
     let mut stream = UnixStream::connect(socket)
         .map_err(|e| format!("Ridgerunner's server isn't running here: {e}"))?;
     let wait = match tool.as_str() {
-        "start_run" => START_RUN_WAIT,
+        "start_run" | "close_run" => RUNS_WAIT,
         _ => ANSWER_WAIT,
     };
     let _ = stream.set_read_timeout(Some(wait));
@@ -283,7 +306,9 @@ mod tests {
                 "viewing",
                 "terminal",
                 "page",
+                "runs",
                 "start_run",
+                "close_run",
                 "open",
                 "read",
                 "screenshot",

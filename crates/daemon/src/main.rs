@@ -621,10 +621,46 @@ fn handle(
                 let _ = tx.send(branches(&path));
             });
         }
+        Request::Fetch { path } => {
+            let tx = tx.clone();
+            std::thread::spawn(move || {
+                let result = fetch(&path);
+                let _ = tx.send(Event::Fetched { path, result });
+            });
+        }
+        Request::BranchState { path, branch } => {
+            let tx = tx.clone();
+            std::thread::spawn(move || {
+                let result = branch_state(&path, &branch);
+                let _ = tx.send(Event::BranchState {
+                    path,
+                    branch,
+                    result,
+                });
+            });
+        }
+        Request::BranchDelete {
+            path,
+            branch,
+            force,
+        } => {
+            let tx = tx.clone();
+            std::thread::spawn(move || {
+                let result = branch_delete(&path, &branch, force);
+                let _ = tx.send(Event::BranchDeleted {
+                    path,
+                    branch,
+                    result,
+                });
+            });
+        }
         Request::WorktreeAdd { path, branch, base } => {
             let tx = tx.clone();
             std::thread::spawn(move || {
-                let result = worktree_add(&path, &branch, &base);
+                let result = match &base {
+                    Some(base) => worktree_add(&path, &branch, base),
+                    None => worktree_on(&path, &branch),
+                };
                 let _ = tx.send(Event::WorktreeAdded {
                     path,
                     branch,
@@ -1596,32 +1632,203 @@ fn git(path: &str, args: &[&str]) -> Result<String, String> {
 }
 
 fn branches(path: &str) -> Event {
-    let listed = git(
-        path,
-        &[
-            "for-each-ref",
-            "--sort=-committerdate",
-            "--format=%(refname:short)",
-            "refs/heads",
-        ],
-    );
+    let refs = |prefix: &str| {
+        git(
+            path,
+            &[
+                "for-each-ref",
+                "--sort=-committerdate",
+                "--format=%(refname:short)",
+                prefix,
+            ],
+        )
+    };
     let current = git(path, &["symbolic-ref", "--short", "-q", "HEAD"])
         .ok()
         .filter(|b| !b.is_empty());
-    match listed {
+    match refs("refs/heads") {
         Ok(text) => Event::Branches {
             path: path.into(),
             current,
             branches: text.lines().map(str::to_string).collect(),
+            remote: (refs("refs/remotes").unwrap_or_default().lines())
+                // `origin/HEAD` names a branch listed already.
+                .filter(|b| !b.ends_with("/HEAD") && b.contains('/'))
+                .map(str::to_string)
+                .collect(),
+            worktrees: git(path, &["worktree", "list", "--porcelain"])
+                .map(|out| parse_worktrees(&out))
+                .unwrap_or_default(),
             error: None,
         },
         Err(e) => Event::Branches {
             path: path.into(),
             current: None,
             branches: Vec::new(),
+            remote: Vec::new(),
+            worktrees: Vec::new(),
             error: Some(e),
         },
     }
+}
+
+/// `git worktree list --porcelain`'s worktrees, the main checkout first,
+/// leaving out a bare repository's and those whose folder is gone.
+fn parse_worktrees(text: &str) -> Vec<proto::Worktree> {
+    let mut list = Vec::new();
+    for (i, record) in text.split("\n\n").enumerate() {
+        let (mut path, mut branch, mut gone) = (None, None, false);
+        for line in record.lines() {
+            if let Some(p) = line.strip_prefix("worktree ") {
+                path = Some(p.to_string());
+            } else if let Some(b) = line.strip_prefix("branch ") {
+                branch = Some(b.strip_prefix("refs/heads/").unwrap_or(b).to_string());
+            } else if line == "bare" || line.starts_with("prunable") {
+                gone = true;
+            }
+        }
+        if let (Some(path), false) = (path, gone) {
+            list.push(proto::Worktree {
+                path,
+                branch,
+                main: i == 0,
+            });
+        }
+    }
+    list
+}
+
+/// Fetches every remote, pruning branches gone from them. Never asks for a
+/// password, which nobody could type: a fetch that would, or that takes
+/// over a minute, fails.
+fn fetch(path: &str) -> Result<(), String> {
+    let mut child = Command::new("git")
+        .arg("-C")
+        .arg(path)
+        .args(["fetch", "--all", "--prune", "--quiet"])
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .env("GIT_SSH_COMMAND", ssh_without_prompts(path))
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|e| format!("can't run git: {e}"))?;
+    let started = Instant::now();
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) => {
+                let mut error = String::new();
+                if let Some(mut stderr) = child.stderr.take() {
+                    use std::io::Read;
+                    let _ = stderr.read_to_string(&mut error);
+                }
+                return match status.success() {
+                    true => Ok(()),
+                    false => Err(error.trim().to_string()),
+                };
+            }
+            Ok(None) if started.elapsed() > Duration::from_secs(60) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err("git fetch took over a minute, and was stopped".into());
+            }
+            Ok(None) => std::thread::sleep(Duration::from_millis(100)),
+            Err(e) => return Err(e.to_string()),
+        }
+    }
+}
+
+/// The ssh git fetches with: the user's own, as `GIT_SSH_COMMAND` or
+/// `core.sshCommand` name it, else `ssh`, told never to ask for anything.
+fn ssh_without_prompts(path: &str) -> String {
+    let own = std::env::var("GIT_SSH_COMMAND")
+        .ok()
+        .or_else(|| git(path, &["config", "--get", "core.sshCommand"]).ok())
+        .filter(|c| !c.trim().is_empty())
+        .unwrap_or_else(|| "ssh".into());
+    format!("{own} -o BatchMode=yes")
+}
+
+/// Whether `branch` is merged: its tip is in a copy of the trunk, local or
+/// the remote's; or its pull request was merged on GitHub at that tip, as a
+/// squash merge leaves it, its commits in no branch.
+fn branch_state(path: &str, branch: &str) -> Result<proto::BranchMerge, String> {
+    let tip = git(
+        path,
+        &[
+            "rev-parse",
+            "--verify",
+            "-q",
+            &format!("refs/heads/{branch}^{{commit}}"),
+        ],
+    )
+    .map_err(|_| format!("there's no local branch {branch}"))?;
+    let trunk = changes::base_branch(path, None);
+    let copies: Vec<String> = trunk
+        .iter()
+        .flat_map(|t| [t.clone(), format!("origin/{t}")])
+        .filter(|c| c != branch)
+        .filter(|c| {
+            git(
+                path,
+                &["rev-parse", "--verify", "-q", &format!("{c}^{{commit}}")],
+            )
+            .is_ok()
+        })
+        .collect();
+    let merged = |into: String| proto::BranchMerge {
+        into: Some(into),
+        ahead: 0,
+        tip: tip.clone(),
+    };
+    for copy in &copies {
+        if git(path, &["merge-base", "--is-ancestor", &tip, copy]).is_ok() {
+            return Ok(merged(copy.clone()));
+        }
+    }
+    if let Some(number) = merged_pull_request(path, branch, &tip) {
+        return Ok(merged(format!("pull request #{number}")));
+    }
+    let ahead = (copies.iter())
+        .filter_map(|c| git(path, &["rev-list", "--count", &format!("{c}..{tip}")]).ok())
+        .filter_map(|n| n.parse().ok())
+        .min()
+        .unwrap_or(0);
+    Ok(proto::BranchMerge {
+        into: None,
+        ahead,
+        tip,
+    })
+}
+
+/// The number of `branch`'s pull request, if it was merged on GitHub with
+/// the branch at `tip`: nothing was committed to it after.
+fn merged_pull_request(path: &str, branch: &str, tip: &str) -> Option<u64> {
+    let args: Vec<String> = ["pr", "view", branch, "--json", "number,state,headRefOid"]
+        .map(String::from)
+        .into();
+    let output = in_login_shell("gh", &args)
+        .current_dir(path)
+        .output()
+        .ok()?;
+    let v: serde_json::Value = serde_json::from_slice(&output.stdout).ok()?;
+    (v["state"] == "MERGED" && v["headRefOid"] == tip)
+        .then(|| v["number"].as_u64())
+        .flatten()
+}
+
+/// Deletes the local `branch`: only when [`branch_state`] finds it merged,
+/// unless `force`. Answers with the commit it was at.
+fn branch_delete(path: &str, branch: &str, force: bool) -> Result<String, String> {
+    let state = branch_state(path, branch)?;
+    if state.into.is_none() && !force {
+        return Err(format!(
+            "{branch} isn't merged: {} of its commits are in no copy of the trunk",
+            state.ahead
+        ));
+    }
+    git(path, &["branch", "-D", "--", branch])?;
+    Ok(state.tip)
 }
 
 /// `<repo>.worktrees/<branch>`, with the branch's slashes as dashes, made
@@ -1634,6 +1841,49 @@ fn worktree_add(path: &str, branch: &str, base: &str) -> Result<String, String> 
         &["worktree", "add", "--lock", "-b", branch, &folder, base],
     )?;
     Ok(folder)
+}
+
+/// A worktree on `branch`, which exists: a local branch, or a remote's,
+/// such as `origin/fix`, which gets a local branch `fix` tracking it.
+fn worktree_on(path: &str, branch: &str) -> Result<String, String> {
+    let repo = git(path, &["rev-parse", "--show-toplevel"])?;
+    let exists = |r: &str| {
+        git(
+            &repo,
+            &["rev-parse", "--verify", "-q", &format!("{r}^{{commit}}")],
+        )
+        .is_ok()
+    };
+    if exists(&format!("refs/heads/{branch}")) {
+        let folder = format!("{repo}.worktrees/{}", worktree_folder(branch));
+        git(&repo, &["worktree", "add", "--lock", &folder, branch])?;
+        return Ok(folder);
+    }
+    if !exists(&format!("refs/remotes/{branch}")) {
+        return Err(format!(
+            "there's no branch {branch} here, nor on a remote as fetched"
+        ));
+    }
+    let remotes = git(&repo, &["remote"])?;
+    let local = local_name(branch, remotes.lines())
+        .ok_or_else(|| format!("{branch} isn't on a remote of this repository"))?;
+    let folder = format!("{repo}.worktrees/{}", worktree_folder(local));
+    git(
+        &repo,
+        &[
+            "worktree", "add", "--lock", "--track", "-b", local, &folder, branch,
+        ],
+    )?;
+    Ok(folder)
+}
+
+/// The local name of a remote's branch, such as `fix/a` for `origin/fix/a`:
+/// past the longest remote's name it starts with.
+fn local_name<'a>(branch: &'a str, remotes: impl Iterator<Item = &'a str>) -> Option<&'a str> {
+    remotes
+        .filter_map(|r| branch.strip_prefix(r)?.strip_prefix('/'))
+        .filter(|rest| !rest.is_empty())
+        .min_by_key(|rest| rest.len())
 }
 
 /// A branch's name as one folder name.
@@ -2357,5 +2607,152 @@ mod tests {
         );
         assert_eq!(conversation(r#"{"session_id":"$(x)"}"#), None);
         assert_eq!(conversation("{}"), None);
+    }
+
+    #[test]
+    fn worktrees_list_the_checkout_first_and_skip_those_gone() {
+        let text = "worktree /r\nHEAD 1\nbranch refs/heads/main\n\n\
+                    worktree /r.worktrees/a\nHEAD 2\nbranch refs/heads/feat/a\nlocked\n\n\
+                    worktree /r.worktrees/b\nHEAD 3\ndetached\n\n\
+                    worktree /r.worktrees/c\nHEAD 4\nbranch refs/heads/c\nprunable gitdir file points to non-existent location\n";
+        let list = parse_worktrees(text);
+        let w = |path: &str, branch: Option<&str>, main| proto::Worktree {
+            path: path.into(),
+            branch: branch.map(String::from),
+            main,
+        };
+        assert_eq!(
+            list,
+            [
+                w("/r", Some("main"), true),
+                w("/r.worktrees/a", Some("feat/a"), false),
+                w("/r.worktrees/b", None, false),
+            ]
+        );
+        // A bare repository's own entry isn't a checkout.
+        assert_eq!(parse_worktrees("worktree /r.git\nbare\n"), []);
+    }
+
+    #[test]
+    fn a_remote_branch_is_named_locally_past_its_remote() {
+        let remotes = || ["origin", "up/stream"].into_iter();
+        assert_eq!(local_name("origin/fix/a", remotes()), Some("fix/a"));
+        assert_eq!(local_name("up/stream/b", remotes()), Some("b"));
+        assert_eq!(local_name("other/b", remotes()), None);
+        assert_eq!(local_name("origin/", remotes()), None);
+    }
+
+    /// A repository of its own in the temporary folder, with `main` and a
+    /// first commit, removed when dropped.
+    struct Repo(std::path::PathBuf);
+
+    impl Repo {
+        fn new(name: &str) -> Self {
+            let dir = std::env::temp_dir().join(format!(
+                "ridged-test-{name}-{}-{:?}",
+                std::process::id(),
+                Instant::now()
+            ));
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(&dir).unwrap();
+            let repo = Self(dir);
+            repo.git(&["init", "-q", "-b", "main"]);
+            repo.commit("first");
+            repo
+        }
+
+        fn path(&self) -> &str {
+            self.0.to_str().unwrap()
+        }
+
+        fn git(&self, args: &[&str]) -> String {
+            let mut all = vec![
+                "-c",
+                "user.name=t",
+                "-c",
+                "user.email=t@t",
+                "-c",
+                "commit.gpgsign=false",
+            ];
+            all.extend(args);
+            git(self.path(), &all).unwrap()
+        }
+
+        fn commit(&self, message: &str) {
+            self.git(&["commit", "-q", "--allow-empty", "-m", message]);
+        }
+    }
+
+    impl Drop for Repo {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+            let worktrees = format!("{}.worktrees", self.path());
+            let _ = std::fs::remove_dir_all(worktrees);
+        }
+    }
+
+    #[test]
+    fn only_a_merged_branch_is_deleted_unless_forced() {
+        let repo = Repo::new("branches");
+        repo.git(&["switch", "-q", "-c", "done"]);
+        repo.commit("done's work");
+        repo.git(&["switch", "-q", "main"]);
+        repo.git(&["merge", "-q", "--ff-only", "done"]);
+        repo.git(&["switch", "-q", "-c", "open"]);
+        repo.commit("open's work");
+        repo.commit("more of it");
+        repo.git(&["switch", "-q", "main"]);
+
+        let done = branch_state(repo.path(), "done").unwrap();
+        assert_eq!(done.into.as_deref(), Some("main"));
+        let open = branch_state(repo.path(), "open").unwrap();
+        assert_eq!((open.into, open.ahead), (None, 2));
+        assert!(branch_state(repo.path(), "nope").is_err());
+
+        let tip = repo.git(&["rev-parse", "done"]);
+        assert_eq!(branch_delete(repo.path(), "done", false), Ok(tip));
+        let refused = branch_delete(repo.path(), "open", false).unwrap_err();
+        assert!(
+            refused.contains("isn't merged: 2 of its commits"),
+            "{refused}"
+        );
+        assert!(branch_delete(repo.path(), "open", true).is_ok());
+        assert_eq!(repo.git(&["branch", "--format=%(refname:short)"]), "main");
+    }
+
+    #[test]
+    fn a_worktree_starts_on_a_branch_that_exists_local_or_remote() {
+        let upstream = Repo::new("upstream");
+        upstream.git(&["branch", "theirs/fix"]);
+        let repo = Repo::new("clone");
+        repo.git(&["remote", "add", "origin", upstream.path()]);
+        repo.git(&["fetch", "-q", "origin"]);
+        repo.git(&["branch", "mine"]);
+
+        let folder = worktree_on(repo.path(), "mine").unwrap();
+        assert_eq!(folder, format!("{}.worktrees/mine", repo.path()));
+        let folder = worktree_on(repo.path(), "origin/theirs/fix").unwrap();
+        assert_eq!(folder, format!("{}.worktrees/theirs-fix", repo.path()));
+        assert_eq!(
+            git(&folder, &["rev-parse", "--abbrev-ref", "@{upstream}"]),
+            Ok("origin/theirs/fix".into())
+        );
+        assert!(worktree_on(repo.path(), "origin/nope").is_err());
+
+        let Event::Branches {
+            remote, worktrees, ..
+        } = branches(repo.path())
+        else {
+            panic!()
+        };
+        assert!(
+            remote.contains(&"origin/theirs/fix".to_string()),
+            "{remote:?}"
+        );
+        let on: Vec<_> = worktrees.iter().map(|w| w.branch.as_deref()).collect();
+        assert_eq!(on, [Some("main"), Some("mine"), Some("theirs/fix")]);
+        // A branch that's in a worktree can't be deleted under it.
+        assert!(branch_delete(repo.path(), "mine", true).is_err());
+        worktree_remove(&format!("{}.worktrees/mine", repo.path())).unwrap();
     }
 }

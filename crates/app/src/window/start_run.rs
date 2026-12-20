@@ -1,19 +1,33 @@
-//! The agent's `start_run`: a run in a new worktree of its workspace, its
-//! agent given a first prompt, made as the new-run dialog makes one but
-//! left unshown.
+//! The agent's `start_run`: a run in its workspace, in a new worktree on a
+//! new branch or on one that exists, or in a worktree that exists, its agent
+//! given a first prompt, made as the new-run dialog makes one but left
+//! unshown.
 
 use super::*;
 use crate::link::Hop;
+use crate::state::AgentRuns;
 use proto::ToolContent;
 use serde_json::Value;
 
 /// What `start_run` was asked for.
 #[derive(Debug, PartialEq)]
 struct Wanted {
-    branch: String,
-    /// The branch to start from, when not the run's own.
-    from: Option<String>,
+    on: On,
     prompt: String,
+}
+
+/// Where the new run works.
+#[derive(Debug, PartialEq)]
+enum On {
+    /// A new worktree on a new branch, from `from` or the run's own branch.
+    New {
+        branch: String,
+        from: Option<String>,
+    },
+    /// A new worktree on a branch that exists, a local one or a remote's.
+    Branch(String),
+    /// A worktree that exists, by its folder.
+    Worktree(String),
 }
 
 impl Root {
@@ -27,6 +41,14 @@ impl Root {
     ) {
         let id = call.call;
         let refuse = |cx: &mut Context<Self>, e: String| host.read(cx).answer_tool(id, Err(e));
+        if self.agent_runs == AgentRuns::Off {
+            return refuse(
+                cx,
+                "The user's settings don't let you start runs (Settings, \"Runs by the agent\"). \
+                 Give the user the prompt to start the work themselves."
+                    .into(),
+            );
+        }
         let Some((w, r)) = self.run_of(&call.session) else {
             return refuse(cx, "This agent's run isn't open in Ridgerunner.".into());
         };
@@ -45,31 +67,36 @@ impl Root {
                     .into(),
             );
         }
-        let from = match wanted
-            .from
-            .or(ws_host.branch(&ws.runs[r].path).map(String::from))
-        {
-            Some(from) => from,
-            None => {
-                return refuse(
-                    cx,
-                    "Your run has no branch checked out, so `from` is needed: \
-                     the branch to start the new one from."
-                        .into(),
-                );
+        let (branch, from) = match wanted.on {
+            On::New { branch, from } => {
+                match from.or(ws_host.branch(&ws.runs[r].path).map(String::from)) {
+                    Some(from) => (branch, Some(from)),
+                    None => {
+                        return refuse(
+                            cx,
+                            "Your run has no branch checked out, so `from` is needed: \
+                             the branch to start the new one from."
+                                .into(),
+                        );
+                    }
+                }
+            }
+            On::Branch(branch) => (branch, None),
+            On::Worktree(folder) => {
+                let start = Start {
+                    prompt: Some(wanted.prompt),
+                    agent: ws.runs[r].kind,
+                    quiet: true,
+                };
+                return self.start_run_in_worktree(host, id, w, folder, start, cx);
             }
         };
         let (ws_id, ws_name, ws_host, path) =
             (ws.id, ws.name.clone(), ws.host.clone(), ws.path.clone());
-        let devcontainer = ws.devcontainer;
         // The same agent as the one that asked, which wrote the prompt.
-        let agent = ws.runs[r].kind;
-        let credentials = self.container_defaults;
-        let colors = Theme::get(cx).terminal;
-        let branch = wanted.branch;
         let start = Start {
             prompt: Some(wanted.prompt),
-            agent,
+            agent: ws.runs[r].kind,
             quiet: true,
         };
         let this = cx.entity().downgrade();
@@ -79,68 +106,158 @@ impl Root {
                 branch.clone(),
                 from.clone(),
                 move |result, cx| {
-                    let answer = move |cx: &mut App, result: Result<String, String>| {
-                        let result = result.map(|t| vec![ToolContent::Text(t)]);
-                        host.read(cx).answer_tool(id, result);
-                    };
                     let folder = match result {
                         Ok(folder) => folder,
                         Err(e) => {
-                            let e =
-                                format!("Couldn't make a worktree for {branch} from {from}: {e}");
-                            return answer(cx, Err(e));
+                            let e = match &from {
+                                Some(from) => format!(
+                                    "Couldn't make a worktree for {branch} from {from}: {e}"
+                                ),
+                                None => format!("Couldn't make a worktree on {branch}: {e}"),
+                            };
+                            return host.read(cx).answer_tool(id, Err(e));
                         }
                     };
-                    let started = started(&ws_name, &branch, &from, &folder);
-                    let gone = answer.clone();
+                    let what = match &from {
+                        Some(from) => format!("on a new branch {branch} from {from}"),
+                        None => format!("on the branch {branch}"),
+                    };
+                    let started = started(&ws_name, &what, &folder);
+                    let made = format!("The worktree for {branch} was made in {folder}");
                     let updated = this.update(cx, |root, cx| {
-                        if devcontainer {
-                            let made = format!(
-                                "The worktree for {branch} was made in {folder}, \
-                                 but its container didn't come up"
-                            );
-                            return root.container_run(
-                                ws_id,
-                                None,
-                                folder.clone(),
-                                credentials,
-                                start,
-                                cx,
-                                move |_, result, cx| {
-                                    let result = result.map(|()| started);
-                                    answer(cx, result.map_err(|e| format!("{made}: {e}")));
-                                },
-                            );
-                        }
-                        let result = match root.workspace_by_id(ws_id) {
-                            Some(ws) => {
-                                let place = ws.plain(&folder);
-                                ws.add_run(folder.clone(), place, start, colors, cx);
-                                root.save(cx);
-                                cx.notify();
-                                Ok(started)
-                            }
-                            None => Err(format!(
-                                "The worktree for {branch} was made in {folder}, \
-                                 but its workspace closed before the run could start."
-                            )),
-                        };
-                        answer(cx, result);
+                        root.start_agent_run(
+                            host.clone(),
+                            id,
+                            ws_id,
+                            folder,
+                            start,
+                            started,
+                            made,
+                            cx,
+                        )
                     });
                     if updated.is_err() {
-                        gone(
-                            cx,
-                            Err("Ridgerunner's window closed before the run started.".into()),
-                        );
+                        let e = "Ridgerunner's window closed before the run started.";
+                        host.read(cx).answer_tool(id, Err(e.into()));
                     }
                 },
                 cx,
             )
         });
     }
+
+    /// Starts the run in a worktree of the workspace's repository that no
+    /// run has open, once the repository's list shows it's one.
+    fn start_run_in_worktree(
+        &mut self,
+        host: Entity<Host>,
+        id: u64,
+        w: usize,
+        folder: String,
+        start: Start,
+        cx: &mut Context<Self>,
+    ) {
+        let ws = &self.workspaces[w];
+        let folder = folder.trim_end_matches('/').to_string();
+        let open = (ws.runs.iter().map(|r| &r.path))
+            .chain(ws.pending.iter().map(|p| &p.path))
+            .any(|p| *p == folder);
+        if open {
+            let e = format!("{folder} is open in a run already: `runs` lists them.");
+            return host.read(cx).answer_tool(id, Err(e));
+        }
+        let (ws_id, ws_name, ws_host, path) =
+            (ws.id, ws.name.clone(), ws.host.clone(), ws.path.clone());
+        let this = cx.entity().downgrade();
+        ws_host.update(cx, |ws_host, _| {
+            ws_host.list_branches(path, move |result, cx| {
+                let worktree = match &result {
+                    Ok(b) => (b.worktrees.iter()).find(|t| t.path == folder && !t.main),
+                    Err(_) => None,
+                };
+                let Some(worktree) = worktree else {
+                    let e = match result {
+                        Err(e) => format!("Couldn't list the repository's worktrees: {e}"),
+                        Ok(_) => format!(
+                            "{folder} isn't a worktree of your workspace's repository, other \
+                             than its checkout: `git worktree list` lists them."
+                        ),
+                    };
+                    return host.read(cx).answer_tool(id, Err(e));
+                };
+                let what = match &worktree.branch {
+                    Some(branch) => format!("on the branch {branch}"),
+                    None => "with no branch checked out".to_string(),
+                };
+                let started = started(&ws_name, &what, &folder);
+                let made = format!("{folder} is a worktree");
+                let _ = this.update(cx, |root, cx| {
+                    root.start_agent_run(host, id, ws_id, folder, start, started, made, cx)
+                });
+            })
+        });
+    }
+
+    /// Starts the run in `folder`, its container first in a devcontainer
+    /// workspace, and answers with `started`, or with what failed after
+    /// `made`.
+    #[allow(clippy::too_many_arguments)]
+    fn start_agent_run(
+        &mut self,
+        host: Entity<Host>,
+        id: u64,
+        ws_id: u64,
+        folder: String,
+        start: Start,
+        started: String,
+        made: String,
+        cx: &mut Context<Self>,
+    ) {
+        let answer = move |cx: &mut App, result: Result<String, String>| {
+            let result = result.map(|t| vec![ToolContent::Text(t)]);
+            host.read(cx).answer_tool(id, result);
+        };
+        let credentials = self.container_defaults;
+        let colors = Theme::get(cx).terminal;
+        let devcontainer = self.workspace_by_id(ws_id).map(|ws| ws.devcontainer);
+        match devcontainer {
+            None => answer(
+                cx,
+                Err(format!(
+                    "{made}, but its workspace closed before the run could start."
+                )),
+            ),
+            Some(true) => self.container_run(
+                ws_id,
+                None,
+                folder,
+                credentials,
+                start,
+                cx,
+                move |_, result, cx| {
+                    let result = result.map(|()| started);
+                    answer(
+                        cx,
+                        result
+                            .map_err(|e| format!("{made}, but its container didn't come up: {e}")),
+                    );
+                },
+            ),
+            Some(false) => {
+                if let Some(ws) = self.workspace_by_id(ws_id) {
+                    let place = ws.plain(&folder);
+                    ws.add_run(folder, place, start, colors, cx);
+                }
+                self.save(cx);
+                cx.notify();
+                answer(cx, Ok(started));
+            }
+        }
+    }
 }
 
-/// The arguments of a `start_run` call, checked.
+/// The arguments of a `start_run` call, checked: one of `branch`,
+/// `existing_branch` and `worktree`, and a prompt.
 fn wanted(arguments: &str) -> Result<Wanted, String> {
     let arguments: Value = serde_json::from_str(arguments).unwrap_or_default();
     let text = |key: &str| {
@@ -148,24 +265,51 @@ fn wanted(arguments: &str) -> Result<Wanted, String> {
             .map(str::trim)
             .filter(|s| !s.is_empty())
     };
-    let branch = text("branch").ok_or("`branch` is missing: the new branch's name.")?;
-    if !is_branch_name(branch) {
-        return Err(format!(
-            "`{branch}` can't be a branch's name here: use letters, digits and `-_./`, \
+    let branch_name = |name: &str| match is_branch_name(name) {
+        true => Ok(name.to_string()),
+        false => Err(format!(
+            "`{name}` can't be a branch's name here: use letters, digits and `-_./`, \
              not starting with `-`."
-        ));
-    }
-    let from = text("from");
-    if let Some(from) = from.filter(|f| f.starts_with('-') || f.chars().any(char::is_whitespace)) {
-        return Err(format!("`{from}` isn't a branch to start from."));
+        )),
+    };
+    let on = match (text("branch"), text("existing_branch"), text("worktree")) {
+        (Some(branch), None, None) => {
+            let from = text("from");
+            if let Some(from) =
+                from.filter(|f| f.starts_with('-') || f.chars().any(char::is_whitespace))
+            {
+                return Err(format!("`{from}` isn't a branch to start from."));
+            }
+            On::New {
+                branch: branch_name(branch)?,
+                from: from.map(String::from),
+            }
+        }
+        (None, Some(branch), None) => On::Branch(branch_name(branch)?),
+        (None, None, Some(folder)) if folder.starts_with('/') => On::Worktree(folder.into()),
+        (None, None, Some(folder)) => {
+            return Err(format!(
+                "`{folder}` isn't a worktree's full path: `git worktree list` gives them."
+            ));
+        }
+        (None, None, None) => {
+            return Err("Say where the run works: `branch`, a new branch's name; \
+                 `existing_branch`, a branch that exists; or `worktree`, a worktree's folder."
+                .into());
+        }
+        _ => {
+            return Err("Give one of `branch`, `existing_branch` and `worktree`, not more.".into());
+        }
+    };
+    if text("from").is_some() && !matches!(on, On::New { .. }) {
+        return Err("`from` goes only with `branch`, a new branch.".into());
     }
     let prompt = text("prompt").ok_or(
         "`prompt` is missing: the new run's agent's first message, \
          which has to stand alone, as it has none of your conversation.",
     )?;
     Ok(Wanted {
-        branch: branch.into(),
-        from: from.map(String::from),
+        on,
         prompt: prompt.into(),
     })
 }
@@ -182,10 +326,10 @@ fn plain_container(target: &Target) -> bool {
 }
 
 /// The answer to a run started: where it is, so the agent can tell the user.
-fn started(workspace: &str, branch: &str, from: &str, folder: &str) -> String {
+fn started(workspace: &str, what: &str, folder: &str) -> String {
     format!(
-        "Started a run in the workspace {workspace}, on a new branch {branch} from {from}, \
-         in the worktree {folder}. Its agent has your prompt and is working on it. \
+        "Started a run in the workspace {workspace}, {what}, in the worktree {folder}. \
+         Its agent has your prompt and is working on it. \
          The run is in the workspace's run strip, under its tab in Ridgerunner's title bar; \
          the user's screen stayed where it was."
     )
@@ -200,36 +344,63 @@ mod tests {
         assert_eq!(
             wanted(r#"{"branch": " fix/next ", "prompt": "Fix the next bug."}"#),
             Ok(Wanted {
-                branch: "fix/next".into(),
-                from: None,
+                on: On::New {
+                    branch: "fix/next".into(),
+                    from: None,
+                },
                 prompt: "Fix the next bug.".into(),
             })
         );
         let with_base = r#"{"branch": "b", "from": "origin/main", "prompt": "p"}"#;
         assert_eq!(
-            wanted(with_base).unwrap().from.as_deref(),
-            Some("origin/main")
+            wanted(with_base).unwrap().on,
+            On::New {
+                branch: "b".into(),
+                from: Some("origin/main".into())
+            }
         );
         // An empty base is the run's own branch.
         let empty_base = r#"{"branch": "b", "from": "", "prompt": "p"}"#;
-        assert_eq!(wanted(empty_base).unwrap().from, None);
+        assert!(matches!(
+            wanted(empty_base).unwrap().on,
+            On::New { from: None, .. }
+        ));
+    }
+
+    #[test]
+    fn start_run_takes_a_branch_or_a_worktree_that_exists() {
+        let on = |args: &str| wanted(args).unwrap().on;
+        assert_eq!(
+            on(r#"{"existing_branch": "origin/fix/a", "prompt": "p"}"#),
+            On::Branch("origin/fix/a".into())
+        );
+        assert_eq!(
+            on(r#"{"worktree": "/r.worktrees/a/", "prompt": "p"}"#),
+            On::Worktree("/r.worktrees/a/".into())
+        );
+        let error = |args: &str| wanted(args).unwrap_err();
+        assert!(error(r#"{"prompt": "p"}"#).contains("Say where the run works"));
+        assert!(error(r#"{"branch": "a", "worktree": "/w", "prompt": "p"}"#).contains("not more"));
+        assert!(error(r#"{"worktree": "w", "prompt": "p"}"#).contains("full path"));
+        assert!(error(r#"{"existing_branch": "-D", "prompt": "p"}"#).contains("can't be a branch"));
+        let from = r#"{"existing_branch": "a", "from": "main", "prompt": "p"}"#;
+        assert!(error(from).contains("only with `branch`"));
     }
 
     #[test]
     fn start_run_refuses_what_it_cant_use() {
         let error = |args: &str| wanted(args).unwrap_err();
-        assert!(error(r#"{"prompt": "p"}"#).contains("`branch` is missing"));
-        assert!(error(r#"{"branch": "  ", "prompt": "p"}"#).contains("`branch` is missing"));
+        assert!(error(r#"{"branch": "  ", "prompt": "p"}"#).contains("Say where"));
         assert!(error(r#"{"branch": "b"}"#).contains("`prompt` is missing"));
         assert!(error(r#"{"branch": "b", "prompt": " \n"}"#).contains("`prompt` is missing"));
-        assert!(error(r#"{"branch": 3, "prompt": "p"}"#).contains("`branch` is missing"));
+        assert!(error(r#"{"branch": 3, "prompt": "p"}"#).contains("Say where"));
         // Nothing git would read as an option, nor what the dialog refuses.
         assert!(error(r#"{"branch": "-D", "prompt": "p"}"#).contains("can't be a branch"));
         assert!(error(r#"{"branch": "a b", "prompt": "p"}"#).contains("can't be a branch"));
         assert!(error(r#"{"branch": "a~1", "prompt": "p"}"#).contains("can't be a branch"));
         let option_base = r#"{"branch": "b", "from": "--orphan", "prompt": "p"}"#;
         assert!(error(option_base).contains("isn't a branch to start from"));
-        assert!(error("not json").contains("`branch` is missing"));
+        assert!(error("not json").contains("Say where"));
     }
 
     #[test]

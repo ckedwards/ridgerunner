@@ -8,7 +8,7 @@
 //! same size, so switching doesn't move the dialog.
 
 use super::*;
-use crate::state::{Appearance, SCROLLBACKS};
+use crate::state::{AgentRuns, Appearance, SCROLLBACKS, WorktreeClose};
 use crate::theme::Pair;
 use gpui::ScrollHandle;
 use gpui_kit::component::scroll::{Scrollbar, ScrollbarMode};
@@ -21,14 +21,23 @@ const SSH_AGENT: usize = 3;
 const GH: usize = 4;
 const WORKTREE: usize = 5;
 const AGENT: usize = 6;
+const AGENT_RUNS: usize = 7;
 
 /// General's rows, in order, for the keys.
-const GENERAL: [usize; 7] = [AGENT, SOUNDS, SCROLLBACK, CLAUDE, SSH_AGENT, GH, WORKTREE];
+const GENERAL: [usize; 8] = [
+    AGENT, SOUNDS, SCROLLBACK, CLAUDE, SSH_AGENT, GH, WORKTREE, AGENT_RUNS,
+];
 
 /// The grid's cells: a pair to a row, dark then light.
 const CELLS: usize = Pair::ALL.len() * 2;
 
-const WORKTREES: [Option<bool>; 3] = [None, Some(false), Some(true)];
+const WORKTREES: [Option<WorktreeClose>; 4] = [
+    None,
+    Some(WorktreeClose::Keep),
+    Some(WorktreeClose::Remove),
+    Some(WorktreeClose::RemoveWithBranch),
+];
+const AGENT_RUNS_ALL: [AgentRuns; 3] = [AgentRuns::Off, AgentRuns::Start, AgentRuns::StartAndClose];
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Tab {
@@ -172,8 +181,9 @@ impl Root {
             CLAUDE => self.container_defaults.claude = !self.container_defaults.claude,
             SSH_AGENT => self.container_defaults.ssh_agent = !self.container_defaults.ssh_agent,
             GH => self.container_defaults.gh = !self.container_defaults.gh,
-            WORKTREE => self.close_removes_worktree = WORKTREES[index % WORKTREES.len()],
+            WORKTREE => self.close_worktree = WORKTREES[index % WORKTREES.len()],
             AGENT => self.default_agent = Some(AgentKind::ALL[index % AgentKind::ALL.len()]),
+            AGENT_RUNS => self.agent_runs = AGENT_RUNS_ALL[index % AGENT_RUNS_ALL.len()],
             _ => {}
         }
         if let Some(settings) = &mut self.settings {
@@ -195,10 +205,12 @@ impl Root {
                 moved(at, SCROLLBACKS.len())
             }
             WORKTREE => {
-                let at = WORKTREES
-                    .iter()
-                    .position(|w| *w == self.close_removes_worktree);
-                moved(at.unwrap_or(0), 3)
+                let at = WORKTREES.iter().position(|w| *w == self.close_worktree);
+                moved(at.unwrap_or(0), WORKTREES.len())
+            }
+            AGENT_RUNS => {
+                let at = AGENT_RUNS_ALL.iter().position(|a| *a == self.agent_runs);
+                moved(at.unwrap_or(2), AGENT_RUNS_ALL.len())
             }
             AGENT => {
                 let on = self.default_agent.unwrap_or_default();
@@ -450,8 +462,11 @@ impl Root {
             .position(|s| *s == self.scrollback)
             .unwrap_or(1);
         let tree_at = (WORKTREES.iter())
-            .position(|w| *w == self.close_removes_worktree)
+            .position(|w| *w == self.close_worktree)
             .unwrap_or(0);
+        let runs_at = (AGENT_RUNS_ALL.iter())
+            .position(|a| *a == self.agent_runs)
+            .unwrap_or(2);
         let c = self.container_defaults;
         let row =
             |setting, label, cx: &mut Context<Self>| self.setting_row(&t, pick, setting, label, cx);
@@ -497,8 +512,14 @@ impl Root {
             .child(row(SSH_AGENT, "", cx).child(check(SSH_AGENT, c.ssh_agent, "The SSH agent", cx)))
             .child(row(GH, "", cx).child(check(GH, c.gh, "gh's sign-in", cx)))
             .child({
-                let seg = self.segment(&t, WORKTREE, &["Ask", "Keep", "Remove"], tree_at, cx);
+                let choices = ["Ask", "Keep", "Remove", "Remove + branch"];
+                let seg = self.segment(&t, WORKTREE, &choices, tree_at, cx);
                 row(WORKTREE, "Closing a run's worktree", cx).child(seg)
+            })
+            .child({
+                let choices = ["Off", "Start", "Start and close"];
+                let seg = self.segment(&t, AGENT_RUNS, &choices, runs_at, cx);
+                row(AGENT_RUNS, "Runs by the agent", cx).child(seg)
             })
     }
 

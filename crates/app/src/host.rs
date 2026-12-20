@@ -47,6 +47,9 @@ type Then<T> = Box<dyn FnOnce(T, &mut App)>;
 pub struct Branches {
     pub current: Option<String>,
     pub list: Vec<String>,
+    /// The remotes' branches, as `origin/fix`.
+    pub remote: Vec<String>,
+    pub worktrees: Vec<proto::Worktree>,
 }
 
 /// A terminal session in `ridged`, and the view that shows it.
@@ -131,6 +134,8 @@ pub struct Host {
     wanted_dirty: HashMap<String, Vec<Then<Result<usize, String>>>>,
     /// Removals asked for, by `worktree:<path>` or `container:<id>`.
     wanted_removals: HashMap<String, Then<Result<(), String>>>,
+    /// Branches being deleted, by repository and name.
+    wanted_deletes: HashMap<(String, String), Then<Result<String, String>>>,
     /// Stopped for good: its container is gone.
     stopped: bool,
     /// Questions with one answer each, by [`answer_key`], with the request
@@ -156,6 +161,8 @@ fn answer_key(event: &Event) -> Option<String> {
         Event::PullRequest { path, .. } => format!("pr {path}"),
         Event::StackPullRequests { path, .. } => format!("stack prs {path}"),
         Event::DirListing { path, .. } => format!("ls {path}"),
+        Event::Fetched { path, .. } => format!("fetch {path}"),
+        Event::BranchState { path, branch, .. } => format!("merged {path}\0{branch}"),
         Event::Containers { .. } => "containers".into(),
         _ => return None,
     })
@@ -206,6 +213,7 @@ impl Host {
             wanted_containers: HashMap::new(),
             wanted_dirty: HashMap::new(),
             wanted_removals: HashMap::new(),
+            wanted_deletes: HashMap::new(),
             stopped: false,
             asked: HashMap::new(),
             watched: HashMap::new(),
@@ -320,12 +328,69 @@ impl Host {
             .push(Box::new(then));
     }
 
-    /// A new worktree on a new branch from `base`; `then` gets its folder.
+    /// Fetches the remotes of the repository holding `path`.
+    pub fn fetch(
+        &mut self,
+        path: String,
+        then: impl FnOnce(Result<(), String>, &mut App) + 'static,
+    ) {
+        let key = format!("fetch {path}");
+        self.ask(key, Request::Fetch { path }, move |event, cx| {
+            if let Event::Fetched { result, .. } = event {
+                then(result, cx)
+            }
+        });
+    }
+
+    /// Whether `branch` of the repository holding `path` is merged.
+    pub fn branch_state(
+        &mut self,
+        path: String,
+        branch: String,
+        then: impl FnOnce(Result<proto::BranchMerge, String>, &mut App) + 'static,
+    ) {
+        let key = format!("merged {path}\0{branch}");
+        self.ask(
+            key,
+            Request::BranchState { path, branch },
+            move |event, cx| {
+                if let Event::BranchState { result, .. } = event {
+                    then(result, cx)
+                }
+            },
+        );
+    }
+
+    /// Deletes the local `branch` of the repository holding `path`, only if
+    /// it's merged unless `force`; `then` gets the commit it was at.
+    pub fn delete_branch(
+        &mut self,
+        path: String,
+        branch: String,
+        force: bool,
+        then: impl FnOnce(Result<String, String>, &mut App) + 'static,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.is_up() {
+            cx.defer(move |cx| then(Err("not connected".into()), cx));
+            return;
+        }
+        self.send(Request::BranchDelete {
+            path: path.clone(),
+            branch: branch.clone(),
+            force,
+        });
+        self.wanted_deletes.insert((path, branch), Box::new(then));
+    }
+
+    /// A new worktree: on a new branch from `base`, or with no `base` on
+    /// `branch`, which exists, a local branch or a remote's. `then` gets its
+    /// folder.
     pub fn add_worktree(
         &mut self,
         path: String,
         branch: String,
-        base: String,
+        base: Option<String>,
         then: impl FnOnce(Result<String, String>, &mut App) + 'static,
         cx: &mut Context<Self>,
     ) {
@@ -812,6 +877,10 @@ impl Host {
             let why = why.clone();
             cx.defer(move |cx| then(Err(why), cx));
         }
+        for (_, then) in self.wanted_deletes.drain() {
+            let why = why.clone();
+            cx.defer(move |cx| then(Err(why), cx));
+        }
         for (_, then) in self.wanted_moves.drain() {
             let why = why.clone();
             cx.defer(move |cx| then(Err(why), cx));
@@ -1034,6 +1103,8 @@ impl Host {
                 path,
                 current,
                 branches,
+                remote,
+                worktrees,
                 error,
             } => {
                 for then in self.wanted_branches.remove(&path).unwrap_or_default() {
@@ -1042,6 +1113,8 @@ impl Host {
                         None => Ok(Branches {
                             current: current.clone(),
                             list: branches.clone(),
+                            remote: remote.clone(),
+                            worktrees: worktrees.clone(),
                         }),
                     };
                     cx.defer(move |cx| then(result, cx));
@@ -1061,6 +1134,15 @@ impl Host {
             }
             Event::WorktreeRemoved { path, result } => {
                 if let Some(then) = self.wanted_removals.remove(&format!("worktree:{path}")) {
+                    cx.defer(move |cx| then(result, cx));
+                }
+            }
+            Event::BranchDeleted {
+                path,
+                branch,
+                result,
+            } => {
+                if let Some(then) = self.wanted_deletes.remove(&(path, branch)) {
                     cx.defer(move |cx| then(result, cx));
                 }
             }
@@ -1143,6 +1225,8 @@ impl Host {
             | Event::PullRequest { .. }
             | Event::StackPullRequests { .. }
             | Event::DirListing { .. }
+            | Event::Fetched { .. }
+            | Event::BranchState { .. }
             | Event::Containers { .. }) => {
                 let key = answer_key(&event).unwrap();
                 if let Some((_, waiting)) = self.asked.remove(&key) {

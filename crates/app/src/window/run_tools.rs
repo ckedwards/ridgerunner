@@ -1,5 +1,5 @@
-//! The agent's view of its run: the tools `run`, `viewing`, `terminal` and
-//! `page`, answered from what the window draws. They only read: the agent
+//! The agent's view of its run: the tools `run`, `runs`, `viewing`,
+//! `terminal` and `page`, answered from what the window draws. They only read: the agent
 //! clicks and types in its own page (`agent_browser`), and in a page the
 //! user hands it (`handed_page`).
 
@@ -21,17 +21,23 @@ pub(super) const PAGE_SCRIPT: &str =
 
 impl Root {
     /// Runs an agent's tool and answers it: the run's tools here, the
-    /// browser's in `agent_browser`, and `start_run` in `start_run`.
+    /// browser's in `agent_browser`, `start_run` in `start_run`, and `runs`
+    /// and `close_run` in `close_run`.
     pub(super) fn tool_call(
         &mut self,
         host: Entity<Host>,
         call: &ToolCall,
         cx: &mut Context<Self>,
     ) {
-        if call.tool == "start_run" {
-            return self.start_run_for_agent(host, call, cx);
+        match call.tool.as_str() {
+            "start_run" => return self.start_run_for_agent(host, call, cx),
+            "close_run" => return self.close_run_for_agent(host, call, cx),
+            _ => {}
         }
-        if !matches!(call.tool.as_str(), "run" | "viewing" | "terminal" | "page") {
+        if !matches!(
+            call.tool.as_str(),
+            "run" | "runs" | "viewing" | "terminal" | "page"
+        ) {
             return self.browser_call(host, call, cx);
         }
         let Some((w, r)) = self.run_of(&call.session) else {
@@ -42,6 +48,7 @@ impl Root {
         let text = |t: String| Ok(vec![ToolContent::Text(t)]);
         let result = match call.tool.as_str() {
             "run" => text(self.describe_run(w, r, cx)),
+            "runs" => text(self.describe_runs(w, r, cx)),
             "viewing" => text(self.describe_viewing(w, r, cx)),
             "terminal" => self.read_terminal(w, r, &arguments, cx).and_then(text),
             _ => return self.read_page(host, call.call, w, r, &arguments, cx),

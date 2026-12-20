@@ -15,7 +15,9 @@
 mod add_workspace;
 mod agent_browser;
 mod agents;
+mod close_run;
 mod handed_page;
+mod new_run;
 mod run_tools;
 mod settings;
 mod stack;
@@ -85,7 +87,9 @@ pub struct Root {
     recent: Vec<String>,
     closing: Option<Closing>,
     /// What closing a run does with its worktree, when remembered.
-    close_removes_worktree: Option<bool>,
+    close_worktree: Option<state::WorktreeClose>,
+    /// What the agent may do to the workspace's runs.
+    agent_runs: state::AgentRuns,
     /// Sounds for runs off screen that need you or finish.
     sounds: bool,
     /// Which pair of themes.
@@ -181,25 +185,55 @@ struct Closing {
     ws: u64,
     /// The run, by id; None for the whole workspace.
     run: Option<u32>,
-    /// The worktrees that would go, with their uncommitted changes once
-    /// counted.
-    worktrees: Vec<(String, Option<Result<usize, String>>)>,
+    /// The worktrees that would go.
+    worktrees: Vec<Going>,
     remove: bool,
+    /// Delete the branch of each worktree removed: when it's merged, or
+    /// anyway with `force_branches`.
+    delete_branches: bool,
+    force_branches: bool,
     remember: bool,
     /// Removal was remembered: close without asking, unless a worktree has
     /// changes. Nothing is drawn while they are counted.
     quiet: bool,
 }
 
-/// The new-run dialog. Its first page: a new worktree from a branch, or the
-/// checkout as it is. Its second, for a new worktree that gets a container:
-/// what of the host's the container is given.
+/// A worktree a close would remove, and what's known of what it holds.
+struct Going {
+    path: String,
+    /// Its uncommitted changes, once counted.
+    changes: Option<Result<usize, String>>,
+    /// The branch checked out in it, when known, and whether it's merged,
+    /// once asked.
+    branch: Option<(String, Option<Result<proto::BranchMerge, String>>)>,
+}
+
+/// What goes with a run that closes, besides its agent, terminals and a
+/// container no other run shares.
+#[derive(Clone, Default)]
+pub(super) struct Removing {
+    pub worktree: bool,
+    /// Its branch, deleted once the worktree's gone: only if it's merged,
+    /// unless forced.
+    pub branch: Option<(String, bool)>,
+}
+
+/// Hears how closing a run went: what was removed, or what failed.
+pub(super) type Done = Box<dyn FnOnce(Result<String, String>, &mut App)>;
+
+/// The new-run dialog. Its first page: a new worktree on a new branch or
+/// one that exists, a worktree that exists, or the checkout as it is. Its
+/// second, for a worktree that gets a container: what of the host's the
+/// container is given.
 struct NewRun {
     ws: usize,
-    worktree: bool,
+    setup: new_run::Setup,
     /// None while they load.
     branches: Option<Result<Branches, String>>,
+    /// The line picked in the setup's list: a base, a branch or a worktree.
     base: usize,
+    /// The remotes, fetched for the branches that exist.
+    fetch: new_run::Fetch,
     /// The new branch's name.
     name: Field,
     error: Option<String>,
@@ -310,7 +344,8 @@ impl Root {
             daemon,
             recent: state.recent,
             closing: None,
-            close_removes_worktree: state.close_removes_worktree,
+            close_worktree: state.close_worktree,
+            agent_runs: state.agent_runs,
             sounds: state.sounds,
             theme_pair: state.theme,
             appearance: state.appearance,
@@ -560,7 +595,8 @@ impl Root {
             workspaces,
             active: self.active,
             recent: self.recent.clone(),
-            close_removes_worktree: self.close_removes_worktree,
+            close_worktree: self.close_worktree,
+            agent_runs: self.agent_runs,
             sounds: self.sounds,
             theme: self.theme_pair,
             appearance: self.appearance,
@@ -1721,15 +1757,15 @@ impl Root {
 
     /// Opens the new-run dialog on the active workspace.
     fn start_new_run(&mut self, cx: &mut Context<Self>) {
-        let Some(ws) = self.workspace() else {
+        if self.workspace().is_none() {
             return;
-        };
-        let (host, path) = (ws.host.clone(), ws.path.clone());
+        }
         self.new_run = Some(NewRun {
             ws: self.active,
-            worktree: true,
+            setup: new_run::Setup::NewBranch,
             branches: None,
             base: 0,
+            fetch: new_run::Fetch::NotYet,
             // What a branch name can hold, near enough: git refuses the rest.
             name: Field::new("", "feat/…").allowing(|name| {
                 name.chars()
@@ -1742,12 +1778,24 @@ impl Root {
             agent: self.default_agent.unwrap_or_default(),
             made: None,
         });
+        self.list_new_run_branches(cx);
+        cx.notify();
+    }
+
+    /// Lists the branches and worktrees the new-run dialog picks from, again
+    /// after a fetch.
+    fn list_new_run_branches(&mut self, cx: &mut Context<Self>) {
+        let Some(ws) = (self.new_run.as_ref()).and_then(|d| self.workspaces.get(d.ws)) else {
+            return;
+        };
+        let (host, path) = (ws.host.clone(), ws.path.clone());
         let this = cx.entity().downgrade();
         host.update(cx, |host, _| {
             host.list_branches(path, move |result, cx| {
                 let _ = this.update(cx, |root, cx| {
                     if let Some(dialog) = root.new_run.as_mut() {
-                        if let Ok(branches) = &result {
+                        let first = dialog.branches.is_none();
+                        if let (Ok(branches), true) = (&result, first) {
                             dialog.base = branches
                                 .current
                                 .as_ref()
@@ -1755,13 +1803,79 @@ impl Root {
                                 .unwrap_or(0);
                         }
                         // Not a repository: only the checkout as it is.
-                        dialog.worktree = result.is_ok();
+                        if result.is_err() {
+                            dialog.setup = new_run::Setup::Checkout;
+                        }
                         dialog.branches = Some(result);
                     }
+                    root.clamp_new_run_pick();
                     cx.notify();
                 });
             })
         });
+    }
+
+    /// What the new-run dialog's setup picks from.
+    fn new_run_choices(&self) -> Vec<new_run::Choice> {
+        let Some(dialog) = &self.new_run else {
+            return Vec::new();
+        };
+        let (Some(ws), Some(Ok(branches))) = (self.workspaces.get(dialog.ws), &dialog.branches)
+        else {
+            return Vec::new();
+        };
+        let open: Vec<&str> = (ws.runs.iter().map(|r| r.path.as_str()))
+            .chain(ws.pending.iter().map(|p| p.path.as_str()))
+            .collect();
+        new_run::choices(dialog.setup, branches, &open)
+    }
+
+    /// Keeps the new-run dialog's pick in its list, which a fetch or another
+    /// setup changes.
+    fn clamp_new_run_pick(&mut self) {
+        let count = self.new_run_choices().len();
+        if let Some(dialog) = self.new_run.as_mut() {
+            dialog.base = dialog.base.min(count.saturating_sub(1));
+        }
+    }
+
+    /// Moves the new-run dialog to another setup, fetching the remotes the
+    /// first time it lists the branches that exist.
+    fn new_run_setup(&mut self, setup: new_run::Setup, cx: &mut Context<Self>) {
+        let Some(dialog) = self.new_run.as_mut().filter(|d| !d.busy) else {
+            return;
+        };
+        if !matches!(dialog.branches, Some(Ok(_))) && setup != new_run::Setup::Checkout {
+            return;
+        }
+        if dialog.setup != setup {
+            dialog.setup = setup;
+            dialog.base = 0;
+            dialog.made = None;
+            dialog.error = None;
+        }
+        if setup == new_run::Setup::Branch && dialog.fetch == new_run::Fetch::NotYet {
+            dialog.fetch = new_run::Fetch::Running;
+            if let Some(ws) = self.workspaces.get(dialog.ws) {
+                let (host, path) = (ws.host.clone(), ws.path.clone());
+                let this = cx.entity().downgrade();
+                host.update(cx, |host, _| {
+                    host.fetch(path, move |result, cx| {
+                        let _ = this.update(cx, |root, cx| {
+                            if let Some(dialog) = root.new_run.as_mut() {
+                                dialog.fetch = match result {
+                                    Ok(()) => new_run::Fetch::Done,
+                                    Err(e) => new_run::Fetch::Failed(e),
+                                };
+                            }
+                            root.list_new_run_branches(cx);
+                            cx.notify();
+                        });
+                    })
+                });
+            }
+        }
+        self.clamp_new_run_pick();
         cx.notify();
     }
 
@@ -1771,12 +1885,16 @@ impl Root {
         cx.notify();
     }
 
-    /// Starts the run the dialog describes: in the checkout, or in a new
-    /// worktree; in its container, in a devcontainer workspace, after the
-    /// second page for a new worktree.
+    /// Starts the run the dialog describes: in the checkout, a worktree
+    /// that exists, or a new worktree; in its container, in a devcontainer
+    /// workspace, after the second page for a worktree.
     fn start_run(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        use new_run::Setup;
         let defaults = self.container_defaults;
         let colors = Theme::get(cx).terminal;
+        let chosen = (self.new_run.as_ref())
+            .and_then(|d| self.new_run_choices().into_iter().nth(d.base))
+            .map(|c| c.value);
         let Some(dialog) = self.new_run.as_mut().filter(|d| !d.busy) else {
             return;
         };
@@ -1788,7 +1906,7 @@ impl Root {
             agent: dialog.agent,
             ..Start::default()
         };
-        if !dialog.worktree {
+        if dialog.setup == Setup::Checkout {
             let path = ws.path.clone();
             if ws.devcontainer {
                 // The checkout's container, shared by the runs in it.
@@ -1810,17 +1928,31 @@ impl Root {
             self.close_new_run(window, cx);
             return;
         }
-        let name = dialog.name.text.trim().to_string();
-        let base = match &dialog.branches {
-            Some(Ok(branches)) => branches.list.get(dialog.base).cloned(),
-            _ => None,
-        };
-        let Some(base) = base else { return };
-        if name.is_empty() {
-            dialog.error = Some("The new branch needs a name.".into());
+        let Some(chosen) = chosen else {
+            dialog.error = Some(match dialog.setup {
+                Setup::Worktree => "No worktree is free: each is open in a run.".into(),
+                _ => "Pick a branch.".into(),
+            });
             cx.notify();
             return;
-        }
+        };
+        let (name, base) = match dialog.setup {
+            Setup::NewBranch => {
+                let name = dialog.name.text.trim().to_string();
+                if name.is_empty() {
+                    dialog.error = Some("The new branch needs a name.".into());
+                    cx.notify();
+                    return;
+                }
+                (name, Some(chosen))
+            }
+            Setup::Branch => (chosen, None),
+            _ => {
+                // It's there already, as if made.
+                dialog.made = Some(chosen.clone());
+                (chosen, None)
+            }
+        };
         if ws.devcontainer && dialog.credentials.is_none() {
             dialog.credentials = Some(defaults);
             dialog.error = None;
@@ -1840,6 +1972,13 @@ impl Root {
                 cx,
                 Self::container_started,
             );
+        }
+        if let Some(folder) = dialog.made.clone() {
+            let place = ws.plain(&folder);
+            ws.add_run(folder, place, start, colors, cx);
+            self.save(cx);
+            self.close_new_run(window, cx);
+            return;
         }
         let (host, path) = (ws.host.clone(), ws.path.clone());
         let this = cx.entity().downgrade();
@@ -1910,12 +2049,9 @@ impl Root {
     /// those it takes before the field: Enter, Esc, Tab, and ↑ and ↓ for
     /// the branches. Whether it took `key`.
     fn dialog_key(&mut self, key: &str, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let count = self.new_run_choices().len();
         let Some(dialog) = self.new_run.as_mut() else {
             return false;
-        };
-        let count = match &dialog.branches {
-            Some(Ok(b)) => b.list.len(),
-            _ => 0,
         };
         if let Some(credentials) = dialog.credentials.as_mut() {
             if dialog.busy {
@@ -1946,7 +2082,11 @@ impl Root {
                 self.start_run(window, cx);
                 return true;
             }
-            "tab" if count > 0 => dialog.worktree = !dialog.worktree,
+            "tab" => {
+                let next = dialog.setup.next();
+                self.new_run_setup(next, cx);
+                return true;
+            }
             "up" if count > 0 => dialog.base = (dialog.base + count - 1) % count,
             "down" if count > 0 => dialog.base = (dialog.base + 1) % count,
             _ => return false,
@@ -1964,7 +2104,7 @@ impl Root {
         let Some(dialog) = self.new_run.as_mut() else {
             return;
         };
-        if dialog.worktree && dialog.credentials.is_none() {
+        if dialog.setup == new_run::Setup::NewBranch && dialog.credentials.is_none() {
             dialog.name.show(window, cx, |root: &mut Self, cx| {
                 if let Some(dialog) = root.new_run.as_mut() {
                     dialog.name.pull(cx);
@@ -3039,64 +3179,68 @@ impl Root {
                         .child(div().text_color(t.muted).text_size(px(12.)).child(note)),
                 )
         };
+        use new_run::{Fetch, Setup};
         let can_worktree = matches!(dialog.branches, Some(Ok(_)));
         let mut card = div()
             .w(px(520.))
             .flex()
             .flex_col()
-            .gap(px(12.))
+            .gap(px(10.))
             .p(px(18.))
             .bg(t.raised)
             .border_1()
             .border_color(t.border)
             .rounded(px(10.))
             .shadow_lg()
-            .child(dialog_title(t, &format!("New run in {}", ws.name)))
-            .child(
-                option(
-                    "new-worktree",
-                    dialog.worktree,
-                    "New worktree".into(),
-                    "A branch and folder of its own, beside the repository.".into(),
-                )
-                .when(can_worktree, |d| {
-                    d.on_click(cx.listener(|this, _, _, cx| {
-                        if let Some(d) = this.new_run.as_mut() {
-                            d.worktree = true;
-                        }
-                        cx.notify();
-                    }))
-                })
-                .when(!can_worktree, |d| d.opacity(0.5)),
-            )
-            .child(
-                option(
-                    "checkout",
-                    !dialog.worktree,
-                    "The checkout as it is".into(),
-                    if ws.devcontainer {
-                        "Shared with the runs already working there, in its container."
-                    } else {
-                        "Shared with the runs already working there."
-                    }
-                    .into(),
-                )
-                .on_click(cx.listener(|this, _, _, cx| {
-                    if let Some(d) = this.new_run.as_mut() {
-                        d.worktree = false;
-                    }
-                    cx.notify();
-                })),
+            .child(dialog_title(t, &format!("New run in {}", ws.name)));
+        let checkout_note = match ws.devcontainer {
+            true => "Shared with the runs already working there, in its container.",
+            false => "Shared with the runs already working there.",
+        };
+        for (setup, id, title, note) in [
+            (
+                Setup::NewBranch,
+                "new-worktree",
+                "New branch",
+                "A new worktree on a new branch, beside the repository.",
+            ),
+            (
+                Setup::Branch,
+                "existing-branch",
+                "A branch that exists",
+                "A new worktree on it: a local branch, or a remote's, which gets one tracking it.",
+            ),
+            (
+                Setup::Worktree,
+                "existing-worktree",
+                "A worktree that exists",
+                "One of the repository's that no run has open.",
+            ),
+            (
+                Setup::Checkout,
+                "checkout",
+                "The checkout as it is",
+                checkout_note,
+            ),
+        ] {
+            let usable = can_worktree || setup == Setup::Checkout;
+            card = card.child(
+                option(id, dialog.setup == setup, title.into(), note.into())
+                    .when(usable, |d| {
+                        d.on_click(cx.listener(move |this, _, _, cx| this.new_run_setup(setup, cx)))
+                    })
+                    .when(!usable, |d| d.opacity(0.5)),
             );
-        if dialog.worktree {
-            let label = |text: &str| {
+        }
+        if dialog.setup != Setup::Checkout {
+            let label = |text: String| {
                 div()
                     .text_size(px(12.))
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(t.muted)
-                    .child(text.to_string())
+                    .child(text)
             };
-            let mut bases = div()
+            let mut list = div()
                 .id("bases")
                 .max_h(px(150.))
                 .overflow_y_scroll()
@@ -3105,22 +3249,25 @@ impl Root {
                 .border_1()
                 .border_color(t.border)
                 .rounded(px(6.));
+            let note = |text: String, color| div().p(px(8.)).text_color(color).child(text);
+            let choices = self.new_run_choices();
             match &dialog.branches {
-                None => {
-                    bases = bases.child(
-                        div()
-                            .p(px(8.))
-                            .text_color(t.muted)
-                            .child("Loading branches…"),
-                    )
+                None => list = list.child(note("Loading branches…".into(), t.muted)),
+                Some(Err(e)) => list = list.child(note(e.clone(), t.error)),
+                Some(Ok(_)) if choices.is_empty() => {
+                    list = list.child(note(
+                        match dialog.setup {
+                            Setup::Worktree => "No worktree is free: each is open in a run.",
+                            _ => "No branch is free: each is in a worktree.",
+                        }
+                        .into(),
+                        t.muted,
+                    ))
                 }
-                Some(Err(e)) => {
-                    bases = bases.child(div().p(px(8.)).text_color(t.error).child(e.clone()))
-                }
-                Some(Ok(branches)) => {
-                    for (i, branch) in branches.list.iter().enumerate() {
+                Some(Ok(_)) => {
+                    for (i, choice) in choices.into_iter().enumerate() {
                         let on = i == dialog.base;
-                        bases = bases.child(
+                        list = list.child(
                             div()
                                 .id(SharedString::from(format!("base-{i}")))
                                 .px(px(10.))
@@ -3134,19 +3281,27 @@ impl Root {
                                     }
                                     cx.notify();
                                 }))
-                                .child(branch.clone()),
+                                .child(choice.label),
                         );
                     }
                 }
             }
-            card = card
-                .child(label("From"))
-                .child(bases)
-                .child(label("New branch"))
-                .child(dialog.name.view(30., &t));
+            let heading = match (dialog.setup, &dialog.fetch) {
+                (Setup::NewBranch, _) => "From".to_string(),
+                (Setup::Branch, Fetch::Running) => "Branch · fetching…".into(),
+                (Setup::Branch, Fetch::Failed(e)) => format!("Branch · couldn't fetch: {e}"),
+                (Setup::Branch, _) => "Branch".into(),
+                _ => "Worktree".into(),
+            };
+            card = card.child(label(heading)).child(list);
+            if dialog.setup == Setup::NewBranch {
+                card = card
+                    .child(label("New branch".into()))
+                    .child(dialog.name.view(30., &t));
+            }
         }
         card = card.child(self.new_run_agents(t, dialog.agent, cx));
-        if dialog.busy && ws.devcontainer && !dialog.worktree {
+        if dialog.busy && ws.devcontainer && !dialog.setup.worktree() {
             card = card.child(
                 div()
                     .text_color(t.muted)
@@ -3175,7 +3330,7 @@ impl Root {
                         div()
                             .text_color(t.faint)
                             .text_size(px(12.))
-                            .child("Enter starts · Esc cancels · ↑↓ base · Tab switches"),
+                            .child("Enter starts · Esc cancels · ↑↓ picks · Tab switches"),
                     )
                     .child(div().flex_1())
                     .child(button(t, "cancel", "Cancel", false).on_click(
@@ -3185,7 +3340,7 @@ impl Root {
                         button(
                             t,
                             "start",
-                            match (dialog.busy, ws.devcontainer && dialog.worktree) {
+                            match (dialog.busy, ws.devcontainer && dialog.setup.worktree()) {
                                 (true, _) => "Starting…",
                                 (false, true) => "Next ›",
                                 (false, false) => "Start run",
@@ -3238,7 +3393,11 @@ impl Root {
                     .text_size(px(12.))
                     .child(format!(
                         "{} gets a container of its own. What should it have of this machine's?",
-                        dialog.name.text.trim()
+                        match dialog.setup {
+                            new_run::Setup::NewBranch => dialog.name.text.trim().to_string(),
+                            _ => (self.new_run_choices().into_iter().nth(dialog.base))
+                                .map_or("The worktree".into(), |c| c.value),
+                        }
                     )),
             )
             .child(focused(
@@ -3333,9 +3492,10 @@ impl Root {
 
 impl Root {
     /// Asks before closing a run, or a whole workspace with `run` None:
-    /// whether its worktrees go too, with their uncommitted changes counted.
-    /// A remembered answer skips the question, but removal still asks when
-    /// a worktree has changes.
+    /// whether its worktrees go too, and their branches, with their
+    /// uncommitted changes counted and whether the branches are merged. A
+    /// remembered answer skips the question, but removal still asks when a
+    /// worktree has changes.
     fn ask_close(
         &mut self,
         ws: u64,
@@ -3343,17 +3503,29 @@ impl Root {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        use state::WorktreeClose;
         let Some(workspace) = self.workspaces.iter().find(|w| w.id == ws) else {
             return;
         };
-        let paths: Vec<String> = (workspace.runs.iter().map(|r| (r.id, &r.path)))
+        let host = workspace.host.clone();
+        let repo = workspace.path.clone();
+        let going: Vec<Going> = (workspace.runs.iter().map(|r| (r.id, &r.path)))
             .chain(workspace.pending.iter().map(|p| (p.id, &p.path)))
             .filter(|(id, path)| run.is_none_or(|r| r == *id) && **path != workspace.path)
-            .map(|(_, path)| path.clone())
+            .map(|(_, path)| Going {
+                path: path.clone(),
+                changes: None,
+                branch: host.read(cx).branch(path).map(|b| (b.to_string(), None)),
+            })
             .collect();
-        let quiet = !paths.is_empty() && self.close_removes_worktree == Some(true);
+        let remembered = self.close_worktree;
+        let quiet = !going.is_empty()
+            && matches!(
+                remembered,
+                Some(WorktreeClose::Remove | WorktreeClose::RemoveWithBranch)
+            );
         if workspace.runs.is_empty() && workspace.pending.is_empty()
-            || (!paths.is_empty() && self.close_removes_worktree == Some(false))
+            || (!going.is_empty() && remembered == Some(WorktreeClose::Keep))
         {
             // Nothing to lose, or keeping was remembered.
             self.closing = Some(Closing {
@@ -3361,31 +3533,45 @@ impl Root {
                 run,
                 worktrees: Vec::new(),
                 remove: false,
+                delete_branches: false,
+                force_branches: false,
                 remember: false,
                 quiet: true,
             });
             return self.finish_close(window, cx);
         }
-        let host = workspace.host.clone();
+        let asking: Vec<(String, Option<String>)> = (going.iter())
+            .map(|g| (g.path.clone(), g.branch.as_ref().map(|(b, _)| b.clone())))
+            .collect();
         self.closing = Some(Closing {
             ws,
             run,
-            worktrees: paths.iter().map(|p| (p.clone(), None)).collect(),
+            worktrees: going,
             remove: quiet,
+            delete_branches: remembered == Some(WorktreeClose::RemoveWithBranch),
+            force_branches: false,
             remember: false,
             quiet,
         });
         let this = cx.entity().downgrade();
-        for path in paths {
+        for (path, branch) in asking {
             let this = this.clone();
+            let that = this.clone();
+            let counted_path = path.clone();
             host.update(cx, |h, cx| {
                 h.dirty(
-                    path.clone(),
+                    path,
                     move |result, cx| {
-                        let _ = this.update(cx, |root, cx| root.counted(path, result, cx));
+                        let _ = this.update(cx, |root, cx| root.counted(counted_path, result, cx));
                     },
                     cx,
-                )
+                );
+                if let Some(branch) = branch {
+                    let name = branch.clone();
+                    h.branch_state(repo.clone(), branch, move |result, cx| {
+                        let _ = that.update(cx, |root, cx| root.merged(name, result, cx));
+                    });
+                }
             });
         }
         window.focus(&self.focus, cx);
@@ -3397,17 +3583,12 @@ impl Root {
         let Some(closing) = self.closing.as_mut() else {
             return;
         };
-        for (p, count) in closing.worktrees.iter_mut() {
-            if *p == path {
-                *count = Some(result.clone());
-            }
+        for going in closing.worktrees.iter_mut().filter(|g| g.path == path) {
+            going.changes = Some(result.clone());
         }
-        if closing.quiet && closing.worktrees.iter().all(|(_, c)| c.is_some()) {
-            if closing
-                .worktrees
-                .iter()
-                .all(|(_, c)| matches!(c, Some(Ok(0))))
-            {
+        if closing.quiet && closing.worktrees.iter().all(|g| g.changes.is_some()) {
+            if (closing.worktrees.iter()).all(|g| matches!(g.changes, Some(Ok(0)))) {
+                // A branch that isn't merged is kept, and the notice says so.
                 self.refocus = true;
                 self.finish_close_now(cx);
             } else {
@@ -3419,6 +3600,25 @@ impl Root {
         cx.notify();
     }
 
+    /// Whether a worktree's branch is merged, found.
+    fn merged(
+        &mut self,
+        branch: String,
+        result: Result<proto::BranchMerge, String>,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(closing) = self.closing.as_mut() else {
+            return;
+        };
+        for (_, merged) in (closing.worktrees.iter_mut())
+            .filter_map(|g| g.branch.as_mut())
+            .filter(|(b, _)| *b == branch)
+        {
+            *merged = Some(result.clone());
+        }
+        cx.notify();
+    }
+
     fn finish_close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.finish_close_now(cx);
         self.focus_active(window, cx);
@@ -3426,11 +3626,16 @@ impl Root {
 
     /// Closes what the close dialog was for, as answered.
     fn finish_close_now(&mut self, cx: &mut Context<Self>) {
+        use state::WorktreeClose;
         let Some(closing) = self.closing.take() else {
             return;
         };
         if closing.remember && !closing.worktrees.is_empty() {
-            self.close_removes_worktree = Some(closing.remove);
+            self.close_worktree = Some(match (closing.remove, closing.delete_branches) {
+                (false, _) => WorktreeClose::Keep,
+                (true, false) => WorktreeClose::Remove,
+                (true, true) => WorktreeClose::RemoveWithBranch,
+            });
         }
         let Some(index) = self.workspaces.iter().position(|w| w.id == closing.ws) else {
             return;
@@ -3439,8 +3644,20 @@ impl Root {
             Some(id) => vec![id],
             None => self.workspaces[index].runs.iter().map(|r| r.id).collect(),
         };
+        let removing = |path: &str| Removing {
+            worktree: closing.remove,
+            branch: (closing.remove && closing.delete_branches)
+                .then(|| closing.worktrees.iter().find(|g| g.path == path))
+                .flatten()
+                .and_then(|g| g.branch.as_ref())
+                .map(|(b, _)| (b.clone(), closing.force_branches)),
+        };
         for id in ids {
-            self.close_run(index, id, closing.remove, cx);
+            let ws = &self.workspaces[index];
+            let Some(path) = ws.runs.iter().find(|r| r.id == id).map(|r| r.path.clone()) else {
+                continue;
+            };
+            self.close_run(index, id, removing(&path), None, cx);
         }
         let ws = &mut self.workspaces[index];
         let dropped: Vec<_> = match closing.run {
@@ -3451,7 +3668,8 @@ impl Root {
         if closing.remove {
             let (host, checkout) = (ws.host.clone(), ws.path.clone());
             for p in dropped.into_iter().filter(|p| p.path != checkout) {
-                self.remove_worktree(&host, p.path, cx);
+                let removing = removing(&p.path);
+                self.remove_worktree(&host, &checkout, p.path, removing.branch, None, cx);
             }
         }
         if closing.run.is_none() {
@@ -3469,10 +3687,21 @@ impl Root {
     }
 
     /// Ends a run: its terminals and agent, its container if no other run
-    /// shares it, and its worktree if asked.
-    fn close_run(&mut self, index: usize, id: u32, remove_worktree: bool, cx: &mut Context<Self>) {
+    /// shares it, and its worktree and branch if asked. `done` hears how it
+    /// went, once its worktree and branch are gone.
+    pub(super) fn close_run(
+        &mut self,
+        index: usize,
+        id: u32,
+        removing: Removing,
+        done: Option<Done>,
+        cx: &mut Context<Self>,
+    ) {
         let ws = &mut self.workspaces[index];
         let Some(at) = ws.runs.iter().position(|r| r.id == id) else {
+            if let Some(done) = done {
+                cx.defer(|cx| done(Err("the run had closed already".into()), cx));
+            }
             return;
         };
         let run = ws.runs.remove(at);
@@ -3512,9 +3741,10 @@ impl Root {
             let file = run.file_path(path);
             state::forget_unsaved(&state::unsaved_key(&target, &file));
         }
-        let worktree = (remove_worktree && run.path != checkout).then(|| run.path.clone());
-        match container {
-            Some(container) => {
+        let worktree = (removing.worktree && run.path != checkout).then(|| run.path.clone());
+        let branch = removing.branch;
+        match (container, worktree) {
+            (Some(container), worktree) => {
                 run.place.host.update(cx, |h, _| h.stop());
                 let this = cx.entity().downgrade();
                 let host2 = host.clone();
@@ -3524,13 +3754,18 @@ impl Root {
                         move |result, cx| {
                             let _ = this.update(cx, |root, cx| {
                                 if let Err(e) = result {
-                                    root.notice =
-                                        Some(format!("The run's container wasn't removed: {e}"));
+                                    root.tell(format!("The run's container wasn't removed: {e}"));
                                 }
                                 // Its folder is free once nothing in the
                                 // container holds it.
-                                if let Some(path) = worktree {
-                                    root.remove_worktree(&host2, path, cx);
+                                match worktree {
+                                    Some(path) => root
+                                        .remove_worktree(&host2, &checkout, path, branch, done, cx),
+                                    None => {
+                                        if let Some(done) = done {
+                                            done(Ok("Closed the run.".into()), cx);
+                                        }
+                                    }
                                 }
                                 cx.notify();
                             });
@@ -3539,31 +3774,95 @@ impl Root {
                     )
                 });
             }
-            None => {
-                if let Some(path) = worktree {
-                    self.remove_worktree(&host, path, cx);
+            (None, Some(path)) => self.remove_worktree(&host, &checkout, path, branch, done, cx),
+            (None, None) => {
+                if let Some(done) = done {
+                    cx.defer(|cx| done(Ok("Closed the run.".into()), cx));
                 }
             }
         }
         self.drop_unused_hosts(cx);
     }
 
-    fn remove_worktree(&mut self, host: &Entity<Host>, path: String, cx: &mut Context<Self>) {
+    /// Removes the worktree at `path`, then deletes `branch` from the
+    /// repository at `repo` if asked: only if merged, unless forced. What's
+    /// deleted, or kept, or failed shows in the notice, and `done` hears it.
+    fn remove_worktree(
+        &mut self,
+        host: &Entity<Host>,
+        repo: &str,
+        path: String,
+        branch: Option<(String, bool)>,
+        done: Option<Done>,
+        cx: &mut Context<Self>,
+    ) {
         let this = cx.entity().downgrade();
+        let (host2, repo) = (host.clone(), repo.to_string());
         let name = path.clone();
         host.update(cx, |h, cx| {
             h.remove_worktree(
                 path,
                 move |result, cx| {
+                    let removed = format!("Removed the worktree {name}.");
                     if let Err(e) = result {
+                        let e = format!("{name} wasn't removed: {e}");
                         let _ = this.update(cx, |root, cx| {
-                            root.notice = Some(format!("{name} wasn't removed: {e}"));
+                            root.tell(e.clone());
                             cx.notify();
                         });
+                        return done.map_or((), |done| done(Err(e), cx));
                     }
+                    let Some((branch, force)) = branch else {
+                        return done.map_or((), |done| done(Ok(removed), cx));
+                    };
+                    host2.update(cx, |h, cx| {
+                        let b = branch.clone();
+                        h.delete_branch(
+                            repo,
+                            branch,
+                            force,
+                            move |result, cx| {
+                                let (told, answer) = match result {
+                                    Ok(tip) => {
+                                        let short = &tip[..tip.len().min(12)];
+                                        (
+                                            format!(
+                                                "Deleted the branch {b}, which was at {short}: \
+                                                 `git branch {b} {short}` brings it back."
+                                            ),
+                                            format!(
+                                                "{removed} Deleted the branch {b}, which was at \
+                                                 {tip}: `git branch {b} {tip}` brings it back."
+                                            ),
+                                        )
+                                    }
+                                    Err(e) => (
+                                        format!("Kept the branch {b}: {e}."),
+                                        format!("{removed} Kept the branch {b}: {e}."),
+                                    ),
+                                };
+                                let _ = this.update(cx, |root, cx| {
+                                    root.tell(told);
+                                    cx.notify();
+                                });
+                                if let Some(done) = done {
+                                    done(Ok(answer), cx);
+                                }
+                            },
+                            cx,
+                        )
+                    });
                 },
                 cx,
             )
+        });
+    }
+
+    /// Adds to the notice, after what it says already.
+    pub(super) fn tell(&mut self, text: String) {
+        self.notice = Some(match self.notice.take() {
+            Some(notice) => format!("{notice} {text}"),
+            None => text,
         });
     }
 
@@ -3599,6 +3898,9 @@ impl Root {
             "enter" => return self.finish_close(window, cx),
             "up" | "down" | "tab" if ask => closing.remove = !closing.remove,
             "space" if ask => closing.remember = !closing.remember,
+            "b" if ask && closing.remove && has_branches(closing) => {
+                closing.delete_branches = !closing.delete_branches
+            }
             _ => {}
         }
         cx.notify();
@@ -3753,9 +4055,9 @@ impl Root {
                 })
             };
             let changes: Vec<String> = (closing.worktrees.iter())
-                .map(|(path, count)| {
-                    let name = path.rsplit('/').next().unwrap_or(path);
-                    match count {
+                .map(|g| {
+                    let name = g.path.rsplit('/').next().unwrap_or(&g.path);
+                    match &g.changes {
                         None => format!("{name}: counting changes…"),
                         Some(Ok(0)) => format!("{name}: no uncommitted changes"),
                         Some(Ok(1)) => format!("{name}: 1 uncommitted change"),
@@ -3764,10 +4066,7 @@ impl Root {
                     }
                 })
                 .collect();
-            let losing = closing
-                .worktrees
-                .iter()
-                .any(|(_, c)| !matches!(c, Some(Ok(0))));
+            let losing = (closing.worktrees.iter()).any(|g| !matches!(g.changes, Some(Ok(0))));
             let several = closing.worktrees.len() > 1;
             card = card
                 .child(
@@ -3796,7 +4095,7 @@ impl Root {
                         } else {
                             "Remove the worktree"
                         },
-                        "The folder goes, with any uncommitted changes. The branch stays.",
+                        "The folder goes, with any uncommitted changes.",
                     )
                     .on_click(pick(true)),
                 )
@@ -3811,32 +4110,22 @@ impl Root {
                             t.muted
                         })
                         .children(changes.into_iter().map(|c| div().child(c))),
-                )
-                .child(
-                    div()
-                        .id("remember")
-                        .flex()
-                        .items_center()
-                        .gap(px(8.))
-                        .cursor_pointer()
-                        .text_size(px(12.))
-                        .text_color(t.text)
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            if let Some(c) = this.closing.as_mut() {
-                                c.remember = !c.remember;
-                            }
-                            cx.notify();
-                        }))
-                        .child(
-                            div()
-                                .size(px(10.))
-                                .rounded(px(2.))
-                                .border_1()
-                                .border_color(if closing.remember { t.accent } else { t.muted })
-                                .when(closing.remember, |d| d.bg(t.accent)),
-                        )
-                        .child("Remember this decision"),
                 );
+            if closing.remove && has_branches(closing) {
+                card = card.child(self.branches_part(t, closing, cx));
+            }
+            card = card.child(checkbox(
+                t,
+                "remember",
+                closing.remember,
+                "Remember this decision",
+                cx.listener(|this, _, _, cx| {
+                    if let Some(c) = this.closing.as_mut() {
+                        c.remember = !c.remember;
+                    }
+                    cx.notify();
+                }),
+            ));
         }
         card = card.child(
             div()
@@ -3847,7 +4136,7 @@ impl Root {
                     if closing.worktrees.is_empty() {
                         "Enter closes · Esc cancels"
                     } else {
-                        "Enter closes · ↑↓ switches · Space remembers · Esc cancels"
+                        "Enter closes · ↑↓ switches · B branches · Space remembers · Esc cancels"
                     },
                 ))
                 .child(div().flex_1())
@@ -3867,6 +4156,120 @@ impl Root {
         );
         Some(overlay(card))
     }
+}
+
+impl Root {
+    /// The close dialog's branches, for worktrees being removed: whether
+    /// they go too, each one's merged state, and whether those not merged
+    /// go anyway.
+    fn branches_part(&self, t: &Theme, closing: &Closing, cx: &mut Context<Self>) -> Div {
+        let branches: Vec<_> = (closing.worktrees.iter())
+            .filter_map(|g| g.branch.as_ref())
+            .collect();
+        let unmerged = |m: &Option<Result<proto::BranchMerge, String>>| matches!(m, Some(Ok(m)) if m.into.is_none());
+        let any_unmerged = branches.iter().any(|(_, m)| unmerged(m));
+        let label = match branches.as_slice() {
+            [(b, _)] => format!("Delete the local branch {b} too"),
+            _ => "Delete their local branches too".to_string(),
+        };
+        let lines = branches.iter().map(|(b, m)| {
+            let (text, color) = match m {
+                None => (format!("{b}: checking whether it's merged…"), t.muted),
+                Some(Ok(m)) => match &m.into {
+                    Some(into) => (format!("{b}: merged into {into}"), t.muted),
+                    None if closing.force_branches => (
+                        format!("{b}: not merged, its {} commits lost", m.ahead),
+                        t.error,
+                    ),
+                    None => (
+                        format!("{b}: not merged ({} commits), so it's kept", m.ahead),
+                        t.input,
+                    ),
+                },
+                Some(Err(e)) => (
+                    format!("{b}: kept, as it couldn't be checked ({e})"),
+                    t.input,
+                ),
+            };
+            div().text_color(color).child(text)
+        });
+        let mut part = div()
+            .flex()
+            .flex_col()
+            .gap(px(6.))
+            .pl(px(20.))
+            .child(checkbox(
+                t,
+                "delete-branches",
+                closing.delete_branches,
+                &label,
+                cx.listener(|this, _, _, cx| {
+                    if let Some(c) = this.closing.as_mut() {
+                        c.delete_branches = !c.delete_branches;
+                    }
+                    cx.notify();
+                }),
+            ));
+        if closing.delete_branches {
+            part = part.child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .pl(px(18.))
+                    .text_size(px(12.))
+                    .children(lines),
+            );
+            if any_unmerged {
+                part = part.child(checkbox(
+                    t,
+                    "force-branches",
+                    closing.force_branches,
+                    "Delete them anyway, though not merged",
+                    cx.listener(|this, _, _, cx| {
+                        if let Some(c) = this.closing.as_mut() {
+                            c.force_branches = !c.force_branches;
+                        }
+                        cx.notify();
+                    }),
+                ));
+            }
+        }
+        part
+    }
+}
+
+/// Some worktree the close dialog is for has a branch checked out.
+fn has_branches(closing: &Closing) -> bool {
+    closing.worktrees.iter().any(|g| g.branch.is_some())
+}
+
+/// A small box to tick, with its label, as the close dialog's.
+fn checkbox(
+    t: &Theme,
+    id: &'static str,
+    on: bool,
+    label: &str,
+    toggle: impl Fn(&gpui::ClickEvent, &mut Window, &mut App) + 'static,
+) -> Stateful<Div> {
+    div()
+        .id(id)
+        .flex()
+        .items_center()
+        .gap(px(8.))
+        .cursor_pointer()
+        .text_size(px(12.))
+        .text_color(t.text)
+        .on_click(toggle)
+        .child(
+            div()
+                .flex_none()
+                .size(px(10.))
+                .rounded(px(2.))
+                .border_1()
+                .border_color(if on { t.accent } else { t.muted })
+                .when(on, |d| d.bg(t.accent)),
+        )
+        .child(label.to_string())
 }
 
 /// A small "×" that closes something, without selecting what it sits on.

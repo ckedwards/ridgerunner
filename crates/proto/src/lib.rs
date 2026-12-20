@@ -175,16 +175,37 @@ pub enum Request {
         id: String,
     },
     /// The local branches of the repository holding `path`, most recently
-    /// committed first, and the one checked out there.
+    /// committed first, and the one checked out there; its remotes'
+    /// branches; and its worktrees.
     Branches {
         path: String,
     },
-    /// A new worktree for the repository holding `path`, on a new branch
-    /// from `base`, beside the repository in `<repo>.worktrees/`, locked.
+    /// Fetches every remote of the repository holding `path`, pruning
+    /// branches gone from them, so a new run can start on one.
+    Fetch {
+        path: String,
+    },
+    /// A new worktree for the repository holding `path`, beside it in
+    /// `<repo>.worktrees/`, locked: on a new branch `branch` from `base`; or,
+    /// with no `base`, on the branch `branch` that exists, a local one or a
+    /// remote's such as `origin/fix`, which gets a local branch tracking it.
     WorktreeAdd {
         path: String,
         branch: String,
-        base: String,
+        base: Option<String>,
+    },
+    /// Whether `branch`, of the repository holding `path`, is merged, so
+    /// deleting it loses nothing.
+    BranchState {
+        path: String,
+        branch: String,
+    },
+    /// Deletes the local `branch` of the repository holding `path`: only if
+    /// it's merged, unless `force`.
+    BranchDelete {
+        path: String,
+        branch: String,
+        force: bool,
     },
     /// From `ridged hook`, which an agent's hooks run: what the agent in
     /// that session is doing now.
@@ -368,7 +389,28 @@ pub enum Event {
         path: String,
         current: Option<String>,
         branches: Vec<String>,
+        /// The remotes' branches, as `origin/fix`, most recently committed
+        /// first, without their `HEAD`s.
+        remote: Vec<String>,
+        worktrees: Vec<Worktree>,
         error: Option<String>,
+    },
+    /// A [`Request::Fetch`] done, or what git said on failing.
+    Fetched {
+        path: String,
+        result: Result<(), String>,
+    },
+    BranchState {
+        path: String,
+        branch: String,
+        result: Result<BranchMerge, String>,
+    },
+    /// A [`Request::BranchDelete`] done, with the commit the branch was
+    /// at, to make it again; or refused.
+    BranchDeleted {
+        path: String,
+        branch: String,
+        result: Result<String, String>,
     },
     DevcontainerUp {
         path: String,
@@ -640,6 +682,29 @@ pub struct PullRequest {
     pub checks: (u32, u32, u32),
     /// The branch it merges into: in a stack, the one below.
     pub base: String,
+}
+
+/// A worktree of a repository, as `git worktree list` gives it.
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
+pub struct Worktree {
+    pub path: String,
+    /// None when detached.
+    pub branch: Option<String>,
+    /// The repository's own checkout, not a worktree added to it.
+    pub main: bool,
+}
+
+/// Whether a branch is merged, and if not, what deleting it would lose.
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
+pub struct BranchMerge {
+    /// What it's merged into, as said to the user: `main`, `origin/main`, or
+    /// `pull request #12` for one merged on GitHub, as a squash merge is.
+    /// None when it isn't merged.
+    pub into: Option<String>,
+    /// Its commits in no copy of the trunk, when it isn't merged.
+    pub ahead: usize,
+    /// The commit it's at.
+    pub tip: String,
 }
 
 /// A file's text, as read.

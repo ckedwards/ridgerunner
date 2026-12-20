@@ -20,10 +20,12 @@ pub struct State {
     /// Places added before, most recent first, as typed in the field.
     #[serde(default)]
     pub recent: Vec<String>,
-    /// What closing a run does with its worktree, when remembered: remove it
-    /// (true) or keep it.
+    /// What closing a run does with its worktree, when remembered.
     #[serde(default)]
-    pub close_removes_worktree: Option<bool>,
+    pub close_worktree: Option<WorktreeClose>,
+    /// How far the agent's tools reach into the workspace's runs.
+    #[serde(default)]
+    pub agent_runs: AgentRuns,
     /// Sounds for runs that need you or finish; on unless turned off here,
     /// until settings can.
     #[serde(default = "on")]
@@ -52,6 +54,28 @@ pub struct State {
     pub default_agent: Option<crate::workspace::AgentKind>,
 }
 
+/// What closing a run does with its worktree, when the answer is
+/// remembered.
+#[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Debug)]
+#[serde(rename_all = "snake_case")]
+pub enum WorktreeClose {
+    Keep,
+    Remove,
+    /// Removes it, and deletes its branch when that's merged.
+    RemoveWithBranch,
+}
+
+/// What the agent may do to the workspace's runs, through `start_run` and
+/// `close_run`: Claude Code asks before each call either way.
+#[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Debug, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum AgentRuns {
+    Off,
+    Start,
+    #[default]
+    StartAndClose,
+}
+
 /// As at a first launch: what the settings start from.
 impl Default for State {
     fn default() -> Self {
@@ -59,7 +83,8 @@ impl Default for State {
             workspaces: Vec::new(),
             active: 0,
             recent: Vec::new(),
-            close_removes_worktree: None,
+            close_worktree: None,
+            agent_runs: AgentRuns::default(),
             sounds: true,
             theme: Pair::House,
             appearance: Appearance::System,
@@ -560,7 +585,8 @@ mod tests {
             assert_eq!(state.theme, Pair::House);
             assert_eq!(state.appearance, Appearance::System);
             assert_eq!(state.container, Credentials::default());
-            assert_eq!(state.close_removes_worktree, None);
+            assert_eq!(state.close_worktree, None);
+            assert_eq!(state.agent_runs, AgentRuns::StartAndClose);
             assert_eq!(state.agent, AgentPane::Sidebar);
         }
     }

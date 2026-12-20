@@ -497,3 +497,35 @@ are from GitHub's docs, untried.
       the old agent's process ends (`ps`), the new one starts fresh, and the switch survives a
       restart.
 
+## Closing runs, their worktrees and branches
+
+- [ ] **The close dialog's branch box:** picking Remove shows "Delete the local branch … too"
+      under it; B or a click ticks it; each branch says whether it's merged and into what,
+      or how many commits it holds; an unmerged one brings "Delete them anyway", and the line
+      turns red once that's ticked.
+- [ ] **The notice** after a close names each branch deleted, with its commit and the
+      `git branch` command to make it again, and each kept, with why. The command works.
+- [ ] **A squash-merged pull request** counts as merged: the branch's tip is the pull request's
+      head on GitHub. Untried: the tests have no GitHub remote.
+- [ ] **Remove + branch remembered** closes without asking when nothing is uncommitted, keeping
+      an unmerged branch and saying so in the notice.
+- [ ] **Settings' two rows,** "Closing a run's worktree" with its four choices and "Runs by the
+      agent" with its three, fit the dialog and work with the keys.
+- [ ] **The agent closing its own run** with `close_run`: Claude Code shows the answer before
+      its session ends, and the notice says what was removed.
+- [ ] **The agent closing another run** by its branch or folder, and each refusal: uncommitted
+      changes, unsaved edits, an unmerged branch, the checkout's worktree, and the setting at
+      Start or Off.
+
+## Starting a run on what exists
+
+- [ ] **The new-run dialog's four setups:** Tab goes through them; ↑↓ pick in each list; the
+      field shows only for New branch.
+- [ ] **A branch that exists:** picking it first fetches the remotes ("fetching…" by the
+      heading), then lists local branches in no worktree and remotes' branches without a local
+      one; a remote's branch starts a run on a local branch tracking it.
+- [ ] **A fetch that would ask for a password** fails and says so, rather than hanging.
+- [ ] **A worktree that exists:** only those no run has open are listed; starting one opens a
+      run there. In a devcontainer workspace, both setups go to the credentials page.
+- [ ] **`start_run` with `existing_branch` and `worktree`,** and its refusals: a worktree open
+      in a run, a path that isn't one of the repository's worktrees, and the setting at Off.
