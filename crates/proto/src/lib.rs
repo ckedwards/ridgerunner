@@ -71,6 +71,9 @@ pub enum Request {
     Probe {
         path: String,
     },
+    /// Which of the agents the app can start are installed here: found by
+    /// the user's login shell, which starts them.
+    Agents,
     /// Builds and starts the devcontainer of the folder at `path`, a checkout
     /// or a worktree, or finds the one running: through the `devcontainer`
     /// CLI, with the main repository's git directory mounted at its own path.
@@ -179,7 +182,9 @@ pub enum Request {
     /// that session is doing now.
     AgentState {
         session: String,
-        state: AgentState,
+        /// None when the hook only names the conversation, as Copilot's
+        /// `sessionStart` does.
+        state: Option<AgentState>,
         /// The agent's conversation, as its hook input names it, for
         /// resuming it after a restart.
         conversation: Option<String>,
@@ -325,6 +330,11 @@ pub enum Event {
     PtyMissing {
         session: String,
     },
+    /// What `Request::Agents` found: the commands of those installed, such
+    /// as `claude`.
+    Agents {
+        installed: Vec<String>,
+    },
     /// What `Request::Probe` found: the path made absolute, or why not.
     Probed {
         path: String,
@@ -414,10 +424,10 @@ pub enum Event {
         branch: String,
         result: Result<String, String>,
     },
-    /// An agent's hooks reported a new state.
+    /// An agent's hooks reported a new state, or only its conversation.
     AgentState {
         session: String,
-        state: AgentState,
+        state: Option<AgentState>,
         conversation: Option<String>,
     },
     /// The agent in that session moved into the worktree at `worktree`,

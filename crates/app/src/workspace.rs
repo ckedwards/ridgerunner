@@ -14,6 +14,53 @@ use serde::{Deserialize, Serialize};
 use std::time::Instant;
 use term::{Colors, TerminalView};
 
+/// The coding agent a run has. Each needs its own way to resume, so a run
+/// keeps which it is, and switching ends its conversation: there's no
+/// handing one over.
+#[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Debug, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum AgentKind {
+    #[default]
+    Claude,
+    Copilot,
+}
+
+impl AgentKind {
+    pub const ALL: [AgentKind; 2] = [AgentKind::Claude, AgentKind::Copilot];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            AgentKind::Claude => "Claude Code",
+            AgentKind::Copilot => "GitHub Copilot",
+        }
+    }
+
+    /// The command that starts it.
+    pub fn command_name(self) -> &'static str {
+        match self {
+            AgentKind::Claude => "claude",
+            AgentKind::Copilot => "copilot",
+        }
+    }
+
+    /// What it's called in the agent's bar.
+    pub fn short(self) -> &'static str {
+        match self {
+            AgentKind::Claude => "Claude",
+            AgentKind::Copilot => "Copilot",
+        }
+    }
+
+    /// The command the agent sidebar runs for this agent, in conversation
+    /// `id`, beginning with `prompt` when it's new.
+    pub fn command(self, id: &str, prompt: Option<&str>) -> String {
+        match self {
+            AgentKind::Claude => agent_command(id, prompt),
+            AgentKind::Copilot => copilot_command(id, prompt),
+        }
+    }
+}
+
 /// The command the agent sidebar runs, in the user's login shell: Claude
 /// Code, with hooks that report its state to `ridged`, which put
 /// `RIDGED` and `RIDGE_SESSION` in the session's environment. The hooks
@@ -38,6 +85,58 @@ pub fn agent_command(id: &str, prompt: Option<&str>) -> String {
         r#"if [ -e "${{CLAUDE_CONFIG_DIR:-$HOME/.claude}}"/projects/*/{id}.jsonl ]; then exec claude --resume {id} {settings}; else exec claude --session-id {id} {settings}{first}; fi"#
     );
     format!("sh -c {}", quote(&script))
+}
+
+/// The command the agent sidebar runs for GitHub Copilot's CLI, as
+/// [`agent_command`] does for Claude Code.
+///
+/// Copilot takes no session id of the caller's choosing for a new session,
+/// so `id` is only resumed once Copilot has it: a new run's is one it has
+/// never seen, its `sessionStart` hook reports the one it chose, and the
+/// app keeps that ([`crate::window`]'s `conversation_changed`). Copilot
+/// keeps each session in `session-state/<id>/` of its config folder.
+///
+/// Copilot reads hooks only from files, so the command writes the app's to
+/// `hooks/ridgerunner.json` there before it starts; outside a session they
+/// do nothing, as Claude Code's do. The browser tools come from
+/// `--additional-mcp-config`, for this session only.
+pub fn copilot_command(id: &str, prompt: Option<&str>) -> String {
+    let mcp = format!("--additional-mcp-config {}", quote(COPILOT_MCP_CONFIG));
+    let first = prompt.map_or(String::new(), |p| format!(" --interactive={}", quote(p)));
+    let hooks = quote(&copilot_hooks());
+    let script = format!(
+        r#"h="${{COPILOT_HOME:-$HOME/.copilot}}"; mkdir -p "$h/hooks" && printf '%s\n' {hooks} > "$h/hooks/ridgerunner.json"; if [ -d "$h/session-state/{id}" ]; then exec copilot --resume={id} {mcp}; else exec copilot {mcp}{first}; fi"#
+    );
+    format!("sh -c {}", quote(&script))
+}
+
+/// Copilot's form of [`MCP_CONFIG`].
+const COPILOT_MCP_CONFIG: &str = r#"{"mcpServers":{"ridgerunner":{"type":"local","command":"sh","args":["-c","exec \"${RIDGED:-ridged}\" mcp"],"tools":["*"]}}}"#;
+
+/// Copilot's hooks file, which reports its state to `ridged` as Claude
+/// Code's hooks do. `start` names the session Copilot chose; `notify` is
+/// a permission prompt or a question, or nothing to the app. Copilot has no
+/// hook for changing folder, so a run doesn't follow it into a worktree.
+fn copilot_hooks() -> String {
+    let hook = |word: &str| {
+        format!(
+            r#"[{{"type":"command","bash":"\"${{RIDGED:-true}}\" hook {word}","timeoutSec":5}}]"#
+        )
+    };
+    let events = [
+        ("sessionStart", hook("start")),
+        ("userPromptSubmitted", hook("working")),
+        ("preToolUse", hook("tool")),
+        ("postToolUse", hook("working")),
+        ("postToolUseFailure", hook("working")),
+        ("notification", hook("notify")),
+        ("agentStop", hook("done")),
+    ];
+    let hooks: Vec<String> = events
+        .iter()
+        .map(|(event, entry)| format!(r#""{event}":{entry}"#))
+        .collect();
+    format!(r#"{{"version":1,"hooks":{{{}}}}}"#, hooks.join(","))
 }
 
 /// The agent's browser tools: `ridged mcp`, in its session, which relays
@@ -91,6 +190,8 @@ fn hooks() -> String {
 #[derive(Clone, Default)]
 pub struct Start {
     pub prompt: Option<String>,
+    /// Which agent the run has.
+    pub agent: AgentKind,
     /// The run shown before stays shown.
     pub quiet: bool,
 }
@@ -208,6 +309,8 @@ pub struct Run {
     pub path: String,
     pub place: Place,
     pub agent: Terminal,
+    /// Which agent it is.
+    pub kind: AgentKind,
     /// The agent's conversation, to resume it by.
     pub conversation: String,
     /// The files tab, first among the run's tabs.
@@ -457,7 +560,16 @@ impl Workspace {
             .max()
             .map_or(1, |id| id + 1);
         let shown = self.run().map(|r| r.id);
-        self.open_run(id, path, place, None, start.prompt.as_deref(), colors, cx);
+        self.open_run(
+            id,
+            path,
+            place,
+            None,
+            start.agent,
+            start.prompt.as_deref(),
+            colors,
+            cx,
+        );
         if let Some(at) = (shown.filter(|_| start.quiet))
             .and_then(|shown| self.runs.iter().position(|r| r.id == shown))
         {
@@ -468,18 +580,21 @@ impl Workspace {
     /// A run under the id that names its sessions: a new one, with its agent
     /// and the files tab shown, or a saved one, with its tabs, attaching to
     /// the sessions `ridged` kept. Those it lost start when the run is shown.
-    /// A new run's agent begins with `prompt`, when given.
+    /// A new run's agent is `kind`, and begins with `prompt`, when given; a
+    /// saved one's is the one it had.
     pub fn open_run(
         &mut self,
         id: u32,
         path: String,
         place: Place,
         saved: Option<SavedRun>,
+        kind: AgentKind,
         prompt: Option<&str>,
         colors: Colors,
         cx: &mut App,
     ) {
         let restoring = saved.is_some();
+        let kind = saved.as_ref().map_or(kind, |s| s.agent);
         let conversation = (saved.as_ref())
             .and_then(|s| s.conversation.clone())
             .unwrap_or_else(new_conversation);
@@ -492,7 +607,7 @@ impl Workspace {
             &self.path,
             id,
             "agent",
-            Some(agent_command(&conversation, prompt)),
+            Some(kind.command(&conversation, prompt)),
             restoring,
             colors,
             cx,
@@ -512,6 +627,7 @@ impl Workspace {
             path,
             place,
             agent,
+            kind,
             conversation,
             changes,
             showing_changes: false,
@@ -942,6 +1058,27 @@ impl Run {
         file_root(&self.path, path)
     }
 
+    /// Gives the run another agent, in a new conversation: the one it had
+    /// ends, as there's no handing it over. The session keeps its name, so
+    /// the run's tools and the app find the new agent as they did the old.
+    pub fn switch_agent(&mut self, workspace: &str, kind: AgentKind, colors: Colors, cx: &mut App) {
+        let session = self.agent.session.clone();
+        (self.place.host).update(cx, |host, _| host.close_session(&session));
+        self.kind = kind;
+        self.conversation = new_conversation();
+        let command = kind.command(&self.conversation, None);
+        self.agent = open(
+            &self.place,
+            workspace,
+            self.id,
+            "agent",
+            Some(command),
+            false,
+            colors,
+            cx,
+        );
+    }
+
     fn add_shell(&mut self, workspace: &str, colors: Colors, cx: &mut App) {
         self.open_shell(workspace, self.next_shell, false, colors, cx);
         self.active_tab = self.tabs.len() - 1;
@@ -987,6 +1124,7 @@ impl Run {
                 .then(|| self.place.cwd.clone()),
             container: self.place.container.as_ref().map(|(_, c)| *c),
             conversation: Some(self.conversation.clone()),
+            agent: self.kind,
             tabs: (self.tabs.iter())
                 .filter_map(|t| {
                     let tab = match t {
@@ -1183,5 +1321,63 @@ mod tests {
             assert!(!resumed.contains("second line"), "{shell}: {resumed}");
         }
         std::fs::remove_dir_all(&config).unwrap();
+    }
+
+    /// Copilot's command through `sh`, with a `copilot` that prints its
+    /// arguments, and `COPILOT_HOME` at `home`.
+    fn run_copilot(home: &std::path::Path, prompt: Option<&str>) -> String {
+        let bin = home.join("bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        let fake = bin.join("copilot");
+        std::fs::write(&fake, "#!/bin/sh\nprintf '%s\\n' \"$@\"\n").unwrap();
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let out = std::process::Command::new("sh")
+            .arg("-c")
+            .arg(copilot_command("5678-ef", prompt))
+            .env("PATH", format!("{}:/usr/bin:/bin", bin.display()))
+            .env("COPILOT_HOME", home)
+            .output()
+            .unwrap();
+        String::from_utf8(out.stdout).unwrap()
+    }
+
+    #[test]
+    fn copilot_starts_new_writes_its_hooks_and_resumes_what_it_has() {
+        let home = std::env::temp_dir().join(format!("ridge-copilot-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&home);
+        let new = run_copilot(&home, None);
+        let mut args = new.lines();
+        assert_eq!(args.next(), Some("--additional-mcp-config"));
+        let mcp: serde_json::Value = serde_json::from_str(args.next().unwrap()).unwrap();
+        assert_eq!(
+            mcp["mcpServers"]["ridgerunner"]["args"][1],
+            r#"exec "${RIDGED:-ridged}" mcp"#
+        );
+        assert_eq!(args.next(), None, "{new}");
+        // The hooks file is JSON Copilot reads, reporting to `ridged`.
+        let hooks = std::fs::read_to_string(home.join("hooks/ridgerunner.json")).unwrap();
+        let hooks: serde_json::Value = serde_json::from_str(&hooks).unwrap();
+        assert_eq!(hooks["version"], 1);
+        assert_eq!(
+            hooks["hooks"]["agentStop"][0]["bash"],
+            r#""${RIDGED:-true}" hook done"#
+        );
+        assert_eq!(
+            hooks["hooks"]["sessionStart"][0]["bash"],
+            r#""${RIDGED:-true}" hook start"#
+        );
+        // A first prompt arrives whole, whatever it holds.
+        let prompt = "-x it's \"$HOME\" `id`\nand a second line";
+        let prompted = run_copilot(&home, Some(prompt));
+        assert!(
+            prompted.ends_with(&format!("\n--interactive={prompt}\n")),
+            "{prompted}"
+        );
+        std::fs::create_dir_all(home.join("session-state/5678-ef")).unwrap();
+        let resumed = run_copilot(&home, Some(prompt));
+        assert!(resumed.starts_with("--resume=5678-ef\n"), "{resumed}");
+        assert!(!resumed.contains("second line"), "{resumed}");
+        std::fs::remove_dir_all(&home).unwrap();
     }
 }

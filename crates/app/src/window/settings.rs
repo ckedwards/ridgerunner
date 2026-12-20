@@ -20,9 +20,10 @@ const CLAUDE: usize = 2;
 const SSH_AGENT: usize = 3;
 const GH: usize = 4;
 const WORKTREE: usize = 5;
+const AGENT: usize = 6;
 
 /// General's rows, in order, for the keys.
-const GENERAL: [usize; 6] = [SOUNDS, SCROLLBACK, CLAUDE, SSH_AGENT, GH, WORKTREE];
+const GENERAL: [usize; 7] = [AGENT, SOUNDS, SCROLLBACK, CLAUDE, SSH_AGENT, GH, WORKTREE];
 
 /// The grid's cells: a pair to a row, dark then light.
 const CELLS: usize = Pair::ALL.len() * 2;
@@ -172,6 +173,7 @@ impl Root {
             SSH_AGENT => self.container_defaults.ssh_agent = !self.container_defaults.ssh_agent,
             GH => self.container_defaults.gh = !self.container_defaults.gh,
             WORKTREE => self.close_removes_worktree = WORKTREES[index % WORKTREES.len()],
+            AGENT => self.default_agent = Some(AgentKind::ALL[index % AgentKind::ALL.len()]),
             _ => {}
         }
         if let Some(settings) = &mut self.settings {
@@ -197,6 +199,11 @@ impl Root {
                     .iter()
                     .position(|w| *w == self.close_removes_worktree);
                 moved(at.unwrap_or(0), 3)
+            }
+            AGENT => {
+                let on = self.default_agent.unwrap_or_default();
+                let at = AgentKind::ALL.iter().position(|k| *k == on);
+                moved(at.unwrap_or(0), AgentKind::ALL.len())
             }
             _ => 0,
         };
@@ -448,10 +455,18 @@ impl Root {
         let c = self.container_defaults;
         let row =
             |setting, label, cx: &mut Context<Self>| self.setting_row(&t, pick, setting, label, cx);
+        let agent_at = (AgentKind::ALL.iter())
+            .position(|k| Some(*k) == self.default_agent)
+            .unwrap_or(0);
+        let agents = AgentKind::ALL.map(AgentKind::name);
         div()
             .flex()
             .flex_col()
             .gap(px(12.))
+            .child({
+                let seg = self.segment(&t, AGENT, &agents, agent_at, cx);
+                row(AGENT, "New runs' agent", cx).child(seg)
+            })
             .child(row(SOUNDS, "Sounds", cx).child(check(
                 SOUNDS,
                 self.sounds,

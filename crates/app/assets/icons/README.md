@@ -6,3 +6,9 @@ only the ones its own components use. The others the app draws are here, served 
 
 - `monitor-smartphone.svg`: the page size button, from Lucide 1.43.0 as gpui-kit-assets 1.0.0
   ships it, under the ISC license in `LICENSE-lucide`.
+- `claude.svg`: Claude's mark, for Claude Code, from Simple Icons 16.41.0, under CC0 1.0.
+  Drawn in its brand color, `#D97757`.
+- `github-copilot.svg`: GitHub Copilot's mark, Primer Octicons' `copilot-24` as Simple Icons
+  16.41.0 ships it, under the MIT license in `LICENSE-octicons`.
+
+The two marks are their owners' trademarks, used only to name the agent a run has.

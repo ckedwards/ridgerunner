@@ -159,14 +159,27 @@ fn hook(build: &str, word: &str) {
         }
         return;
     }
+    // `start` only names the conversation, as Copilot's `sessionStart`
+    // does; `notify` is Copilot's notification, which may be nothing to us.
     let state = match word {
         "tool" => Some(tool_state(&input)),
-        word => AgentState::from_word(word),
+        "start" => None,
+        "notify" => match notification_state(&input) {
+            Some(state) => Some(state),
+            None => return,
+        },
+        word => match AgentState::from_word(word) {
+            Some(state) => Some(state),
+            None => return,
+        },
     };
-    let (Ok(session), Some(state)) = (std::env::var("RIDGE_SESSION"), state) else {
+    let Ok(session) = std::env::var("RIDGE_SESSION") else {
         return;
     };
     let conversation = conversation(&input);
+    if state.is_none() && conversation.is_none() {
+        return;
+    }
     let request = Request::AgentState {
         session,
         state,
@@ -191,11 +204,13 @@ fn new_cwd(input: &str) -> Option<String> {
     (!cwd.is_empty()).then(|| cwd.to_string())
 }
 
-/// The conversation a hook's input names, as `"session_id":"…"`: it changes
-/// with `/clear`, so each hook reports the one in use.
+/// The conversation a hook's input names, as `"session_id":"…"`, or as
+/// Copilot's camel case `"sessionId":"…"`: it changes with `/clear`, so each
+/// hook reports the one in use.
 fn conversation(input: &str) -> Option<String> {
     let compact: String = input.chars().filter(|c| !c.is_whitespace()).collect();
-    let (_, rest) = compact.split_once(r#""session_id":""#)?;
+    let (_, rest) = (compact.split_once(r#""session_id":""#))
+        .or_else(|| compact.split_once(r#""sessionId":""#))?;
     let id: String = rest.chars().take_while(|c| *c != '"').collect();
     let valid = !id.is_empty() && id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-');
     valid.then_some(id)
@@ -203,17 +218,31 @@ fn conversation(input: &str) -> Option<String> {
 
 /// A tool about to run means work, except the tools that wait on the user:
 /// a question for them, or a plan to approve. Read from Claude Code's
-/// PreToolUse input, which names the tool as `"tool_name":"…"`.
+/// PreToolUse input, which names the tool as `"tool_name":"…"`, or Copilot's
+/// preToolUse, as `"toolName":"…"`.
 fn tool_state(input: &str) -> AgentState {
     let compact: String = input.chars().filter(|c| !c.is_whitespace()).collect();
-    let waits = ["AskUserQuestion", "ExitPlanMode"]
+    let claude = ["AskUserQuestion", "ExitPlanMode"]
         .iter()
         .any(|tool| compact.contains(&format!(r#""tool_name":"{tool}""#)));
+    let copilot = compact.contains(r#""toolName":"ask_user""#);
+    let waits = claude || copilot;
     if waits {
         AgentState::NeedsYou
     } else {
         AgentState::Working
     }
+}
+
+/// Copilot's notification hook: a permission prompt or a question means the
+/// agent needs you; the rest, such as a shell finishing, say nothing of its
+/// state. Its input names the kind as `"notification_type":"…"`.
+fn notification_state(input: &str) -> Option<AgentState> {
+    let compact: String = input.chars().filter(|c| !c.is_whitespace()).collect();
+    ["permission_prompt", "elicitation_dialog"]
+        .iter()
+        .any(|kind| compact.contains(&format!(r#""notification_type":"{kind}""#)))
+        .then_some(AgentState::NeedsYou)
 }
 
 /// Starts `ridged serve` in a session of its own, so it outlives this
@@ -431,10 +460,22 @@ fn handle(
                 .and_then(|s| foreground_cwd(&**s.master.lock().unwrap()));
             send(Event::SessionCwd { session, cwd });
         }
+        // Gone from the table at once, and no one told of its exit, so a
+        // session opened next under the same name, as when the agent is
+        // switched, is a new one rather than the one dying.
         Request::PtyClose { session } => {
-            if let Some(s) = server.sessions.lock().unwrap().get(&session).cloned() {
+            if let Some(s) = server.sessions.lock().unwrap().remove(&session) {
+                s.state.lock().unwrap().attached = None;
                 let _ = s.killer.lock().unwrap().kill();
             }
+        }
+        Request::Agents => {
+            let tx = tx.clone();
+            std::thread::spawn(move || {
+                let _ = tx.send(Event::Agents {
+                    installed: installed_agents(),
+                });
+            });
         }
         Request::Probe { path } => {
             let tx = tx.clone();
@@ -607,7 +648,9 @@ fn handle(
         } => {
             if let Some(s) = server.sessions.lock().unwrap().get(&session).cloned() {
                 let mut s = s.state.lock().unwrap();
-                s.agent = Some((state, Instant::now()));
+                if let Some(state) = state {
+                    s.agent = Some((state, Instant::now()));
+                }
                 if conversation.is_some() {
                     s.conversation = conversation;
                 }
@@ -974,7 +1017,16 @@ fn pty_open(
             }
         }
         let code = child.wait().ok().map(|status| status.exit_code());
-        server.sessions.lock().unwrap().remove(&name);
+        // Only this one: a closed session's name may name a new one by now.
+        {
+            let mut sessions = server.sessions.lock().unwrap();
+            if sessions
+                .get(&name)
+                .is_some_and(|s| Arc::ptr_eq(s, &session))
+            {
+                sessions.remove(&name);
+            }
+        }
         if let Some((_, tx)) = &session.state.lock().unwrap().attached {
             let _ = tx.send(Event::PtyExit {
                 session: name.clone(),
@@ -1184,6 +1236,39 @@ fn full_path(path: &str) -> Result<String, String> {
 }
 
 /// What is at a path that may become a workspace.
+/// The agents the app can start.
+const AGENTS: [&str; 2] = ["claude", "copilot"];
+
+/// Which of [`AGENTS`] the user's login shell finds, as it's what starts
+/// them: its profile may put them on the path, as mise's shims are.
+fn installed_agents() -> Vec<String> {
+    let script = AGENTS.map(|a| format!("command -v {a}")).join("; ");
+    let output = Command::new(user_shell())
+        .args(["-l", "-c", &script])
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .output();
+    match output {
+        Ok(out) => found_agents(&String::from_utf8_lossy(&out.stdout)),
+        Err(_) => Vec::new(),
+    }
+}
+
+/// The agents `command -v` printed a path for, whatever else a login
+/// printed around them.
+fn found_agents(output: &str) -> Vec<String> {
+    AGENTS
+        .into_iter()
+        .filter(|agent| {
+            output
+                .lines()
+                .map(str::trim)
+                .any(|line| line.starts_with('/') && line.rsplit('/').next() == Some(*agent))
+        })
+        .map(String::from)
+        .collect()
+}
+
 fn probe(path: &str) -> Result<Place, String> {
     let expanded = full_path(path)?;
     let resolved = std::fs::canonicalize(&expanded).map_err(|e| format!("{path}: {e}"))?;
@@ -2029,6 +2114,37 @@ mod tests {
         assert_eq!(tool_state(ask), AgentState::NeedsYou);
         let bash = r#"{"hook_event_name":"PreToolUse","tool_name":"Bash"}"#;
         assert_eq!(tool_state(bash), AgentState::Working);
+        let copilot_ask = r#"{"toolName": "ask_user", "toolArgs": "{}"}"#;
+        assert_eq!(tool_state(copilot_ask), AgentState::NeedsYou);
+        let copilot_shell = r#"{"toolName":"bash","toolArgs":"{}"}"#;
+        assert_eq!(tool_state(copilot_shell), AgentState::Working);
+    }
+
+    #[test]
+    fn agents_are_found_by_their_paths() {
+        let out = "Welcome!\n/usr/bin/claude\n/home/u/.local/share/mise/shims/copilot\n";
+        assert_eq!(found_agents(out), ["claude", "copilot"]);
+        assert_eq!(
+            found_agents("/usr/bin/claude-desktop\n"),
+            Vec::<String>::new()
+        );
+        assert_eq!(found_agents("claude not found\n"), Vec::<String>::new());
+    }
+
+    #[test]
+    fn copilot_notifications_that_wait_need_you() {
+        let prompt = r#"{"notification_type": "permission_prompt"}"#;
+        assert_eq!(notification_state(prompt), Some(AgentState::NeedsYou));
+        let question = r#"{"notification_type":"elicitation_dialog"}"#;
+        assert_eq!(notification_state(question), Some(AgentState::NeedsYou));
+        let shell = r#"{"notification_type":"shell_completed"}"#;
+        assert_eq!(notification_state(shell), None);
+    }
+
+    #[test]
+    fn copilot_hooks_name_their_conversation_in_camel_case() {
+        let start = r#"{"sessionId": "9b1c-77", "cwd": "/w", "source": "new"}"#;
+        assert_eq!(conversation(start).as_deref(), Some("9b1c-77"));
     }
 
     #[test]

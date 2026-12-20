@@ -446,3 +446,35 @@ clicked in the real app is untried.
       Tried: near the sidebar's right edge it ran off it; fixed, and then that worked. Scrolling,
       in Claude Code, left the note where it was over other text; it now keeps to its row and
       fades once the row is gone, and that's not yet tried.
+
+## Choosing the agent
+
+Built as a prototype: Copilot's CLI wasn't installed where it was built, so its flags and hooks
+are from GitHub's docs, untried.
+
+- [x] **The first launch's question:** with no `default_agent` in the state file, "Which
+      agent?" opens over everything; a click or 1 or 2 answers it, and it doesn't come back.
+- [x] **Settings' "New runs' agent"** changes it, by click and by ←→.
+- [x] **The new-run dialog's Agent** starts from the default, and the run gets the one picked.
+- [x] **A run on Copilot:** `copilot` starts in the agent's sidebar, with the app's tools
+      (`/mcp` lists `ridgerunner`), and `~/.copilot/hooks/ridgerunner.json` is written.
+- [x] **Copilot's dot:** working while it works, needs you at a permission prompt, done when
+      it stops. Does `notification` fire for permission prompts, and does `ask_user` name its
+      question tool?
+- [x] **Copilot resumes after a restart:** kill `ridged`, relaunch; the run shows the same
+      conversation, by the id its `sessionStart` hook reported.
+- [x] **A first prompt for Copilot,** from another agent's `start_run`, arrives whole.
+- [ ] **The marks:** Claude's orange sparkle and Copilot's goggles, sharp at their sizes, in
+      the question, the new-run dialog, the agent's bar and the switch question, in a dark
+      theme and a light one.
+- [ ] **Grayed out when not installed:** with one agent missing (disable it in mise, or
+      rename it on the path), it's grayed out and can't be clicked or keyed in the question,
+      the new-run dialog says it isn't installed there and starts on the other, and the
+      switch question says so and won't switch. Install it again: a reconnect, or a
+      relaunch, ungrays it.
+- [ ] **The first launch's question stands alone:** nothing of the add-workspace dialog
+      shows round its edges.
+- [x] **Switching from the bar:** clicking the agent's name asks; Enter switches, Esc cancels;
+      the old agent's process ends (`ps`), the new one starts fresh, and the switch survives a
+      restart.
+

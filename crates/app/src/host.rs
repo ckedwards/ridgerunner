@@ -4,6 +4,7 @@
 //! so they attach again as they were.
 
 use crate::link::{Daemon, Delivery, Link, Sender, Target};
+use crate::workspace::AgentKind;
 use futures::{StreamExt, channel::mpsc};
 use gpui::{App, AppContext, Context, Entity};
 use proto::{AgentState, Container, Event, Place, Request};
@@ -123,6 +124,8 @@ pub struct Host {
     /// Requests waiting on their answers.
     wanted_branches: HashMap<String, Vec<Then<Result<Branches, String>>>>,
     wanted_probes: HashMap<String, Vec<Then<Result<Place, String>>>>,
+    /// The agents installed here, by command, once `ridged` has said.
+    agents: Option<Vec<String>>,
     wanted_worktrees: HashMap<(String, String), Then<Result<String, String>>>,
     wanted_containers: HashMap<String, Vec<(Request, Then<Result<Container, String>>)>>,
     wanted_dirty: HashMap<String, Vec<Then<Result<usize, String>>>>,
@@ -197,6 +200,7 @@ impl Host {
             gh: HashMap::new(),
             wanted_branches: HashMap::new(),
             wanted_probes: HashMap::new(),
+            agents: None,
             wanted_worktrees: HashMap::new(),
             wanted_containers: HashMap::new(),
             wanted_dirty: HashMap::new(),
@@ -272,6 +276,11 @@ impl Host {
         if let Some(session) = self.sessions.get_mut(name) {
             session.command = Some(command);
         }
+    }
+
+    /// Whether the agent is installed here, once `ridged` has said.
+    pub fn has_agent(&self, kind: AgentKind) -> Option<bool> {
+        (self.agents.as_ref()).map(|a| a.iter().any(|c| c == kind.command_name()))
     }
 
     /// Asks for a folder's branch; it arrives in [`Host::branch`].
@@ -857,6 +866,8 @@ impl Host {
                 for path in self.wanted_probes.keys() {
                     self.send(Request::Probe { path: path.clone() });
                 }
+                // Asked at each connection, as one may have been installed.
+                self.send(Request::Agents);
                 for waiting in self.wanted_containers.values() {
                     if let Some((request, _)) = waiting.first() {
                         self.send(request.clone());
@@ -980,6 +991,7 @@ impl Host {
                         conversation,
                     });
                 }
+                let Some(state) = state else { return };
                 // An agent's turn may have fixed gh, as after Fix with AI:
                 // folders where gh had a problem are asked again.
                 if state == AgentState::Done {
@@ -1037,6 +1049,10 @@ impl Host {
                 if let Some(then) = self.wanted_removals.remove(&format!("container:{id}")) {
                     cx.defer(move |cx| then(result, cx));
                 }
+            }
+            Event::Agents { installed } => {
+                self.agents = Some(installed);
+                cx.notify();
             }
             Event::Probed { path, result } => {
                 for then in self.wanted_probes.remove(&path).unwrap_or_default() {

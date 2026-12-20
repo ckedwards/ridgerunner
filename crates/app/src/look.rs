@@ -3,6 +3,7 @@
 //! fields is gpui-component's caret, colored in `theme.rs`. See `identity/`.
 
 use crate::theme::Theme;
+use crate::workspace::AgentKind;
 use gpui::{
     AssetSource, Div, IntoElement, PathBuilder, SharedString, Styled, canvas, div, point,
     prelude::*, px, svg,
@@ -24,6 +25,12 @@ impl AssetSource for Assets {
             "icons/monitor-smartphone.svg" => Ok(Some(Cow::Borrowed(include_bytes!(
                 "../assets/icons/monitor-smartphone.svg"
             )))),
+            "icons/claude.svg" => Ok(Some(Cow::Borrowed(include_bytes!(
+                "../assets/icons/claude.svg"
+            )))),
+            "icons/github-copilot.svg" => Ok(Some(Cow::Borrowed(include_bytes!(
+                "../assets/icons/github-copilot.svg"
+            )))),
             _ => gpui_kit::assets::Assets.load(path),
         }
     }
@@ -40,6 +47,20 @@ pub fn mark(t: &Theme) -> impl IntoElement {
         .size(px(16.))
         .flex_none()
         .text_color(t.bright)
+}
+
+/// An agent's mark: Claude's in its orange, Copilot's in the theme's text,
+/// as its own is black or white.
+pub fn agent_icon(kind: AgentKind, size: f32, t: &Theme) -> gpui::Svg {
+    let (path, color) = match kind {
+        AgentKind::Claude => ("icons/claude.svg", gpui::rgb(0xD97757).into()),
+        AgentKind::Copilot => ("icons/github-copilot.svg", t.bright),
+    };
+    svg()
+        .path(path)
+        .size(px(size))
+        .flex_none()
+        .text_color(color)
 }
 
 /// Layered ridges in the theme's accent, filling their box from the bottom,

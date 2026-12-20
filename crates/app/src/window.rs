@@ -14,6 +14,7 @@
 
 mod add_workspace;
 mod agent_browser;
+mod agents;
 mod handed_page;
 mod run_tools;
 mod settings;
@@ -33,8 +34,8 @@ use crate::{
     terminal_link,
     theme::{self, Theme},
     workspace::{
-        AskedPullRequest, Attention, Credentials, Pending, Place as RunPlace, Run, RunState, Start,
-        Tab, Workspace, agent_command, container_target,
+        AgentKind, AskedPullRequest, Attention, Credentials, Pending, Place as RunPlace, Run,
+        RunState, Start, Tab, Workspace, container_target,
     },
 };
 use add_workspace::AddWorkspace;
@@ -95,6 +96,12 @@ pub struct Root {
     scrollback: u32,
     /// What a new worktree's container gets, to start.
     container_defaults: Credentials,
+    /// The agent a new run starts with; none until the first launch's
+    /// question is answered, which is asked until then.
+    default_agent: Option<AgentKind>,
+    /// The agent-switch question, when asked: the run, by workspace and run
+    /// id, and the agent it would get.
+    switching_agent: Option<(u64, u32, AgentKind)>,
     /// The settings dialog, when open.
     settings: Option<settings::Settings>,
     /// The agents' pages, driven through WebDriver.
@@ -200,6 +207,8 @@ struct NewRun {
     credentials: Option<Credentials>,
     /// The second page's option with the keys: the SSH agent or `gh`.
     pick: usize,
+    /// The agent the run gets, the default to start.
+    agent: AgentKind,
     /// The worktree made, when its container then failed: tried again
     /// without making it twice.
     made: Option<String>,
@@ -295,6 +304,8 @@ impl Root {
             appearance: state.appearance,
             scrollback: state.scrollback,
             container_defaults: state.container,
+            default_agent: state.default_agent,
+            switching_agent: None,
             settings: None,
             agent_browser: Default::default(),
             handle: window.window_handle(),
@@ -364,7 +375,16 @@ impl Root {
                 match run.container {
                     None => {
                         let place = ws.plain(run.cwd.as_deref().unwrap_or(&run.path));
-                        ws.open_run(run.id, run.path.clone(), place, Some(run), None, colors, cx);
+                        ws.open_run(
+                            run.id,
+                            run.path.clone(),
+                            place,
+                            Some(run),
+                            AgentKind::default(),
+                            None,
+                            colors,
+                            cx,
+                        );
                     }
                     Some(credentials) => ws.pending.push(Pending {
                         id: run.id,
@@ -424,7 +444,11 @@ impl Root {
                     let host = root.host_for(target, cx);
                     let mut ws = Workspace::new(host, path.clone(), false, cx);
                     let place = ws.plain(&path);
-                    ws.add_run(path, place, Start::default(), colors, cx);
+                    let start = Start {
+                        agent: root.default_agent.unwrap_or_default(),
+                        ..Start::default()
+                    };
+                    ws.add_run(path, place, start, colors, cx);
                     root.workspaces.push(ws);
                     root.active = root.workspaces.len() - 1;
                 }
@@ -530,6 +554,7 @@ impl Root {
             appearance: self.appearance,
             scrollback: self.scrollback,
             container: self.container_defaults,
+            default_agent: self.default_agent,
             sizes: Sizes::get(cx),
             agent: match (self.agent_open, self.agent_wide) {
                 (false, _) => AgentPane::Collapsed,
@@ -1068,7 +1093,7 @@ impl Root {
             return;
         }
         run.conversation = ev.conversation.clone();
-        let command = agent_command(&run.conversation, None);
+        let command = run.kind.command(&run.conversation, None);
         host.update(cx, |h, _| h.set_command(&ev.session, command));
         self.save(cx);
     }
@@ -1622,7 +1647,7 @@ impl Root {
             Some(id) => {
                 let before = ws.run().map(|r| r.id);
                 let saved = (ws.pending.iter().find(|p| p.id == id)).map(|p| p.saved.clone());
-                ws.open_run(id, path, place, saved, None, colors, cx);
+                ws.open_run(id, path, place, saved, start.agent, None, colors, cx);
                 ws.settle(before);
             }
             None => ws.add_run(path, place, start, colors, cx),
@@ -1657,6 +1682,7 @@ impl Root {
             busy: false,
             credentials: None,
             pick: 0,
+            agent: self.default_agent.unwrap_or_default(),
             made: None,
         });
         let this = cx.entity().downgrade();
@@ -1701,6 +1727,10 @@ impl Root {
             return;
         };
         let ws_id = ws.id;
+        let start = Start {
+            agent: dialog.agent,
+            ..Start::default()
+        };
         if !dialog.worktree {
             let path = ws.path.clone();
             if ws.devcontainer {
@@ -1712,13 +1742,13 @@ impl Root {
                     None,
                     path,
                     defaults,
-                    Start::default(),
+                    start.clone(),
                     cx,
                     Self::container_started,
                 );
             }
             let place = ws.plain(&path);
-            ws.add_run(path, place, Start::default(), colors, cx);
+            ws.add_run(path, place, start.clone(), colors, cx);
             self.save(cx);
             self.close_new_run(window, cx);
             return;
@@ -1749,7 +1779,7 @@ impl Root {
                 None,
                 folder,
                 credentials,
-                Start::default(),
+                start.clone(),
                 cx,
                 Self::container_started,
             );
@@ -1773,7 +1803,7 @@ impl Root {
                                     None,
                                     folder,
                                     credentials,
-                                    Start::default(),
+                                    start.clone(),
                                     cx,
                                     Self::container_started,
                                 );
@@ -1781,7 +1811,7 @@ impl Root {
                             (Ok(folder), None) => {
                                 if let Some(ws) = root.workspace_by_id(ws_id) {
                                     let place = ws.plain(&folder);
-                                    ws.add_run(folder, place, Start::default(), colors, cx);
+                                    ws.add_run(folder, place, start.clone(), colors, cx);
                                 }
                                 root.save(cx);
                                 root.new_run = None;
@@ -1912,6 +1942,10 @@ impl Root {
 
     /// The app's keys, before the terminal sees them.
     fn capture_key(&mut self, ev: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if self.onboarding_key(ev, window, cx) || self.switch_agent_key(ev, window, cx) {
+            cx.stop_propagation();
+            return;
+        }
         if self.settings.is_some() {
             self.settings_key(ev, window, cx);
             cx.stop_propagation();
@@ -2537,12 +2571,26 @@ impl Root {
                     .border_color(t.border)
                     .text_size(px(12.5))
                     .child(state_dot(t, state))
-                    .child(
+                    .child({
+                        let (ws_id, run_id) = (ws.id, run.id);
                         div()
+                            .id("agent-kind")
+                            .flex()
+                            .items_center()
+                            .gap(px(4.))
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(t.bright)
-                            .child("agent"),
-                    )
+                            .cursor_pointer()
+                            .rounded(px(4.))
+                            .px(px(4.))
+                            .hover(|s| s.bg(t.hover))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.ask_switch_agent(ws_id, run_id, cx)
+                            }))
+                            .child(crate::look::agent_icon(run.kind, 13., t))
+                            .child(run.kind.short())
+                            .child(div().text_color(t.muted).child("⇄"))
+                    })
                     .child(div().text_color(t.muted).child(status))
                     .child(div().flex_1())
                     // Each steps between collapsed, the sidebar and filling
@@ -2599,8 +2647,12 @@ impl Render for Root {
                 cx.listener(|this, _: &IndentInline, window, cx| this.field_key("tab", window, cx)),
             )
             .child(body)
-            .children(self.new_run_dialog(&t, cx))
-            .children(self.add_workspace_dialog(&t, cx))
+            // The first launch's question stands alone, without the
+            // dialogs that would open under it showing round its edges.
+            .when(self.default_agent.is_some(), |d| {
+                d.children(self.new_run_dialog(&t, cx))
+                    .children(self.add_workspace_dialog(&t, cx))
+            })
             .children(self.close_dialog(&t, cx))
             .children(self.discard_dialog(&t, cx))
             .children(self.settings_dialog(&t, window, cx))
@@ -2608,6 +2660,8 @@ impl Render for Root {
             .children(self.new_menu(&t, cx))
             .children(self.chip_panel_card(&t, cx))
             .children(self.run_menu_card(&t, cx))
+            .children(self.switch_agent_dialog(&t, cx))
+            .children(self.onboarding_dialog(&t, cx))
     }
 }
 
@@ -2621,6 +2675,7 @@ impl Root {
         // A dialog's field is made, and has the keys, once there's a window.
         self.show_add_workspace_fields(window, cx);
         self.show_new_run_field(window, cx);
+        self.fit_agents(cx);
         // The run on screen starts what `ridged` lost, and opens its file.
         if !self.overview {
             if let Some(ws) = self.workspaces.get_mut(self.active) {
@@ -3025,6 +3080,7 @@ impl Root {
                 .child(label("New branch"))
                 .child(dialog.name.view(30., &t));
         }
+        card = card.child(self.new_run_agents(t, dialog.agent, cx));
         if dialog.busy && ws.devcontainer && !dialog.worktree {
             card = card.child(
                 div()

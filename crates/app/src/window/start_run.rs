@@ -62,11 +62,14 @@ impl Root {
         let (ws_id, ws_name, ws_host, path) =
             (ws.id, ws.name.clone(), ws.host.clone(), ws.path.clone());
         let devcontainer = ws.devcontainer;
+        // The same agent as the one that asked, which wrote the prompt.
+        let agent = ws.runs[r].kind;
         let credentials = self.container_defaults;
         let colors = Theme::get(cx).terminal;
         let branch = wanted.branch;
         let start = Start {
             prompt: Some(wanted.prompt),
+            agent,
             quiet: true,
         };
         let this = cx.entity().downgrade();

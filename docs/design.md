@@ -202,6 +202,7 @@ Themes:
 
 General:
 
+- **New runs' agent:** Claude Code or GitHub Copilot, as the first launch's question answered.
 - **Sounds:** on or off.
 - **Scrollback:** 5,000, 10,000, 50,000 or 100,000 lines, for terminals opened after.
 - **New containers get:** the shared Claude Code sign-in, the SSH agent, `gh`'s sign-in; the
@@ -248,6 +249,7 @@ It opens a dialog of two pages. The agent can start one too, as in
 [The agent starts a run](#the-agent-starts-a-run).
 
 1. **Setup:** a new worktree from a branch, and the new branch's name; or the checkout as it is.
+   And the agent, Claude Code or GitHub Copilot, starting from the default in settings.
 2. **Credentials,** only when the run gets a new container, that is a new worktree in a
    devcontainer workspace: whether Claude Code there uses the sign-in its containers share or
    signs in itself, and whether to forward the host's SSH agent and share its `gh` sign-in. The answers
@@ -283,7 +285,35 @@ A run closes from the "×" on its place in the run strip, or, with one run and s
 - **A sidebar, not a tab:** the agent's terminal is on the right of every tab, and collapses,
   resizes from its edge, and widens to fill the run.
 - **The app starts the agent** itself, rather than it being typed into a shell, so it knows how
-  to resume it. Claude Code comes first; each other agent needs its own way to resume.
+  to resume it. Claude Code came first; GitHub Copilot's CLI is the second, as in
+  [Copilot](#copilot).
+- **The default agent** is asked at the first launch, over everything else, and kept in the
+  state file; settings change it. The new-run dialog picks the agent for one run; a run the
+  agent starts gets the same agent as the one that asked.
+- **Switching a run's agent** is from its name on the agent's bar, after a question: the
+  conversation it had ends and the other agent starts fresh in the same folder, as there's
+  no handing a conversation over.
+- **Each agent shows its mark** beside its name: in the first launch's question, the new-run
+  dialog and the agent's bar. Claude's is in its orange, Copilot's in the theme's text.
+- **An agent that isn't installed is grayed out** and can't be picked: `ridged` asks the
+  user's login shell, which starts the agents, with `command -v`, at each connection. The
+  first launch's question asks this machine; the new-run dialog asks the workspace's host,
+  but not a devcontainer's, whose container isn't up yet; a switch asks where the run's
+  agent works. Until a host answers, or when it has neither agent, both can be picked.
+
+#### Copilot
+
+- **Started as** `copilot --additional-mcp-config <the app's tools>`, with `--interactive=<prompt>`
+  for a first prompt, and resumed with `--resume=<id>` when its config folder
+  (`$COPILOT_HOME`, else `~/.copilot`) has `session-state/<id>/`.
+- **No session id of the app's choosing:** Copilot picks it, its `sessionStart` hook reports
+  it, and the app keeps that to resume by.
+- **Hooks only from files:** the command writes the app's to `hooks/ridgerunner.json` in its
+  config folder before it starts. As Claude Code's, they do nothing outside a session.
+  `userPromptSubmitted`, the tools and `agentStop` give working and done; a `notification`
+  that's a permission prompt or a question gives needs you.
+- **Left out for now:** the run following Copilot into another worktree, as it has no hook
+  for a change of folder; and a shared sign-in for containers, where Copilot signs in itself.
 - **The agent can drive the run's browser tabs,** as in
   [The agent and the browser](#the-agent-and-the-browser).
 - **The agent can see its run:** its tabs, terminals and pages, and what the user is looking at,
@@ -1407,6 +1437,7 @@ one 908-byte version from January 2021, a library only, with no command and no r
 | 2026-12-20 | Images and SVGs open as pictures in their file tab, drawn by GPUI from bytes `ridged` reads; an SVG has "Source" for its text, as markdown has |
 | 2026-12-20 | Paths and addresses in a terminal's text open: a file of the run's worktree in the files tab, any other file, an image or an HTML page in a new tab of the run |
 | 2026-12-20 | A Ctrl+click on a path that names no file says so in a note by the pointer, which fades after two seconds. Picked from mockups over the note in the terminal's corner. Rejected: marking every word that looks like a path on hover, which marks branch names and versions, and the window's notice bar, too heavy for a missed click |
+| 2026-12-20 | GitHub Copilot's CLI is a second agent beside Claude Code. The default is asked at the first launch and kept in settings; the new-run dialog picks it per run; the agent's bar switches a run's agent, which ends its conversation, as there's no handoff. Each agent shows its mark, and one a host doesn't have is grayed out |
 
 ## References
 

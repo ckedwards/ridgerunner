@@ -46,6 +46,10 @@ pub struct State {
     /// How the agent is shown.
     #[serde(default)]
     pub agent: AgentPane,
+    /// The agent a new run starts with; none until the first launch's
+    /// question is answered.
+    #[serde(default)]
+    pub default_agent: Option<crate::workspace::AgentKind>,
 }
 
 /// As at a first launch: what the settings start from.
@@ -63,6 +67,7 @@ impl Default for State {
             container: Credentials::default(),
             sizes: Sizes::default(),
             agent: AgentPane::Sidebar,
+            default_agent: None,
         }
     }
 }
@@ -148,6 +153,9 @@ pub struct SavedRun {
     /// The agent's conversation, resumed when `ridged` has lost the agent.
     #[serde(default)]
     pub conversation: Option<String>,
+    /// Which agent it has.
+    #[serde(default)]
+    pub agent: crate::workspace::AgentKind,
     /// The tabs after the files tab, in order.
     #[serde(default)]
     pub tabs: Vec<SavedTab>,
