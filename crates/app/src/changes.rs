@@ -313,18 +313,12 @@ impl ChangesView {
         }
     }
 
-    /// The shown file is in the editor, rather than its diff: a file
-    /// unchanged always is, a deleted one never, and a changed one as the
-    /// tree's mode says, unless switched.
+    /// The shown file is in the editor, rather than its diff.
     fn shows_file(&self) -> bool {
         let Some(file) = &self.selected else {
             return false;
         };
-        match self.change_of(file) {
-            None => true,
-            Some(Change::Deleted) => false,
-            Some(_) => !self.as_diff.unwrap_or(self.changed_only),
-        }
+        shows_as_file(self.change_of(file), self.as_diff, self.changed_only)
     }
 
     /// What it shows, for the agent: the file, or its diff and what against,
@@ -1010,9 +1004,7 @@ impl ChangesView {
             Some(Ok(set)) => set.files.iter().find(|f| f.path == file).cloned(),
             _ => None,
         };
-        let deleted = changed
-            .as_ref()
-            .is_some_and(|c| c.change == Change::Deleted);
+        let switchable = changed.as_ref().is_some_and(|c| switches(&c.change));
         let dirty = (self.open.iter())
             .find(|o| o.path == file)
             .is_some_and(|o| self.opened_dirty(o, cx));
@@ -1043,7 +1035,7 @@ impl ChangesView {
                     .child(div().text_color(t.added).child(format!("+{a}")))
                     .child(div().text_color(t.deleted).child(format!("−{d}")))
             }))
-            .when(changed.is_some() && !deleted, |d| {
+            .when(switchable, |d| {
                 d.child(
                     div()
                         .id("as-diff")
@@ -1598,6 +1590,24 @@ fn placeholder(t: &Theme, text: String) -> gpui::AnyElement {
         .into_any_element()
 }
 
+/// A file is shown in the editor, rather than as its diff: one unchanged or
+/// added always is, as an added file's diff is all additions and the editor
+/// has its syntax; a deleted one never; and one modified or renamed as the
+/// tree's mode says, unless switched.
+fn shows_as_file(change: Option<&Change>, as_diff: Option<bool>, changed_only: bool) -> bool {
+    match change {
+        None | Some(Change::Added) => true,
+        Some(Change::Deleted) => false,
+        Some(Change::Modified | Change::Renamed(_)) => !as_diff.unwrap_or(changed_only),
+    }
+}
+
+/// "Diff" over a file switches between it and its diff: only for one
+/// modified or renamed, as the others are only ever one of the two.
+fn switches(change: &Change) -> bool {
+    matches!(change, Change::Modified | Change::Renamed(_))
+}
+
 fn change_color(t: &Theme, change: &Change) -> gpui::Hsla {
     match change {
         Change::Added => t.added,
@@ -1653,5 +1663,33 @@ mod tests {
             .map(|n| line(LineKind::Added, None, Some(n)))
             .collect();
         assert_eq!(marks(&lines), vec![(1..4, Mark::Added)]);
+    }
+
+    #[test]
+    fn an_added_file_is_itself_in_either_mode_and_has_no_switch() {
+        for changed_only in [true, false] {
+            for as_diff in [None, Some(true), Some(false)] {
+                assert!(shows_as_file(Some(&Change::Added), as_diff, changed_only));
+                assert!(shows_as_file(None, as_diff, changed_only));
+                assert!(!shows_as_file(
+                    Some(&Change::Deleted),
+                    as_diff,
+                    changed_only
+                ));
+            }
+        }
+        assert!(!switches(&Change::Added));
+        assert!(!switches(&Change::Deleted));
+    }
+
+    #[test]
+    fn a_modified_or_renamed_file_is_its_diff_in_changes_unless_switched() {
+        for change in [Change::Modified, Change::Renamed("old.rs".into())] {
+            assert!(!shows_as_file(Some(&change), None, true));
+            assert!(shows_as_file(Some(&change), None, false));
+            assert!(shows_as_file(Some(&change), Some(false), true));
+            assert!(!shows_as_file(Some(&change), Some(true), false));
+            assert!(switches(&change));
+        }
     }
 }
