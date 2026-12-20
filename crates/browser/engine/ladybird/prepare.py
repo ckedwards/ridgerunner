@@ -105,7 +105,8 @@ def check_plan(plan: str):
             planned.append(words[0].split("[", 1)[0])
     found = sorted(set(planned) & (set(FORBIDDEN) | set(LEFT_OUT)))
     if found:
-        sys.exit(f"left-out ports are in vcpkg's plan: {', '.join(found)}")
+        # the whole plan, to see what brought them, as the dry run doesn't say
+        sys.exit(f"left-out ports are in vcpkg's plan: {', '.join(found)}\n\n{plan}")
 
 
 def check(installed: Path, triplet: str):
