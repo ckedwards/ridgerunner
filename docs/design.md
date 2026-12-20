@@ -285,6 +285,8 @@ A run closes from the "×" on its place in the run strip, or, with one run and s
   to resume it. Claude Code comes first; each other agent needs its own way to resume.
 - **The agent can drive the run's browser tabs,** as in
   [The agent and the browser](#the-agent-and-the-browser).
+- **The agent can see its run:** its tabs, terminals and pages, and what the user is looking at,
+  as in [The agent sees its run](#the-agent-sees-its-run).
 
 ### Restoring after a restart
 
@@ -534,6 +536,41 @@ How it's built:
 - **The agent's page is a tab of its run,** titled "agent · " and its title. It appears without
   taking the screen, stays alive while hidden, since WebDriver needs its window, and isn't
   restored after a restart. Closing it ends the session; the next call starts another.
+
+### The agent sees its run
+
+The agent is always beside the run, so it can see what is going on in it: when the user says
+"this" or "that error", it can look at what they mean rather than be told.
+
+- **When it asks, never by itself:** the agent reads the run through tools, so nothing goes into
+  its conversation until it calls one, and each call shows in its terminal. Not a summary of the
+  run added to every prompt: that adds context the user didn't ask for, and steers the agent
+  toward what it saw there, such as a failing check the user meant to leave.
+- **The tools,** in `ridged mcp` beside the browser's, so they reach agents on any host the same
+  way and any agent that speaks MCP gets them:
+  - `run`: the run's folder and branch, its place in its stack, its pull request with its review
+    and checks, and its tabs, numbered, with the one shown and whether the run is on screen.
+  - `viewing`: what the user is looking at in the run: the file, and whether as its diff and
+    against what, with the lines on screen and the selection and its text; or a terminal's
+    title and selection; or a page's title and URL.
+  - `terminal`: a terminal tab's text, its screen and scrollback as plain text, the last 200
+    lines unless asked for more.
+  - `page`: a browser tab's URL, title and text, the pull request's among them. Read only: the
+    agent clicks and types only in its own page, so it still can't act as the user on GitHub. A
+    tab not loaded since a restart says so and gives its URL, rather than being loaded for it.
+- **When to look is in the server's instructions,** which the agent reads once as it starts:
+  that "this", "here" or "that error" most likely mean what's on the user's screen.
+- **The agent's own terminal is left out:** it has its conversation already.
+- **Claude Code asks before each,** as for the browser's tools, unless allowed.
+
+How it's built:
+
+- **One relay for every tool:** the browser's call and answer become a tool call and its answer,
+  and the app answers the run's tools from what it draws: the run, its files tab and editors,
+  and libghostty's terminals, as plain text through its formatter.
+- **A page's text,** for a tab that isn't the agent's, comes from Ladybird's console evaluation
+  (`js_console_input`, answered by `on_received_js_console_result`), through two messages added
+  to the host: a script to evaluate, and its text back.
 
 ## Terminals
 
@@ -1203,6 +1240,7 @@ one 908-byte version from January 2021, a library only, with no command and no r
 | 2026-12-19 | Before a pull request, Branch mode compares with the branch below in its stack; a branch that needs rebasing on the one below is marked on the run, with its place in the stack |
 | 2026-12-19 | A workspace's tab, and the overview's, show a blue dot while any of its runs is working, so whether agents are running shows from the title bar; it had shown only runs that need you or finished. A workspace's × moves to its tab's right edge, from beside its name, to be harder to click by mistake |
 | 2026-12-19 | A branch in no stack has Create stack in the chip's panel, starting a stack with the branch at the bottom and a new one on top (`gh stack init`), named apart from Add to stack. A stack had been started only by the agent in its terminal, so a run couldn't make its first stacked branch from the panel |
+| 2026-12-19 | The agent can see its run through tools in `ridged mcp`: `run`, `viewing`, `terminal` and `page`, which reads any of the run's browser tabs, the pull request's among them, without clicking or typing there. Rejected: a summary of the run added to every prompt, which adds context the user didn't ask for |
 
 ## References
 
