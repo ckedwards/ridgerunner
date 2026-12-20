@@ -202,7 +202,7 @@ pub struct PageView {
     /// its box; and the size and scale last asked of the host.
     bounds: Rc<Cell<Bounds<Pixels>>>,
     area: Rc<Cell<Bounds<Pixels>>>,
-    asked: Rc<Cell<(u32, u32, f32)>>,
+    asked: Rc<Cell<(u32, u32, f64)>>,
     scale: Rc<Cell<f32>>,
     focus: FocusHandle,
     buttons: u8,
@@ -256,35 +256,65 @@ fn layout(
     area: Bounds<Pixels>,
     scale: f32,
     forced: Option<(u32, u32)>,
-) -> (Bounds<Pixels>, (u32, u32, f32)) {
-    let (bounds, ratio) = match forced {
-        None => (area, scale),
-        Some((w, h)) => {
-            let (corner, shrink) = fit(area.size, (w, h));
-            let shown = size(px(w as f32 * shrink), px(h as f32 * shrink));
-            (Bounds::new(area.origin + corner, shown), scale * shrink)
-        }
+) -> (Bounds<Pixels>, (u32, u32, f64)) {
+    let Some((w, h)) = forced else {
+        let device = |logical: Pixels| (f32::from(logical) * scale).round().max(1.) as u32;
+        let ask = (
+            device(area.size.width),
+            device(area.size.height),
+            scale as f64,
+        );
+        return (area, ask);
     };
-    // Up for a forced size, which Ladybird would otherwise lay out a pixel
-    // short.
-    let device = |logical: Pixels| {
-        let d = f32::from(logical) * scale;
-        (if forced.is_some() {
-            d.ceil()
-        } else {
-            d.round()
-        })
-        .max(1.) as u32
-    };
-    let ask = (device(bounds.size.width), device(bounds.size.height), ratio);
-    (bounds, ask)
+    let (corner, shrink) = fit(area.size, (w, h));
+    let shown = size(px(w as f32 * shrink), px(h as f32 * shrink));
+    let bounds = Bounds::new(area.origin + corner, shown);
+    (bounds, device_size((w, h), scale as f64 * shrink as f64))
 }
 
-fn resize(id: u64, (width, height, ratio): (u32, u32, f32)) -> Message {
+/// The device size and pixel ratio for a page laid out at `css`, near
+/// `ratio`: the page's width and height are its device size over the ratio,
+/// rounded down, so each must land in [n, n + 1). One ratio serves both, and
+/// below 1 a device pixel is more than a CSS pixel, so it's searched for
+/// among the device sizes near `ratio`'s; failing that, never short.
+fn device_size((w, h): (u32, u32), ratio: f64) -> (u32, u32, f64) {
+    let (w, h) = (w as f64, h as f64);
+    // The ratios that put `css` device pixels at `n` CSS pixels.
+    let range = |device: f64, n: f64| (device / (n + 1.), device / n);
+    let near = |n: f64| {
+        let d = (n * ratio).round().max(1.) as u32;
+        d.saturating_sub(3).max(1)..=d + 3
+    };
+    let mut best: Option<(f64, u32, u32, f64)> = None;
+    for width in near(w) {
+        for height in near(h) {
+            let (wl, wh) = range(width as f64, w);
+            let (hl, hh) = range(height as f64, h);
+            let (low, high) = (wl.max(hl), wh.min(hh));
+            if low < high {
+                let r = (low + high) / 2.;
+                let off = (r - ratio).abs();
+                if best.is_none_or(|b| off < b.0) {
+                    best = Some((off, width, height, r));
+                }
+            }
+        }
+    }
+    match best {
+        Some((_, width, height, r)) => (width, height, r),
+        None => {
+            let width = (w * ratio).ceil().max(1.);
+            let r = width / (w + 0.01);
+            (width as u32, (h * r).ceil().max(1.) as u32, r)
+        }
+    }
+}
+
+fn resize(id: u64, (width, height, ratio): (u32, u32, f64)) -> Message {
     Message::new(ToHost::Resize, id)
         .u32(width)
         .u32(height)
-        .f64(ratio as f64)
+        .f64(ratio)
 }
 
 /// Where a forced size goes in a box of `area`: its corner, from the box's,
@@ -464,7 +494,7 @@ impl PageView {
         let frame = self.image.as_ref()?.size(0);
         let fits = frame.width.0 as u32 == width && frame.height.0 as u32 == height;
         (fits && ratio > 0.).then(|| {
-            let css = |d: u32| (d as f32 / ratio).floor() as u32;
+            let css = |d: u32| (d as f64 / ratio).floor() as u32;
             (css(width), css(height))
         })
     }
@@ -1401,5 +1431,37 @@ mod tests {
         let bottom = f32::from(corner.y) + 1080. * scale;
         assert!(f32::from(corner.x) >= 0. && right <= 600.);
         assert!(f32::from(corner.y) >= 0. && bottom <= 900.);
+    }
+
+    #[test]
+    fn a_forced_size_is_laid_out_at_the_size_asked_never_a_pixel_short() {
+        for (area, scale) in [
+            ((450., 805.), 1.25),
+            ((562., 1010.), 1.25),
+            ((900., 700.), 2.),
+            ((300., 300.), 1.),
+        ] {
+            for size in [
+                (390, 844),
+                (820, 1180),
+                (1280, 800),
+                (1920, 1080),
+                (1024, 768),
+            ] {
+                let area = Bounds::new(
+                    gpui::point(px(0.), px(0.)),
+                    gpui::size(px(area.0), px(area.1)),
+                );
+                let (_, (width, height, ratio)) = layout(area, scale, Some(size));
+                let css = |d: u32| (d as f64 / ratio).floor() as u32;
+                let (cw, ch) = (css(width), css(height));
+                // Exact where it's drawn at a fifth or more; never short.
+                if ratio / scale as f64 >= 0.2 {
+                    assert_eq!((cw, ch), size, "{size:?} in {area:?} at {scale}");
+                } else {
+                    assert!(cw >= size.0 && ch >= size.1, "{size:?}: {cw} × {ch}");
+                }
+            }
+        }
     }
 }

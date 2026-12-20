@@ -64,20 +64,17 @@ impl Root {
             Ok(target) => target,
         };
         // A page's size is the app's to set, in either page, not WebDriver's.
+        // Its own page before it's made waits for it, as the other tools do.
         if tool == "size" {
-            let page = match target {
-                handed_page::Target::Handed(page) => Some(page),
+            let page = match &target {
+                handed_page::Target::Handed(page) => Some(page.clone()),
                 handed_page::Target::Own => {
                     (self.agent_browser.runs.get(session)).and_then(|p| p.page.as_ref()?.upgrade())
                 }
             };
-            return match page {
-                Some(page) => handed_page::size_call(host, *call, &parsed, page, cx),
-                None => host.read(cx).answer_tool(
-                    *call,
-                    Err("Your browser page isn't open yet: `open` a page first.".into()),
-                ),
-            };
+            if let Some(page) = page {
+                return handed_page::size_call(host, *call, &parsed, page, cx);
+            }
         }
         if let handed_page::Target::Handed(page) = target {
             return self.handed_call(host, *call, tool, arguments, page, cx);
@@ -149,10 +146,7 @@ impl Root {
         page.starting = false;
         page.session = Some(made.clone());
         let Some(url) = page.restore.take() else {
-            for (host, call, tool, arguments) in std::mem::take(&mut page.waiting) {
-                run_tool(host, call, tool, arguments, made.clone(), cx);
-            }
-            return;
+            return self.run_waiting(&session, made, cx);
         };
         // Where it was before a restart, then what the agent asked meanwhile.
         let opening = made.clone();
@@ -161,16 +155,30 @@ impl Root {
             .spawn(async move { opening.open(&url) });
         cx.spawn(async move |this, cx| {
             let _ = opened.await;
-            let _ = this.update(cx, |root, cx| {
-                let Some(page) = root.agent_browser.runs.get_mut(&session) else {
-                    return;
-                };
-                for (host, call, tool, arguments) in std::mem::take(&mut page.waiting) {
-                    run_tool(host, call, tool, arguments, made.clone(), cx);
-                }
-            });
+            let _ = this.update(cx, |root, cx| root.run_waiting(&session, made, cx));
         })
         .detach();
+    }
+
+    /// The calls that waited for the session: through WebDriver, but `size`,
+    /// which is the page's.
+    fn run_waiting(&mut self, session: &str, made: Arc<Session>, cx: &mut Context<Self>) {
+        let Some(page) = self.agent_browser.runs.get_mut(session) else {
+            return;
+        };
+        let view = page.page.as_ref().and_then(|p| p.upgrade());
+        for (host, call, tool, arguments) in std::mem::take(&mut page.waiting) {
+            match (tool.as_str(), &view) {
+                ("size", Some(view)) => {
+                    let parsed = serde_json::from_str(&arguments).unwrap_or_default();
+                    handed_page::size_call(host, call, &parsed, view.clone(), cx);
+                }
+                ("size", None) => host
+                    .read(cx)
+                    .answer_tool(call, Err("Your browser page didn't open.".into())),
+                _ => run_tool(host, call, tool, arguments, made.clone(), cx),
+            }
+        }
     }
 
     /// The agent's page restored after a restart, shown: its session starts,
@@ -251,7 +259,24 @@ impl Root {
             engine.set_dark(dark);
             engine
         });
-        let page = cx.new(|cx| PageView::new(&engine, "about:blank".into(), window, cx));
+        // Its size and zoom as before a restart, from the tab kept for it.
+        let kept = (self.workspaces.iter())
+            .flat_map(|ws| ws.runs.iter())
+            .filter(|r| r.agent.session == session)
+            .flat_map(|r| r.tabs.iter())
+            .find_map(|t| match t {
+                Tab::Agent {
+                    view: None, kept, ..
+                } => Some(*kept),
+                _ => None,
+            });
+        let page = cx.new(|cx| {
+            let mut page = PageView::new(&engine, "about:blank".into(), window, cx);
+            if let Some(kept) = kept {
+                page.restore(kept.zoom, None, kept.forced, false, cx);
+            }
+            page
+        });
         let (gone, id) = (session.clone(), page.entity_id());
         cx.observe_release(&page, move |root, _, cx| {
             root.agent_page_closed(&gone, id, cx)
@@ -272,6 +297,7 @@ impl Root {
                     Some(view) => *view = Some(page.clone()),
                     None => run.tabs.push(Tab::Agent {
                         url: "about:blank".into(),
+                        kept: Default::default(),
                         view: Some(page.clone()),
                         name: None,
                     }),

@@ -274,10 +274,11 @@ pub enum Tab {
     },
     /// The agent's page, driven by its browser tools through WebDriver: kept
     /// while hidden, as WebDriver needs its window. Restored without a view,
-    /// at `url`, until it's shown or the agent next uses the browser, which
-    /// starts its session.
+    /// at `url` and with its size and zoom in `kept`, until it's shown or the
+    /// agent next uses the browser, which starts its session.
     Agent {
         url: String,
+        kept: Kept,
         view: Option<Entity<PageView>>,
         name: Option<String>,
     },
@@ -534,6 +535,11 @@ impl Workspace {
                             name: None,
                         }),
                         SavedKind::Agent(page) => run.tabs.push(Tab::Agent {
+                            kept: Kept {
+                                zoom: page.zoom,
+                                forced: page.size.map(|[w, h]| (w, h)),
+                                ..Kept::default()
+                            },
                             url: page.url,
                             view: None,
                             name: None,
@@ -935,10 +941,17 @@ impl Run {
                             SavedKind::Page(Kept::of(v.read(cx)).saved(v.read(cx).url().into()))
                         }
                         Tab::Page { url, kept, .. } => SavedKind::Page(kept.saved(url.clone())),
-                        Tab::Agent { view: Some(v), .. } => {
-                            SavedKind::Agent(SavedPage::at(v.read(cx).url()))
-                        }
-                        Tab::Agent { url, .. } => SavedKind::Agent(SavedPage::at(url.clone())),
+                        // Its size and zoom: WebDriver opens its address, at
+                        // the top, and the agent alone uses it.
+                        Tab::Agent { view: Some(v), .. } => SavedKind::Agent(
+                            Kept {
+                                scrolled: None,
+                                agent: false,
+                                ..Kept::of(v.read(cx))
+                            }
+                            .saved(v.read(cx).url().into()),
+                        ),
+                        Tab::Agent { url, kept, .. } => SavedKind::Agent(kept.saved(url.clone())),
                     };
                     let name = t.name().map(str::to_string);
                     Some(SavedTab { tab, name })
