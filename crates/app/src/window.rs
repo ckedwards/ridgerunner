@@ -108,8 +108,9 @@ pub struct Root {
     /// A file with unsaved edits in the active run, asked about before it
     /// closes.
     discard: Option<Discard>,
-    /// Each run's files tab, listened to for what it asks.
-    listening: std::collections::HashMap<gpui::EntityId, gpui::Subscription>,
+    /// Each run's files tab, listened to for what it asks and watched for
+    /// changes to save, and its pages and files listened to.
+    listening: std::collections::HashMap<gpui::EntityId, Vec<gpui::Subscription>>,
     /// A tab of the active run being renamed, by index, with the field its
     /// name is typed in.
     renaming: Option<(usize, Entity<InputState>)>,
@@ -139,8 +140,13 @@ pub struct Root {
     /// Where the mouse went down on the tabs' scrollbar, and the row's
     /// offset then, while its thumb is dragged.
     tab_thumb_grab: Option<(Pixels, Pixels)>,
-    /// Saves the state file once the panes stop being dragged.
-    saving_sizes: Option<gpui::Task<()>>,
+    /// The state file, written when what's kept changes.
+    store: std::cell::RefCell<state::Store>,
+    /// Saved workspaces that didn't read, or whose target didn't, kept as
+    /// they were in the file so each save writes them back.
+    unread: Vec<serde_json::Value>,
+    /// A save soon, after a change: one for a burst of changes.
+    saving: Option<gpui::Task<()>>,
 }
 
 /// A file with unsaved edits, asked about before it closes.
@@ -194,11 +200,29 @@ impl Root {
     /// on the add-workspace field.
     pub fn new(
         state: State,
+        store: state::Store,
+        notice: Option<String>,
         places: Vec<(Target, String)>,
         daemon: Arc<Daemon>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
+        // Whatever changes the window's state is saved soon after: a quit
+        // that skips the handlers below, as a logout's SIGTERM does, loses
+        // only the last moment.
+        cx.observe_self(|this, cx| this.save_soon(cx)).detach();
+        cx.on_app_quit(|this, cx| {
+            this.save(cx);
+            async {}
+        })
+        .detach();
+        // Closing the window drops the root before the app's quit handlers
+        // run, so it saves on its own.
+        let root = cx.weak_entity();
+        window.on_window_should_close(cx, move |_, cx| {
+            let _ = root.update(cx, |this, cx| this.save(cx));
+            true
+        });
         cx.observe_window_activation(window, |this, window, cx| {
             this.in_front = window.is_window_active();
             // When it was last looked at, kept for the next launch.
@@ -269,7 +293,7 @@ impl Root {
                 browser::Engine::new(profile)
             }),
             in_front: window.is_window_active(),
-            notice: None,
+            notice,
             listening: std::collections::HashMap::new(),
             discard: None,
             renaming: None,
@@ -284,19 +308,39 @@ impl Root {
             tab_drag_speed: 0.,
             tab_drag_scrolling: None,
             tab_thumb_grab: None,
-            saving_sizes: None,
+            store: std::cell::RefCell::new(store),
+            unread: Vec::new(),
+            saving: None,
         };
         cx.set_global(crate::file::PageEngine(root.engine.clone()));
         cx.set_global(state.sizes);
-        cx.observe_global::<Sizes>(|this, cx| this.save_sizes_soon(cx))
+        cx.observe_global::<Sizes>(|this, cx| this.save_soon(cx))
             .detach();
         // The settings, before any terminal opens.
         term::set_scrollback_lines(root.scrollback as usize);
         root.apply_theme(window, cx);
         let colors = Theme::get(cx).terminal;
-        for saved in state.workspaces {
+        // The active workspace, among those that open.
+        let mut active = None;
+        let mut unread = Vec::new();
+        for (index, saved) in state.workspaces.into_iter().enumerate() {
+            if index == state.active {
+                active = Some(root.workspaces.len());
+            }
+            let saved = match saved {
+                state::Kept::Read(saved) => saved,
+                state::Kept::Unread(value, why) => {
+                    unread.push(format!("one didn't read ({why})"));
+                    root.unread.push(value);
+                    continue;
+                }
+            };
             let Ok(target) = Target::parse(&saved.target) else {
-                eprintln!("ridge: skipping a saved workspace on {:?}", saved.target);
+                unread.push(format!(
+                    "{}'s target {:?} didn't read",
+                    saved.path, saved.target
+                ));
+                root.unread.extend(serde_json::to_value(&saved).ok());
                 continue;
             };
             let host = root.host_for(target, cx);
@@ -341,7 +385,20 @@ impl Root {
                 );
             }
         }
-        root.active = state.active.min(root.workspaces.len().saturating_sub(1));
+        if !unread.is_empty() {
+            let kept = format!(
+                "Saved workspaces left closed, and kept in the state file as they were: {}.",
+                unread.join("; ")
+            );
+            eprintln!("ridge: {kept}");
+            root.notice = Some(match root.notice.take() {
+                Some(notice) => format!("{notice} {kept}"),
+                None => kept,
+            });
+        }
+        root.active = active
+            .unwrap_or(0)
+            .min(root.workspaces.len().saturating_sub(1));
         for (target, path) in places {
             let known = root
                 .workspaces
@@ -396,8 +453,31 @@ impl Root {
         host
     }
 
-    /// Writes the workspaces and their runs down, for the next launch.
+    /// Writes the workspaces and their runs down, for the next launch, when
+    /// they changed since the last save.
     fn save(&self, cx: &App) {
+        let state = self.state(cx);
+        self.store.borrow_mut().save(&state);
+    }
+
+    /// Saves a moment after a change, so a burst of changes writes once.
+    fn save_soon(&mut self, cx: &mut Context<Self>) {
+        if self.saving.is_some() {
+            return;
+        }
+        self.saving = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor()
+                .timer(Duration::from_millis(500))
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                this.saving = None;
+                this.save(cx);
+            });
+        }));
+    }
+
+    /// What's kept for the next launch.
+    fn state(&self, cx: &App) -> State {
         let workspaces = self
             .workspaces
             .iter()
@@ -423,8 +503,10 @@ impl Root {
                         .unwrap_or(0)
                 },
             })
+            .map(state::Kept::Read)
+            .chain((self.unread.iter()).map(|v| state::Kept::Unread(v.clone(), String::new())))
             .collect();
-        state::save(&State {
+        State {
             workspaces,
             active: self.active,
             recent: self.recent.clone(),
@@ -440,21 +522,7 @@ impl Root {
                 (true, false) => AgentPane::Sidebar,
                 (true, true) => AgentPane::Wide,
             },
-        });
-    }
-
-    /// Saves the state file a moment after the panes' sizes last changed, so
-    /// a drag writes it once.
-    fn save_sizes_soon(&mut self, cx: &mut Context<Self>) {
-        self.saving_sizes = Some(cx.spawn(async move |this, cx| {
-            cx.background_executor()
-                .timer(Duration::from_millis(300))
-                .await;
-            let _ = this.update(cx, |this, cx| {
-                this.saving_sizes = None;
-                this.save(cx);
-            });
-        }));
+        }
     }
 
     /// Listens to the files tab and file views of each run not yet listened
@@ -512,7 +580,7 @@ impl Root {
                 cx.subscribe_in(&file, window, move |root, _, OpenLink(url), window, cx| {
                     root.follow_link(ws, run, url, window, cx)
                 });
-            self.listening.insert(id, subscription);
+            self.listening.insert(id, vec![subscription]);
         }
         for (id, ws, run, page) in pages {
             if self.listening.contains_key(&id) {
@@ -526,7 +594,7 @@ impl Root {
                 }
                 cx.notify();
             });
-            self.listening.insert(id, subscription);
+            self.listening.insert(id, vec![subscription]);
         }
         for (id, ws, run, view) in views {
             if self.listening.contains_key(&id) {
@@ -546,7 +614,9 @@ impl Root {
                         }
                     },
                 );
-            self.listening.insert(id, subscription);
+            // The files open, the one shown and the tree's mode are kept.
+            let changes = cx.observe(&view, |root, _, cx| root.save_soon(cx));
+            self.listening.insert(id, vec![subscription, changes]);
         }
     }
 
@@ -970,6 +1040,9 @@ impl Root {
         if let Some(ws) = self.workspaces.get_mut(self.active) {
             ws.add_shell(colors, cx);
             self.focus_active(window, cx);
+            // Saved now, as `ridged` has the shell: one left out of the
+            // file would be found by the next shell given its name.
+            self.save(cx);
             cx.notify();
         }
     }
@@ -990,6 +1063,9 @@ impl Root {
         if let Some(ws) = self.workspaces.get_mut(self.active) {
             ws.close_tab(index, cx);
             self.focus_active(window, cx);
+            // Saved now, as `ridged` has let a closed shell go: one left in
+            // the file would start again.
+            self.save(cx);
             cx.notify();
         }
     }
@@ -2276,14 +2352,17 @@ impl Root {
         }
         self.refresh_pull_request(cx);
         self.sync_base(cx);
-        // The run on screen, in a window in front, has been looked at.
+        // The run on screen, in a window in front, has been looked at: kept
+        // when that clears its finish, and not at every frame.
         if !self.overview && window.is_window_active() {
-            if let Some(run) = self
-                .workspaces
-                .get_mut(self.active)
+            let app: &App = cx;
+            let looked = (self.workspaces.get_mut(self.active))
                 .and_then(|ws| ws.runs.get_mut(ws.active_run))
-            {
-                run.seen = Some(Instant::now());
+                .filter(|run| run.state(app).0 == RunState::Done)
+                .map(|run| run.seen = Some(Instant::now()))
+                .is_some();
+            if looked {
+                self.save_soon(cx);
             }
         }
         let mut root = div()

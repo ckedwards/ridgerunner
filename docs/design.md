@@ -302,12 +302,18 @@ machine or the daemon restarts, the app reopens everything as it was:
   browser tab's page. They are kept in a state file (`$XDG_STATE_HOME/ridgerunner/state.json`, or under
   `~/Library/Application Support/Ridgerunner` on macOS), with the places added before. A run
   keeps the id that names its sessions, so a launch attaches to the sessions `ridged` kept.
+- **Saving:** the state file is written half a second after any change, and when the window
+  closes or the app quits, so a logout or a crash loses at most the last moment. A shell
+  opened or closed is written at once, as `ridged` has already started or ended it. A state
+  file that doesn't read is moved aside, as `state.json.bad-<seconds since the epoch>`, before
+  the app writes a new one. A saved workspace that doesn't read, or whose target doesn't, is
+  left closed and kept in the file as it was, and the app says so.
 - **Agent conversations:** the app starts Claude Code with a session ID of its own choosing
   (`--session-id <uuid>`) and keeps it, and a restore runs `claude --resume <uuid>`. Both flags
   are in Claude Code 2.1.337. `sh` picks between them by whether the conversation's transcript
   exists, as `--resume` fails before the first prompt and `--session-id` after it. Each hook
   reports the conversation in use, so after `/clear` the app keeps the new one.
-- **Shells** start fresh in the same folder. The old scrollback can show above them, if
+- **Shells** start fresh in the run's folder, not the one they had moved to. The old scrollback can show above them, if
   libghostty's snapshots can save and restore it.
 - **Commands that were running,** such as a dev server or a test run, can't be resumed: they show
   as ended, with a way to run them again.
@@ -1289,6 +1295,8 @@ one 908-byte version from January 2021, a library only, with no command and no r
 | 2026-12-19 | A branch in no stack has Create stack in the chip's panel, starting a stack with the branch at the bottom and a new one on top (`gh stack init`), named apart from Add to stack. A stack had been started only by the agent in its terminal, so a run couldn't make its first stacked branch from the panel |
 | 2026-12-19 | The agent can see its run through tools in `ridged mcp`: `run`, `viewing`, `terminal` and `page`, which reads any of the run's browser tabs, the pull request's among them, without clicking or typing there. Rejected: a summary of the run added to every prompt, which adds context the user didn't ask for |
 | 2026-12-19 | The agent can start a run in its workspace, a new worktree on a branch with a first prompt for its agent, through `start_run` in `ridged mcp`. The run doesn't take the screen; Claude Code's permission prompt is the only confirmation; a devcontainer workspace's new container takes the settings' defaults; a plain container's workspace refuses. Left out: closing runs and driving another run's agent |
+| 2026-12-19 | The state file is written half a second after any change, and when the window closes or the app quits, in place of after some actions and when the window lost focus, which missed closing and opening shells and the files tab. A logout's SIGTERM skips gpui's quit handlers, so the save after each change is what covers it |
+| 2026-12-19 | A state file that doesn't read is moved aside as `state.json.bad-<time>`, in place of being written over by the launch's save. A saved workspace that doesn't read, or whose target doesn't, is kept in the file as it was, in place of being dropped. The fields that say what a workspace or a run is have no default, so a renamed one fails to read and is kept, where a default would read it as empty and lose it |
 
 ## References
 

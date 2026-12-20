@@ -6,14 +6,19 @@
 use crate::split::Sizes;
 use crate::theme::Pair;
 use crate::workspace::Credentials;
-use serde::{Deserialize, Serialize};
-use std::path::PathBuf;
+use serde::{Deserialize, Deserializer, Serialize, Serializer, de::DeserializeOwned};
+use std::path::{Path, PathBuf};
 
+/// `workspaces` and the fields that say what a workspace or a run is have no
+/// default on purpose: one renamed then fails to read rather than reading as
+/// empty, so what it held is kept, not lost.
 #[derive(Serialize, Deserialize)]
 pub struct State {
-    pub workspaces: Vec<SavedWorkspace>,
+    pub workspaces: Vec<Kept<SavedWorkspace>>,
+    #[serde(default)]
     pub active: usize,
     /// Places added before, most recent first, as typed in the field.
+    #[serde(default)]
     pub recent: Vec<String>,
     /// What closing a run does with its worktree, when remembered: remove it
     /// (true) or keep it.
@@ -103,7 +108,34 @@ pub struct SavedWorkspace {
     #[serde(default)]
     pub devcontainer: bool,
     pub runs: Vec<SavedRun>,
+    #[serde(default)]
     pub active_run: usize,
+}
+
+/// A saved piece as read, or as it was in the file when it didn't read, with
+/// why: kept so the next save writes it back rather than dropping it.
+pub enum Kept<T> {
+    Read(T),
+    Unread(serde_json::Value, String),
+}
+
+impl<'de, T: DeserializeOwned> Deserialize<'de> for Kept<T> {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        let value = serde_json::Value::deserialize(d)?;
+        Ok(match T::deserialize(&value) {
+            Ok(read) => Kept::Read(read),
+            Err(e) => Kept::Unread(value, e.to_string()),
+        })
+    }
+}
+
+impl<T: Serialize> Serialize for Kept<T> {
+    fn serialize<S: Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        match self {
+            Kept::Read(read) => read.serialize(s),
+            Kept::Unread(value, _) => value.serialize(s),
+        }
+    }
 }
 
 #[derive(Serialize, Deserialize, Clone)]
@@ -284,37 +316,104 @@ pub fn unsaved_key(target: &str, path: &str) -> String {
     format!("{target}\0{path}")
 }
 
-/// The saved state, or an empty one: a file that won't read is reported
-/// and left for the next save to replace.
-pub fn load() -> State {
-    let Some(file) = file() else {
-        return State::default();
-    };
-    match std::fs::read(&file) {
-        Ok(bytes) => serde_json::from_slice(&bytes).unwrap_or_else(|e| {
-            eprintln!(
-                "ridge: {} doesn't read, starting afresh: {e}",
-                file.display()
-            );
-            State::default()
-        }),
-        Err(_) => State::default(),
+/// The state file: read once at launch, then written whenever what's kept
+/// changes.
+pub struct Store {
+    file: Option<PathBuf>,
+    /// What was last written, so the same state isn't written again.
+    written: Option<Vec<u8>>,
+    /// The file didn't read and couldn't be moved aside: it's left alone
+    /// rather than written over.
+    frozen: bool,
+}
+
+impl Store {
+    /// The state file where the app keeps it.
+    pub fn open() -> Self {
+        Self::at(file())
+    }
+
+    fn at(file: Option<PathBuf>) -> Self {
+        Self {
+            file,
+            written: None,
+            frozen: false,
+        }
+    }
+
+    /// The saved state, or an empty one, with what went wrong to tell the
+    /// user. A file that doesn't read is moved aside, as
+    /// `state.json.bad-<seconds since the epoch>`, before anything is written
+    /// over it.
+    pub fn load(&mut self) -> (State, Option<String>) {
+        let Some(file) = self.file.clone() else {
+            return (State::default(), None);
+        };
+        let why = match std::fs::read(&file) {
+            Ok(bytes) => match serde_json::from_slice(&bytes) {
+                Ok(state) => return (state, None),
+                Err(e) => e.to_string(),
+            },
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                return (State::default(), None);
+            }
+            Err(e) => e.to_string(),
+        };
+        let aside = aside(&file);
+        let notice = match std::fs::rename(&file, &aside) {
+            Ok(()) => format!(
+                "{} didn't read ({why}), so the app started without it. It's kept as {}.",
+                file.display(),
+                aside.display()
+            ),
+            Err(e) => {
+                self.frozen = true;
+                format!(
+                    "{} didn't read ({why}) and couldn't be moved aside ({e}), so the app \
+                     started without it and won't save over it.",
+                    file.display()
+                )
+            }
+        };
+        eprintln!("ridge: {notice}");
+        (State::default(), Some(notice))
+    }
+
+    /// Writes the state, unless it's what was last written. Written to a
+    /// temporary file, then renamed over the old, so a crash never leaves
+    /// half a file.
+    pub fn save(&mut self, state: &State) {
+        let Some(file) = self.file.as_ref().filter(|_| !self.frozen) else {
+            return;
+        };
+        let bytes = match serde_json::to_vec_pretty(state) {
+            Ok(bytes) => bytes,
+            Err(e) => return eprintln!("ridge: can't save {}: {e}", file.display()),
+        };
+        if self.written.as_ref() == Some(&bytes) {
+            return;
+        }
+        let write = || -> std::io::Result<()> {
+            std::fs::create_dir_all(file.parent().unwrap())?;
+            let temporary = file.with_extension("json.tmp");
+            std::fs::write(&temporary, &bytes)?;
+            std::fs::rename(&temporary, file)
+        };
+        match write() {
+            Ok(()) => self.written = Some(bytes),
+            Err(e) => eprintln!("ridge: can't save {}: {e}", file.display()),
+        }
     }
 }
 
-/// Written to a temporary file, then renamed over the old, so a crash never
-/// leaves half a file.
-pub fn save(state: &State) {
-    let Some(file) = file() else { return };
-    let write = || -> std::io::Result<()> {
-        std::fs::create_dir_all(file.parent().unwrap())?;
-        let temporary = file.with_extension("json.tmp");
-        std::fs::write(&temporary, serde_json::to_vec_pretty(state)?)?;
-        std::fs::rename(&temporary, &file)
-    };
-    if let Err(e) = write() {
-        eprintln!("ridge: can't save {}: {e}", file.display());
-    }
+/// Where a state file that didn't read is moved: beside it, named for now.
+fn aside(file: &Path) -> PathBuf {
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs());
+    let mut name = file.file_name().unwrap_or_default().to_os_string();
+    name.push(format!(".bad-{now}"));
+    file.with_file_name(name)
 }
 
 #[cfg(test)]
@@ -383,5 +482,106 @@ mod tests {
         );
         let back: Vec<SavedTab> = serde_json::from_str(&json).unwrap();
         assert_eq!(back, tabs);
+    }
+
+    /// A folder of its own for each test, emptied first.
+    fn folder(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("ridge-state-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    fn files_in(dir: &Path) -> Vec<String> {
+        let mut names: Vec<String> = std::fs::read_dir(dir)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        names.sort();
+        names
+    }
+
+    #[test]
+    fn no_file_is_a_first_launch_without_a_notice() {
+        let dir = folder("none");
+        let (state, notice) = Store::at(Some(dir.join("state.json"))).load();
+        assert!(state.workspaces.is_empty());
+        assert_eq!(notice, None);
+    }
+
+    #[test]
+    fn a_file_that_doesnt_read_is_moved_aside_before_a_save() {
+        let dir = folder("bad");
+        let file = dir.join("state.json");
+        std::fs::write(&file, "{ not json").unwrap();
+        let mut store = Store::at(Some(file.clone()));
+        let (state, notice) = store.load();
+        assert!(state.workspaces.is_empty());
+        assert!(notice.unwrap().contains("state.json.bad-"));
+        store.save(&state);
+        let names = files_in(&dir);
+        assert_eq!(names.len(), 2, "{names:?}");
+        assert_eq!(names[0], "state.json");
+        assert!(names[1].starts_with("state.json.bad-"), "{names:?}");
+        assert_eq!(std::fs::read(dir.join(&names[1])).unwrap(), b"{ not json");
+    }
+
+    #[test]
+    fn a_workspace_that_doesnt_read_is_written_back_as_it_was() {
+        let dir = folder("kept");
+        let file = dir.join("state.json");
+        let odd = r#"{"target":"local","folder":"/srv/api","runs":[]}"#;
+        std::fs::write(
+            &file,
+            format!(
+                r#"{{"workspaces":[{odd},{{"target":"local","path":"/srv/web","runs":[]}}],"active":0,"recent":[]}}"#
+            ),
+        )
+        .unwrap();
+        let mut store = Store::at(Some(file.clone()));
+        let (state, notice) = store.load();
+        assert_eq!(notice, None);
+        match &state.workspaces[..] {
+            [Kept::Unread(_, why), Kept::Read(web)] => {
+                assert!(why.contains("path"), "{why}");
+                assert_eq!(web.path, "/srv/web");
+            }
+            _ => panic!("expected one unread workspace, then one read"),
+        }
+        store.save(&state);
+        let written: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+        let odd: serde_json::Value = serde_json::from_str(odd).unwrap();
+        assert_eq!(written["workspaces"][0], odd);
+    }
+
+    #[test]
+    fn a_missing_workspaces_list_is_a_file_that_doesnt_read() {
+        let dir = folder("renamed");
+        let file = dir.join("state.json");
+        std::fs::write(&file, r#"{"spaces":[],"active":0,"recent":[]}"#).unwrap();
+        let (_, notice) = Store::at(Some(file)).load();
+        assert!(notice.is_some());
+        assert!(files_in(&dir)[0].starts_with("state.json.bad-"));
+    }
+
+    #[test]
+    fn the_same_state_is_written_once() {
+        let dir = folder("once");
+        let file = dir.join("state.json");
+        let mut store = Store::at(Some(file.clone()));
+        store.save(&State::default());
+        std::fs::write(&file, "changed outside").unwrap();
+        store.save(&State::default());
+        assert_eq!(std::fs::read(&file).unwrap(), b"changed outside");
+        store.save(&State {
+            sounds: false,
+            ..State::default()
+        });
+        assert!(
+            std::fs::read_to_string(&file)
+                .unwrap()
+                .contains(r#""sounds": false"#)
+        );
     }
 }

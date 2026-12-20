@@ -70,7 +70,8 @@ fn main() {
         .collect::<Result<_, _>>()
         .unwrap_or_else(|e| fail(e));
     let daemon = Arc::new(daemon().unwrap_or_else(|e| fail(e)));
-    let state = state::load();
+    let mut store = state::Store::open();
+    let (state, notice) = store.load();
 
     application()
         .with_assets(look::Assets)
@@ -91,7 +92,9 @@ fn main() {
                     ..Default::default()
                 },
                 cx,
-                move |window, cx| cx.new(|cx| Root::new(state, places, daemon, window, cx)),
+                move |window, cx| {
+                    cx.new(|cx| Root::new(state, store, notice, places, daemon, window, cx))
+                },
             )
             .detach_and_log_err(cx);
             cx.on_window_closed(|cx, _| cx.quit()).detach();

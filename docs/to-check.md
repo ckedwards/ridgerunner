@@ -308,3 +308,22 @@ worktree and back, also across a restart. The rest needs clicks, GitHub or a rea
       in a real Claude Code session; a subagent working in another worktree doesn't.
 - [ ] **An unsaved edit** in the run when its agent moves: the run stays, and a notice says
       the agent moved.
+
+## Restoring after a restart
+
+- [ ] **A closed shell stays closed:** close a shell tab and close the window at once; after
+      reopening, the shell isn't back.
+- [ ] **A new shell is kept through a crash:** open a shell, wait a second, `kill -9` the app;
+      after reopening, the shell's tab is there with its output, and the next new shell is
+      a fresh one.
+- [ ] **The files tab through a crash:** show a file from the tree, edit it so it's kept, open
+      All files, then `kill -9` the app a second later; after reopening, the file is in the
+      open list with its edits, and the tree shows every file.
+- [ ] **A logout:** make a change (a tab chosen, a shell closed), wait a second and log out;
+      after logging in again, the change is there.
+- [ ] **A state file that doesn't read:** with the app closed, break `state.json` (a stray
+      character); the app opens empty, says the file was moved aside and where, and
+      `state.json.bad-<time>` holds what was there.
+- [ ] **A workspace that doesn't read:** with the app closed, rename `path` in one saved
+      workspace; the others open, the app says one was left closed, and after a quit that
+      workspace is still in `state.json` as edited.
