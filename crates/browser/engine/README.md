@@ -51,3 +51,8 @@ In `host/`:
   WebDriver's arguments, so each session's page is a view the app draws.
 - **The color scheme:** `ColorScheme` tells every page whether the app is light or dark
   (`prefers-color-scheme`), through Ladybird's own appearance setting.
+- **Scripts for the agent:** `Evaluate` runs a script in a page as Ladybird's console would,
+  and `Evaluated` answers with the string it gave, so the agent can read and click in the
+  user's pages, which aren't WebDriver's.
+- **Find in page:** `Find` passes a query, the next or previous match, or the end to
+  Ladybird's own find, and `Found` answers with the current match and the count.

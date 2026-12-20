@@ -181,7 +181,7 @@ pub enum PageEvent {
     /// Its title changed.
     Title,
     /// What a bar shows of it changed: its address, whether it's loading,
-    /// whether it can go back or forward, or its icon.
+    /// whether it can go back or forward, its icon, or where a find is.
     Changed,
     /// It asked for a new window: a page for this URL.
     NewWindow(String),
@@ -239,6 +239,8 @@ pub struct PageView {
     scroll_check: Option<Task<()>>,
     /// A size forced on it, in CSS pixels, in place of fitting its box.
     forced: Option<(u32, u32)>,
+    /// Where a find is: the current match from 0, and the count once known.
+    found: Option<(u64, Option<u64>)>,
 }
 
 /// The smallest and largest size that can be forced, in CSS pixels.
@@ -442,7 +444,41 @@ impl PageView {
             scroll_to: None,
             scroll_check: None,
             forced: None,
+            found: None,
         }
+    }
+
+    /// Finds `query` in the page, through Ladybird's own find, and shows
+    /// the first match; an empty one ends the find.
+    pub fn find(&mut self, query: &str, match_case: bool, cx: &mut Context<Self>) {
+        if query.is_empty() {
+            return self.end_find(cx);
+        }
+        self.send(
+            Message::new(ToHost::Find, self.id)
+                .u8(0)
+                .u8(match_case as u8)
+                .str(query),
+        );
+    }
+
+    /// The next match, or the one before, going round.
+    pub fn find_step(&mut self, forward: bool) {
+        self.send(Message::new(ToHost::Find, self.id).u8(if forward { 1 } else { 2 }));
+    }
+
+    /// Ends the find, taking its highlights away.
+    pub fn end_find(&mut self, cx: &mut Context<Self>) {
+        self.send(Message::new(ToHost::Find, self.id).u8(3));
+        if self.found.take().is_some() {
+            cx.emit(PageEvent::Changed);
+        }
+    }
+
+    /// Where the find is: the current match from 0, and the count once
+    /// Ladybird knows it; none before an answer.
+    pub fn found(&self) -> Option<(u64, Option<u64>)> {
+        self.found
     }
 
     /// The size forced on it, in CSS pixels; none while it fits its box.
@@ -827,6 +863,10 @@ impl PageView {
             FromHost::LinkHovered { url, .. } => {
                 self.hovered = url.into();
                 cx.notify();
+            }
+            FromHost::Found { current, total, .. } => {
+                self.found = Some((current, total));
+                cx.emit(PageEvent::Changed);
             }
             FromHost::Evaluated {
                 request, result, ..

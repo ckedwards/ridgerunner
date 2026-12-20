@@ -45,6 +45,9 @@ pub(crate) enum ToHost {
     /// Added for Ridgerunner: a script to evaluate in the page, answered by
     /// `FromHost::Evaluated`, for the agent to read the run's pages.
     Evaluate = 28,
+    /// Added for Ridgerunner: find in page, through Ladybird's: a query,
+    /// the next or previous match, or done. Answered by `FromHost::Found`.
+    Find = 29,
 }
 
 /// A message to the host, written field by field.
@@ -220,6 +223,13 @@ pub(crate) enum FromHost {
         request: u64,
         result: Result<String, String>,
     },
+    /// Where a find is (`ToHost::Find`): the current match's index from 0,
+    /// and the count, once known.
+    Found {
+        view: u64,
+        current: u64,
+        total: Option<u64>,
+    },
     /// A snapshot asked for (`ToHost::Snapshot`): its buffer (whose
     /// descriptor came with it), or none.
     Snapshot {
@@ -255,6 +265,7 @@ impl FromHost {
             | LinkHovered { view, .. }
             | ThemeColor { view, .. }
             | Evaluated { view, .. }
+            | Found { view, .. }
             | Snapshot { view, .. } => Some(*view),
         }
     }
@@ -453,6 +464,16 @@ pub(crate) fn parse(kind: u8, fields: &[u8]) -> Option<FromHost> {
                 result: if given { Ok(text) } else { Err(text) },
             }
         }
+        125 => {
+            let current = f.u64()?;
+            let known = f.u8()? != 0;
+            let total = f.u64()?;
+            FromHost::Found {
+                view,
+                current,
+                total: known.then_some(total),
+            }
+        }
         113 => FromHost::LinkHovered {
             view,
             url: f.str()?,
@@ -546,5 +567,23 @@ mod tests {
         };
         assert_eq!(answer(1, b"text"), Some(evaluated(Ok("text".into()))));
         assert_eq!(answer(0, b"Object"), Some(evaluated(Err("Object".into()))));
+    }
+
+    #[test]
+    fn a_find_says_its_match_and_count_once_known() {
+        let found = |known: u8| {
+            let mut fields = 9u64.to_le_bytes().to_vec();
+            fields.extend_from_slice(&2u64.to_le_bytes());
+            fields.push(known);
+            fields.extend_from_slice(&7u64.to_le_bytes());
+            parse(125, &fields)
+        };
+        let at = |total| FromHost::Found {
+            view: 9,
+            current: 2,
+            total,
+        };
+        assert_eq!(found(1), Some(at(Some(7))));
+        assert_eq!(found(0), Some(at(None)));
     }
 }

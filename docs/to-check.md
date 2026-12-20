@@ -352,6 +352,11 @@ and keys are untried.
       another site.
 - [ ] **The ⋯ menu:** reload without the cache, Copy address, and Open in your browser, which
       opens the system's browser. A click outside closes it, as Esc does.
+- [ ] **Find in page:** Ctrl+F, or Find in page in the ⋯ menu, opens a box at the page's top
+      right with its text selected; typing finds as you go, with "2 of 3" or "No results",
+      Enter and Shift+Enter (or the arrows) go to the next and previous match, and Esc or ×
+      closes it and takes the highlights away. Checked that a find answers with its count and
+      highlights; the keys and clicks are untried.
 - [ ] **The link under the pointer** shows in the page's bottom-left corner, and goes when the
       pointer leaves it.
 - [ ] **The agent's page** has the bar too.

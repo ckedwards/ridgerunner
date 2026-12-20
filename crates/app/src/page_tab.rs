@@ -1,7 +1,7 @@
 //! A page tab: a browser page with its bar over it, after VS Code's
 //! integrated browser. Back, forward, reload or stop, the address, the zoom
 //! while it isn't 100%, the page's size, handing it to the agent, and a ⋯
-//! menu; see "Pages" in `docs/design.md`. What the page is, its address,
+//! menu, with find in page over it; see "Pages" in `docs/design.md`. What the page is, its address,
 //! history, zoom and size, is the page's (`PageView`): this only shows it
 //! and asks for changes.
 
@@ -49,6 +49,9 @@ pub struct PageTab {
     menu: Option<Menu>,
     /// The custom size's width and height.
     custom: (Entity<InputState>, Entity<InputState>),
+    /// Find in page: whether its box is open, and its field.
+    finding: bool,
+    find: Entity<InputState>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -75,7 +78,20 @@ impl PageTab {
                 this.force_custom(cx);
             }
         };
+        let find = field::state("", "Find", window, cx);
         let subscriptions = vec![
+            cx.subscribe_in(
+                &find,
+                window,
+                |this, _, event: &InputEvent, _, cx| match event {
+                    InputEvent::Change => this.run_find(cx),
+                    InputEvent::PressEnter { shift, .. } => {
+                        let forward = !*shift;
+                        this.page.update(cx, |p, _| p.find_step(forward));
+                    }
+                    _ => {}
+                },
+            ),
             cx.subscribe_in(&custom.0, window, custom_enter),
             cx.subscribe_in(&custom.1, window, custom_enter),
             cx.subscribe(&page, |this, _, event: &PageEvent, cx| {
@@ -101,8 +117,41 @@ impl PageTab {
             pending_address: None,
             menu: None,
             custom,
+            finding: false,
+            find,
             _subscriptions: subscriptions,
         }
+    }
+
+    /// Ctrl+F: the find box, its text selected, finding it again.
+    fn open_find(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.finding = true;
+        self.menu = None;
+        self.find.update(cx, |s, cx| {
+            s.focus(window, cx);
+            s.select_all(window, cx);
+        });
+        self.run_find(cx);
+        cx.notify();
+    }
+
+    /// Esc: the find box closes, its highlights go, and the page has the
+    /// keys.
+    fn close_find(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.finding = false;
+        self.page.update(cx, |p, cx| p.end_find(cx));
+        let focus = self.page.read(cx).focus_handle(cx);
+        window.focus(&focus, cx);
+        cx.notify();
+    }
+
+    /// Finds what's in the find box, as it's typed.
+    fn run_find(&mut self, cx: &mut Context<Self>) {
+        if !self.finding {
+            return;
+        }
+        let query = field::value(&self.find, cx);
+        self.page.update(cx, |p, cx| p.find(&query, false, cx));
     }
 
     /// Puts the page's address in the field, unless something's being typed
@@ -110,6 +159,8 @@ impl PageTab {
     fn follow_page(&mut self, cx: &mut Context<Self>) {
         let url = shown_address(self.page.read(cx).url());
         if url != self.shown {
+            // A new page: the find, if open, is found in it.
+            self.run_find(cx);
             let typing = field::value(&self.address, cx) != self.shown;
             self.shown = url.clone();
             if !typing {
@@ -148,13 +199,22 @@ impl PageTab {
         window.focus(&focus, cx);
     }
 
-    /// The bar's keys, taken before the page's: Ctrl+L, the zoom, and Esc in
-    /// the address field.
+    /// The bar's keys, taken before the page's: Ctrl+L, Ctrl+F, the zoom,
+    /// and Esc in the address and find fields.
     fn capture_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let k = &event.keystroke;
         let m = k.modifiers;
         let in_address = self.address.read(cx).focus_handle(cx).is_focused(window);
+        let in_find = self.find.read(cx).focus_handle(cx).is_focused(window);
         let handled = match (k.key.as_str(), m.control, m.alt) {
+            ("escape", false, false) if in_find => {
+                self.close_find(window, cx);
+                true
+            }
+            ("f", true, false) if !m.shift => {
+                self.open_find(window, cx);
+                true
+            }
             ("escape", false, false) if in_address => {
                 self.drop_address(window, cx);
                 true
@@ -376,6 +436,95 @@ impl PageTab {
             )
     }
 
+    /// The find box, at the page's top right: the field, which match of how
+    /// many, the one before and the next, and closing it.
+    fn render_find(&self, t: &Theme, cx: &mut Context<Self>) -> Option<AnyElement> {
+        if !self.finding {
+            return None;
+        }
+        let typed = !field::value(&self.find, cx).is_empty();
+        let count = match (typed, self.page.read(cx).found()) {
+            (false, _) | (true, None) => String::new(),
+            (true, Some((_, Some(0)))) => "No results".into(),
+            (true, Some((current, Some(total)))) => format!("{} of {total}", current + 1),
+            (true, Some((current, None))) => format!("{}", current + 1),
+        };
+        let found = matches!(self.page.read(cx).found(), Some((_, Some(n)))  if n > 0);
+        Some(
+            div()
+                .absolute()
+                .top(px(BAR + 4.))
+                .right(px(12.))
+                .flex()
+                .items_center()
+                .gap(px(4.))
+                .pl(px(8.))
+                .pr(px(4.))
+                .py(px(4.))
+                .bg(t.raised)
+                .border_1()
+                .border_color(t.border)
+                .rounded(px(6.))
+                .shadow_lg()
+                .text_size(px(12.5))
+                .occlude()
+                .child(
+                    div()
+                        .w(px(200.))
+                        .h(px(24.))
+                        .px(px(6.))
+                        .flex()
+                        .items_center()
+                        .bg(t.chrome)
+                        .border_1()
+                        .border_color(t.accent)
+                        .rounded(px(4.))
+                        .child(Input::new(&self.find).appearance(false).px_0().flex_1()),
+                )
+                .child(
+                    div()
+                        .w(px(70.))
+                        .text_center()
+                        .text_size(px(12.))
+                        .text_color(t.muted)
+                        .child(count),
+                )
+                .child(
+                    button(
+                        t,
+                        "page-find-previous",
+                        "icons/chevron-up.svg",
+                        "Previous  Shift+Enter",
+                        found,
+                    )
+                    .on_click(
+                        cx.listener(|this, _, _, cx| {
+                            this.page.update(cx, |p, _| p.find_step(false))
+                        }),
+                    ),
+                )
+                .child(
+                    button(
+                        t,
+                        "page-find-next",
+                        "icons/chevron-down.svg",
+                        "Next  Enter",
+                        found,
+                    )
+                    .on_click(
+                        cx.listener(|this, _, _, cx| {
+                            this.page.update(cx, |p, _| p.find_step(true))
+                        }),
+                    ),
+                )
+                .child(
+                    button(t, "page-find-close", "icons/close.svg", "Close  Esc", true)
+                        .on_click(cx.listener(|this, _, window, cx| this.close_find(window, cx))),
+                )
+                .into_any_element(),
+        )
+    }
+
     /// A menu's box, under the bar, `right` from the tab's right edge.
     fn menu_box(&self, t: &Theme, right: f32, cx: &mut Context<Self>) -> Div {
         div()
@@ -559,6 +708,10 @@ impl PageTab {
         let menu = self
             .menu_box(t, 6., cx)
             .w(px(270.))
+            .child(
+                item("page-find", "Find in page", Some("Ctrl+F"))
+                    .on_click(cx.listener(|this, _, window, cx| this.open_find(window, cx))),
+            )
             .child(zoom_row)
             .child(rule(t))
             .child(
@@ -634,6 +787,7 @@ impl Render for PageTab {
                         )
                     }),
             )
+            .children(self.render_find(&t, cx))
             .children(self.render_menu(&t, cx))
     }
 }

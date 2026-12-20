@@ -192,6 +192,28 @@ public:
         js_console_input(script);
     }
 
+    // Find in page, through Ladybird's: a query, the next or previous match, or done (`ToHost::Find`).
+    void find(u8 what, bool match_case, ByteString const& query)
+    {
+        switch (what) {
+        case 0:
+            find_in_page(Utf16String::from_utf8(MUST(String::from_byte_string(query))),
+                match_case ? CaseSensitivity::CaseSensitive : CaseSensitivity::CaseInsensitive);
+            break;
+        case 1:
+            find_in_page_next_match();
+            break;
+        case 2:
+            find_in_page_previous_match();
+            break;
+        case 3:
+            find_in_page_end();
+            break;
+        default:
+            break;
+        }
+    }
+
     // The app is done reading the frame it was last sent, up to `bitmap_id`'s: every backing store Ladybird let go
     // of before it may be painted into again.
     void done(i32 bitmap_id)
@@ -318,6 +340,11 @@ private:
             s_connection->send(writer);
         };
         // Console input is evaluated in order and answered in order, so each answer is the oldest evaluation's.
+        on_find_in_page = [this](size_t current, Optional<size_t> const& total) {
+            Writer writer { ToZgx::Found };
+            writer.u64_(m_id).u64_(current).u8_(total.has_value() ? 1 : 0).u64_(total.value_or(0));
+            s_connection->send(writer);
+        };
         on_received_js_console_result = [this](WebView::DebuggerValue result) {
             if (m_evaluations.is_empty())
                 return;
@@ -764,6 +791,14 @@ private:
         case ToHost::Snapshot:
             target->snapshot(reader.u64_());
             break;
+        case ToHost::Find: {
+            auto what = reader.u8_();
+            auto match_case = what == 0 ? reader.u8_() : 0;
+            auto query = what == 0 ? reader.str() : ByteString {};
+            if (!reader.failed())
+                target->find(what, match_case != 0, query);
+            break;
+        }
         case ToHost::Evaluate: {
             auto request = reader.u64_();
             auto script = reader.str();

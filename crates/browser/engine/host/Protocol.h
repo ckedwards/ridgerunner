@@ -53,6 +53,9 @@ enum class ToHost : u8 {
     // Added for Ridgerunner: a script to evaluate in the page, with a request id, for the agent to read the run's
     // pages: answered by `ToZgx::Evaluated`.
     Evaluate = 28,
+    // Added for Ridgerunner: find in page, through Ladybird's own: a u8 for what, 0 a query (a u8, 1 to match case,
+    // then the text), 1 the next match, 2 the one before, 3 done. Answered by `ToZgx::Found`.
+    Find = 29,
 };
 
 enum class ToZgx : u8 {
@@ -83,6 +86,9 @@ enum class ToZgx : u8 {
     // Added for Ridgerunner: an `Evaluate`'s answer, by its request id: whether the script gave a string, and the
     // string, or what it gave instead.
     Evaluated = 124,
+    // Added for Ridgerunner: where a find is: the current match's index from 0, and whether the count is known, then
+    // the count.
+    Found = 125,
 };
 
 class Writer {
