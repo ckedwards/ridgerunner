@@ -159,6 +159,9 @@ def main():
          f"-DZGX_LADYBIRD_HOST_DIR={CRATE / 'host'}",
          f"-DQt6_DIR={HERE / 'qt-stub'}",
          "-DLADYBIRD_ENABLE_CPPTRACE=OFF",
+         # for a baseline CPU (x86-64-v2, armv8.2-a, apple-m1), not -march=native: the install ships to
+         # other machines, and a build on a CI runner with AVX-512 would otherwise crash on one without
+         "-DLADYBIRD_BASELINE_CPU_TARGET=ON",
          # Ladybird looks for cpptrace even when it's off, and a system
          # cpptrace's Findzstd.cmake defines a zstd target that then breaks
          # vcpkg's zstd config.
