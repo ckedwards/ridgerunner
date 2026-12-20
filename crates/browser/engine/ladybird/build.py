@@ -2,6 +2,7 @@
 """Builds zgx's Ladybird host with Ladybird at its pinned release, unmodified, and installs them.
 
   build.py [--print-install-dir] [--jobs N]
+  build.py --print-install-name     the install's folder name, for a cache key; builds nothing
 
 Everything goes under the cache (ZGX_LADYBIRD_CACHE, else ~/.cache/zgx-ladybird or ~/Library/Caches/zgx-ladybird):
 Ladybird's source at its commit, vcpkg at the baseline Ladybird's manifest names, the build, and the install, which a
@@ -95,9 +96,13 @@ def triplet():
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--print-install-dir", action="store_true")
+    parser.add_argument("--print-install-name", action="store_true")
     parser.add_argument("--jobs", type=int, default=int(os.environ.get("ZGX_LADYBIRD_JOBS", os.cpu_count() or 4)))
     arguments = parser.parse_args()
 
+    if arguments.print_install_name:
+        print(f"install-{RELEASE}-{host_hash()}")
+        return
     cache = cache_dir()
     install = cache / f"install-{RELEASE}-{host_hash()}"
     if (install / ".complete").exists():
