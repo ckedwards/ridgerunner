@@ -8,9 +8,8 @@
 #
 # The names carry no version, so releases/latest/download/<name> always
 # names the newest. A pull request that changes the packaging builds them
-# without publishing. A tag restores only master's caches, so Ladybird comes
-# from master's builds (ladybird.yml); after a change to the engine, let its
-# build on master finish before tagging.
+# without publishing. Ladybird comes from the install ladybird.yml published
+# for the tagged commit's engine, which its pull request built.
 name: Release
 
 on:
@@ -28,8 +27,14 @@ env:
   CARGO_TERM_COLOR: always
 
 jobs:
+  # pulls the install from the registry, or builds, pushes and attests it
   ladybird:
     uses: ./.github/workflows/ladybird.yml
+    permissions:
+      contents: read
+      packages: write
+      id-token: write
+      attestations: write
 
   # every package carries all three, and a Mac builds all three
   ridged:
