@@ -205,7 +205,7 @@ seen or clicked.
       the tab.
 - [ ] **A modified file** is its diff in Changes and itself in All files, with its changed lines
       marked in the gutter: green added, yellow changed, red where lines went. "Diff" switches.
-- [ ] **An added file,** a new untracked one or one added on the branch, is itself in the
+- [x] **An added file,** a new untracked one or one added on the branch, is itself in the
       editor in Changes as in All files, with syntax highlighting, every line marked green in
       the gutter, and no "Diff" over it; it edits and saves as any file. The first changed file
       shown when the tab opens, if it's an added one, is the file too.
