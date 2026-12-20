@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Prepares a build of Ladybird's unmodified source for zgx, and checks what it installed.
 
-  prepare.py manifest <ladybird source> <out dir>
+  prepare.py manifest <ladybird source> <out dir> <vcpkg>
       Writes <out>/manifest (Ladybird's vcpkg manifest without what zgx leaves out, see LEFT_OUT) and
       <out>/overlay-ports, for -DVCPKG_MANIFEST_DIR=<out>/manifest.
   prepare.py hsts <cache dir>
@@ -12,10 +12,13 @@
 """
 
 import hashlib
+import io
 import json
 import os
 import shutil
+import subprocess
 import sys
+import tarfile
 import urllib.request
 from pathlib import Path
 
@@ -39,7 +42,34 @@ def dependency_name(dependency):
     return dependency if isinstance(dependency, str) else dependency["name"]
 
 
-def manifest(source: Path, out: Path):
+def port_at(vcpkg: Path, name: str, version: str, into: Path):
+    """Writes a port's files as they were at `version` (`<version>#<port-version>`), from vcpkg's history."""
+    wanted, _, port_version = version.partition("#")
+    versions = json.loads((vcpkg / "versions" / f"{name[0]}-" / f"{name}.json").read_text())["versions"]
+    for entry in versions:
+        number = next(entry[k] for k in ("version", "version-semver", "version-date", "version-string") if k in entry)
+        if number == wanted and entry.get("port-version", 0) == int(port_version or 0):
+            archive = subprocess.run(["git", "archive", entry["git-tree"]], cwd=vcpkg, capture_output=True,
+                                     check=True).stdout
+            into.mkdir(parents=True)
+            with tarfile.open(fileobj=io.BytesIO(archive)) as tar:
+                tar.extractall(into, filter="data")
+            return
+    sys.exit(f"vcpkg has no {name} {version}")
+
+
+def pinned(lb_manifest, name):
+    """The version Ladybird's manifest pins a port at, as `<version>#<port-version>`."""
+    for override in lb_manifest.get("overrides", []):
+        if override["name"] == name:
+            number = next(override[k] for k in ("version", "version-semver", "version-date", "version-string")
+                          if k in override)
+            port_version = override.get("port-version", 0)
+            return f"{number}#{port_version}" if port_version and "#" not in number else number
+    return None
+
+
+def manifest(source: Path, out: Path, vcpkg: Path):
     lb_manifest = json.loads((source / "vcpkg.json").read_text())
     dependencies = []
     for dependency in lb_manifest["dependencies"]:
@@ -69,11 +99,22 @@ def manifest(source: Path, out: Path):
     port.pop("default-features", None)
     (libpsl / "vcpkg.json").write_text(json.dumps(port, indent=2) + "\n")
 
+    # Ladybird pins harfbuzz at 10.2.0, whose port depends on gettext, and so on libintl (LGPL), on macOS alone:
+    # a leftover from when the port turned on GLib by default. With GLib off, harfbuzz doesn't use it. Only on macOS,
+    # as a changed port is a new build of it and of what links it (Skia, Ladybird) to vcpkg's binary cache.
+    version = pinned(lb_manifest, "harfbuzz")
+    if version and sys.platform == "darwin":
+        harfbuzz = overlays / "harfbuzz"
+        port_at(vcpkg, "harfbuzz", version, harfbuzz)
+        port = json.loads((harfbuzz / "vcpkg.json").read_text())
+        port["dependencies"] = [d for d in port.get("dependencies", []) if dependency_name(d) != "gettext"]
+        (harfbuzz / "vcpkg.json").write_text(json.dumps(port, indent=2) + "\n")
+
     configuration = json.loads((source / "vcpkg-configuration.json").read_text())
     configuration["overlay-ports"] = [str(overlays), str(source / "Meta/CMake/vcpkg/overlay-ports")]
     (manifest_dir / "vcpkg.json").write_text(json.dumps(lb_manifest, indent=2) + "\n")
     (manifest_dir / "vcpkg-configuration.json").write_text(json.dumps(configuration, indent=2) + "\n")
-    print(f"manifest: {manifest_dir} (left out: {', '.join(sorted(LEFT_OUT))}; libpsl on ICU)", file=sys.stderr)
+    print(f"manifest: {manifest_dir} (left out: {', '.join(sorted(LEFT_OUT))}; libpsl on ICU{'; harfbuzz without gettext' if (overlays / 'harfbuzz').exists() else ''})", file=sys.stderr)
 
 
 def sha256(path: Path):
@@ -138,7 +179,7 @@ def check(installed: Path, triplet: str):
 if __name__ == "__main__":
     command, *arguments = sys.argv[1:]
     if command == "manifest":
-        manifest(Path(arguments[0]).resolve(), Path(arguments[1]).resolve())
+        manifest(Path(arguments[0]).resolve(), Path(arguments[1]).resolve(), Path(arguments[2]).resolve())
     elif command == "hsts":
         hsts(Path(arguments[0]).resolve())
     elif command == "check":
