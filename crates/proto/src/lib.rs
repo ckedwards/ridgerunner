@@ -1,8 +1,8 @@
 //! The messages between the app and `ridged`, and how they are framed on a
 //! byte stream: a u32 little-endian length, then the message in postcard.
 //!
-//! The app always runs the `ridged` it built, so there is no versioning: the
-//! `Hello` only checks both ends are the same build.
+//! The app always runs a `ridged` it carries, so there is no versioning: the
+//! `Hello` only checks that the build `ridged` names is one of the app's.
 
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use std::io::{self, Read, Write};
@@ -10,9 +10,7 @@ use std::io::{self, Read, Write};
 /// From the app to `ridged`.
 #[derive(Serialize, Deserialize, Debug, Clone)]
 pub enum Request {
-    Hello {
-        build: String,
-    },
+    Hello,
     /// Answered by `Event::Pong` with the same `sent`, for round trips and
     /// to notice a link that has stalled.
     Ping {

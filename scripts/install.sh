@@ -3,7 +3,8 @@
 # away from target/, so building the repository doesn't change the app you
 # work in. Run it again to update; restart the app to use the new build.
 #
-#   ~/.local/opt/ridgerunner/   ridge, ridged and the Ladybird install
+#   ~/.local/opt/ridgerunner/   ridge, ridged for each platform and the
+#                               Ladybird install
 #   ~/.local/bin/ridge          runs it: `ridge`, or `ridge ~/code/app`
 #   ~/.local/share/applications/ridgerunner.desktop, and the icon
 #
@@ -26,7 +27,6 @@ version=$(git describe --always --dirty)
 run() { if command -v mise >/dev/null; then mise exec -- "$@"; else "$@"; fi; }
 
 echo "Building $version…"
-run cargo build --release -p daemon --target x86_64-unknown-linux-musl
 run cargo build --release -p ridgerunner
 ladybird=$(python3 crates/browser/engine/ladybird/build.py --print-install-dir | tail -n 1)
 [ -f "$ladybird/.complete" ] || { echo "install.sh: no Ladybird install at $ladybird" >&2; exit 1; }
@@ -39,7 +39,9 @@ put() {
     mv -f "$2.new" "$2"
 }
 put target/release/ridge "$dest/ridge"
-put target/x86_64-unknown-linux-musl/release/ridged "$dest/ridged"
+# ridged was one file before it had a build for each platform
+[ -f "$dest/ridged" ] && rm -f "$dest/ridged"
+scripts/ridged.sh "$dest/ridged"
 
 # The browser host is pinned too: the app otherwise takes the newest build in
 # the cache, which may be one made for a later version of the app. The two
@@ -57,7 +59,7 @@ ls -dt "$dest"/install-* | tail -n +3 | while read -r old; do rm -rf "$old"; don
 cat >"$bin/ridge.new" <<EOF
 #!/bin/sh
 # Ridgerunner $version, installed by scripts/install.sh from $(pwd).
-export RIDGED="$dest/ridged"
+export RIDGED_DIR="$dest/ridged"
 export LADYBIRD_DIR="$dest/$name"
 exec "$dest/ridge" "\$@"
 EOF

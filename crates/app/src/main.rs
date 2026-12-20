@@ -28,27 +28,52 @@ mod workspace;
 use gpui::{App, Bounds, WindowBounds, WindowOptions, prelude::*, px, size};
 use gpui_platform::application;
 use link::{Daemon, parse_place};
-use std::sync::Arc;
+use std::{
+    path::{Path, PathBuf},
+    sync::Arc,
+};
 use theme::Theme;
 use window::Root;
 
-/// The app's build of `ridged`: `RIDGED`, else the one built in this
-/// repository for musl.
+/// The app's builds of `ridged`, one for each platform it has, as
+/// `ridged-<platform>` in a folder: `RIDGED_DIR`, else the app bundle's
+/// `Contents/Resources/ridged` on macOS. Without either, as when it's run
+/// from the repository, the release builds in its `target/`.
 fn daemon() -> Result<Daemon, String> {
-    let path = std::env::var("RIDGED").unwrap_or_else(|_| {
-        concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/../../target/x86_64-unknown-linux-musl/release/ridged"
-        )
-        .into()
-    });
-    Daemon::load(&path).map_err(|e| {
-        format!(
-            "ridged at {path}: {e}. Build it with \
-             `cargo build --release -p daemon --target x86_64-unknown-linux-musl`, \
-             or point RIDGED at it."
-        )
+    let folder = std::env::var_os("RIDGED_DIR")
+        .map(PathBuf::from)
+        .or_else(bundled_daemons);
+    let loaded = match &folder {
+        Some(folder) => Daemon::load(|p| folder.join(format!("ridged-{}", p.name))),
+        None => Daemon::load(|p| {
+            Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../../target"))
+                .join(p.target)
+                .join("release/ridged")
+        }),
+    };
+    loaded.map_err(|e| match folder {
+        Some(folder) => format!("ridged in {}: {e}", folder.display()),
+        None => format!(
+            "ridged: {e} in target/. Build it with \
+             `cargo build --release -p daemon --target <target>` for {}, \
+             or point RIDGED_DIR at a folder of ridged-<platform> builds.",
+            link::PLATFORMS
+                .iter()
+                .map(|p| p.target)
+                .collect::<Vec<_>>()
+                .join(" or ")
+        ),
     })
+}
+
+/// `Contents/Resources/ridged` in the app bundle the app runs from, if any.
+fn bundled_daemons() -> Option<PathBuf> {
+    if !cfg!(target_os = "macos") {
+        return None;
+    }
+    let exe = std::env::current_exe().ok()?;
+    let folder = exe.parent()?.parent()?.join("Resources/ridged");
+    folder.is_dir().then_some(folder)
 }
 
 fn main() {
