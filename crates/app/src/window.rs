@@ -634,7 +634,7 @@ impl Root {
             .flat_map(|r| r.tabs.iter())
             .filter_map(|t| match t {
                 Tab::Page { view: Some(v), .. } => Some((v.clone(), false)),
-                Tab::Agent { view: v, .. } => Some((v.clone(), true)),
+                Tab::Agent { view: Some(v), .. } => Some((v.clone(), true)),
                 _ => None,
             })
             .collect();
@@ -876,8 +876,20 @@ impl Root {
                     view: Some(view), ..
                 }),
             ) => view.read(cx).focus_handle(cx),
-            (false, Some(Tab::File { view: None, .. } | Tab::Page { view: None, .. })) => return,
-            (false, Some(Tab::Agent { view, .. })) => view.read(cx).focus_handle(cx),
+            (
+                false,
+                Some(
+                    Tab::File { view: None, .. }
+                    | Tab::Page { view: None, .. }
+                    | Tab::Agent { view: None, .. },
+                ),
+            ) => return,
+            (
+                false,
+                Some(Tab::Agent {
+                    view: Some(view), ..
+                }),
+            ) => view.read(cx).focus_handle(cx),
             (false, None) => run.agent.view.read(cx).focus.clone(),
         };
         window.focus(&focus, cx);
@@ -2395,6 +2407,7 @@ impl Root {
             if let Some(ws) = self.workspaces.get_mut(self.active) {
                 ws.show_active(&self.engine, window, cx);
             }
+            self.load_agent_page(cx);
         }
         // Pages not on screen stay loaded, told they're hidden; rendered
         // markdown not on screen is dropped.
@@ -2506,13 +2519,15 @@ impl Root {
             (true, _) => div().size_full().child(run.changes.clone()),
             (false, Some(Tab::Terminal(tab))) => div().size_full().child(tab.view.clone()),
             (false, Some(Tab::File { view, .. })) => div().size_full().children(view.clone()),
-            (false, Some(Tab::Page { view: Some(v), .. } | Tab::Agent { view: v, .. })) => {
+            (false, Some(Tab::Page { view: Some(v), .. } | Tab::Agent { view: Some(v), .. })) => {
                 match self.page_tabs.get(&v.entity_id()) {
                     Some(tab) => div().size_full().child(tab.clone()),
                     None => div().size_full().child(v.clone()),
                 }
             }
-            (false, Some(Tab::Page { view: None, .. })) => div().size_full(),
+            (false, Some(Tab::Page { view: None, .. } | Tab::Agent { view: None, .. })) => {
+                div().size_full()
+            }
             (false, None) => div()
                 .size_full()
                 .flex()

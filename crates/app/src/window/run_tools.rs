@@ -162,9 +162,12 @@ impl Root {
                         None => format!("page {url}, not loaded since a restart"),
                     }
                 }
-                Tab::Agent { view, .. } => {
-                    format!("your own page \"{title}\", {}", view.read(cx).url())
+                Tab::Agent { view: Some(v), .. } => {
+                    format!("your own page \"{title}\", {}", v.read(cx).url())
                 }
+                Tab::Agent { url, .. } => format!(
+                    "your own page {url}, not loaded since a restart: the browser tools load it"
+                ),
             };
             out.push_str(&format!("\n  {}  {what}{}", i + 1, mark(i + 1)));
         }
@@ -211,10 +214,10 @@ impl Root {
                     tab.title(cx)
                 )
             }
-            Tab::Agent { view, .. } => format!(
+            Tab::Agent { view, url, .. } => format!(
                 "Tab {number}, your own page \"{}\", {}",
                 tab.title(cx),
-                view.read(cx).url()
+                view.as_ref().map_or(url.as_str(), |v| v.read(cx).url())
             ),
         });
         out
@@ -259,8 +262,8 @@ impl Root {
         let view = match tab_number(arguments, run) {
             Err(e) => Err(e),
             Ok(tab) => match &run.tabs[tab - 1] {
-                Tab::Page { view: Some(v), .. } | Tab::Agent { view: v, .. } => Ok(v.clone()),
-                Tab::Page { url, .. } => Err(format!(
+                Tab::Page { view: Some(v), .. } | Tab::Agent { view: Some(v), .. } => Ok(v.clone()),
+                Tab::Page { url, .. } | Tab::Agent { url, .. } => Err(format!(
                     "Tab {tab} hasn't loaded since Ridgerunner restarted, \
                      and isn't loaded for you: it's {url}"
                 )),

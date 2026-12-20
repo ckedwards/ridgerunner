@@ -230,7 +230,15 @@ pub struct PageView {
     acting: bool,
     /// Waiting for the page's next load to finish.
     loads: Vec<oneshot::Sender<()>>,
+    /// Where it's scrolled to, in CSS pixels, as last asked; and where to
+    /// scroll it once it loads, as it was left before a restart.
+    scrolled: (f64, f64),
+    scroll_to: Option<(f64, f64)>,
+    scroll_check: Option<Task<()>>,
 }
+
+/// How long after the wheel or a key the page is asked where it's scrolled.
+const SCROLL_CHECK: Duration = Duration::from_millis(600);
 
 /// Keeps what a page the agent may use logs, for its `console` tool: the
 /// agent's own page has WebDriver's console, and the user's pages none.
@@ -336,7 +344,55 @@ impl PageView {
             agent_may_use: false,
             acting: false,
             loads: Vec::new(),
+            scrolled: (0., 0.),
+            scroll_to: None,
+            scroll_check: None,
         }
+    }
+
+    /// Puts back how the user left it before a restart: its zoom, whether
+    /// the agent may use it, and, once it loads, where it was scrolled.
+    pub fn restore(
+        &mut self,
+        zoom: f64,
+        scrolled: Option<(f64, f64)>,
+        agent_may_use: bool,
+        cx: &mut Context<Self>,
+    ) {
+        self.set_zoom(zoom, cx);
+        self.set_agent_may_use(agent_may_use, cx);
+        self.scroll_to = scrolled.filter(|s| *s != (0., 0.));
+    }
+
+    /// Where it's scrolled to, in CSS pixels, as last asked.
+    pub fn scrolled(&self) -> (f64, f64) {
+        self.scroll_to.unwrap_or(self.scrolled)
+    }
+
+    /// Asks the page where it's scrolled, a moment after the wheel, a key or
+    /// the agent moved it, so a burst asks once.
+    pub fn check_scroll_soon(&mut self, cx: &mut Context<Self>) {
+        if self.scroll_check.is_some() || self.host.is_none() {
+            return;
+        }
+        self.scroll_check = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(SCROLL_CHECK).await;
+            let answer = this.update(cx, |p, _| p.evaluate("JSON.stringify([scrollX, scrollY])"));
+            let json = match answer {
+                Ok(rx) => rx.await.ok().and_then(Result::ok),
+                Err(_) => return,
+            };
+            let _ = this.update(cx, |p, cx| {
+                p.scroll_check = None;
+                let at = json.and_then(|j| serde_json::from_str::<[f64; 2]>(&j).ok());
+                if let Some([x, y]) = at
+                    && (x, y) != p.scrolled
+                {
+                    p.scrolled = (x, y);
+                    cx.emit(PageEvent::Changed);
+                }
+            });
+        }));
     }
 
     /// Whether the user lets the agent click, type and look in the page.
@@ -629,6 +685,12 @@ impl PageView {
                 if self.agent_may_use {
                     self.run_script(CONSOLE_HOOK);
                 }
+                // A new page starts at the top, or where it was left.
+                self.scrolled = (0., 0.);
+                if let Some((x, y)) = self.scroll_to.take() {
+                    self.run_script(&format!("scrollTo({x}, {y})"));
+                    self.scrolled = (x, y);
+                }
                 for load in self.loads.drain(..) {
                     let _ = load.send(());
                 }
@@ -751,7 +813,8 @@ impl PageView {
         self.mouse(MOUSE_MOVE, event.position, 0, &event.modifiers, 0);
     }
 
-    fn scroll(&mut self, event: &ScrollEvent, window: &mut Window, _: &mut Context<Self>) {
+    fn scroll(&mut self, event: &ScrollEvent, window: &mut Window, cx: &mut Context<Self>) {
+        self.check_scroll_soon(cx);
         let (x, y) = self.local(event.position);
         let scale = window.scale_factor() as f64;
         // GPUI's deltas are positive away from the user; Ladybird's toward.
@@ -946,6 +1009,7 @@ impl PageView {
             ("r", false, true) if m.shift => return self.reload_without_cache(),
             _ => {}
         }
+        self.check_scroll_soon(cx);
         let (code, character) = keys::code(keystroke);
         // A chord types nothing (Ctrl+A selects all).
         let types = character != 0 && !m.control && !m.platform;

@@ -6,7 +6,7 @@ use crate::changes::ChangesView;
 use crate::file::FileView;
 use crate::host::Host;
 use crate::link::{Hop, Target};
-use crate::state::{SavedKind, SavedRun, SavedTab, from_epoch, to_epoch};
+use crate::state::{SavedKind, SavedPage, SavedRun, SavedTab, from_epoch, to_epoch};
 use browser::PageView;
 use gpui::{App, AppContext, Entity};
 use proto::{AgentState, Container, PullRequest};
@@ -265,17 +265,59 @@ pub enum Tab {
     },
     /// A browser page, with its view once shown: a restored page loads when
     /// first shown, and stays loaded, told it's hidden, while another tab is.
+    /// Without a view, `kept` is how it's to be when it loads.
     Page {
         url: String,
+        kept: Kept,
         view: Option<Entity<PageView>>,
         name: Option<String>,
     },
     /// The agent's page, driven by its browser tools through WebDriver: kept
-    /// while hidden, as WebDriver needs its window, and not restored.
+    /// while hidden, as WebDriver needs its window. Restored without a view,
+    /// at `url`, until it's shown or the agent next uses the browser, which
+    /// starts its session.
     Agent {
-        view: Entity<PageView>,
+        url: String,
+        view: Option<Entity<PageView>>,
         name: Option<String>,
     },
+}
+
+/// How a page tab not loaded is to be when it loads: as the user left it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Kept {
+    pub zoom: f64,
+    pub scrolled: Option<(f64, f64)>,
+    pub agent: bool,
+}
+
+impl Default for Kept {
+    fn default() -> Self {
+        Self {
+            zoom: 1.,
+            scrolled: None,
+            agent: false,
+        }
+    }
+}
+
+impl Kept {
+    fn of(view: &PageView) -> Self {
+        Self {
+            zoom: view.zoom(),
+            scrolled: Some(view.scrolled()).filter(|s| *s != (0., 0.)),
+            agent: view.agent_may_use(),
+        }
+    }
+
+    fn saved(self, url: String) -> SavedPage {
+        SavedPage {
+            url,
+            zoom: self.zoom,
+            scroll: self.scrolled.map(|(x, y)| [x, y]),
+            agent: self.agent,
+        }
+    }
 }
 
 impl Tab {
@@ -316,9 +358,13 @@ impl Tab {
             Tab::Page { view: Some(v), .. } if !v.read(cx).title().is_empty() => {
                 v.read(cx).title().to_string()
             }
-            Tab::Agent { view, .. } => match view.read(cx).title() {
+            Tab::Agent { view: Some(v), .. } => match v.read(cx).title() {
                 "" => "agent's page".to_string(),
                 title => format!("agent · {title}"),
+            },
+            Tab::Agent { url, .. } => match url.split("://").nth(1) {
+                Some(place) => format!("agent · {}", place.trim_end_matches('/')),
+                None => "agent's page".to_string(),
             },
             Tab::Page { url, .. } => url
                 .split("://")
@@ -472,8 +518,18 @@ impl Workspace {
                             view: None,
                             name: None,
                         }),
-                        SavedKind::Page(url) => run.tabs.push(Tab::Page {
-                            url,
+                        SavedKind::Page(page) => run.tabs.push(Tab::Page {
+                            kept: Kept {
+                                zoom: page.zoom,
+                                scrolled: page.scroll.map(|[x, y]| (x, y)),
+                                agent: page.agent,
+                            },
+                            url: page.url,
+                            view: None,
+                            name: None,
+                        }),
+                        SavedKind::Agent(page) => run.tabs.push(Tab::Agent {
+                            url: page.url,
                             view: None,
                             name: None,
                         }),
@@ -676,11 +732,16 @@ impl Workspace {
             }
             Some(Tab::Page {
                 url,
+                kept,
                 view: view @ None,
                 ..
             }) => {
-                let url = url.clone();
-                *view = Some(cx.new(|cx| PageView::new(engine, url, window, cx)));
+                let (url, kept) = (url.clone(), *kept);
+                *view = Some(cx.new(|cx| {
+                    let mut page = PageView::new(engine, url, window, cx);
+                    page.restore(kept.zoom, kept.scrolled, kept.agent, cx);
+                    page
+                }));
             }
             _ => {}
         }
@@ -729,11 +790,13 @@ impl Workspace {
     /// Drops a hidden page to free its memory, keeping its URL; it loads
     /// again when shown.
     pub fn drop_page(&mut self, run: usize, tab: usize, cx: &App) {
-        if let Some(Tab::Page { url, view, .. }) =
-            self.runs.get_mut(run).and_then(|r| r.tabs.get_mut(tab))
+        if let Some(Tab::Page {
+            url, kept, view, ..
+        }) = self.runs.get_mut(run).and_then(|r| r.tabs.get_mut(tab))
         {
             if let Some(v) = view.take() {
                 *url = v.read(cx).url().to_string();
+                *kept = Kept::of(v.read(cx));
             }
         }
     }
@@ -752,6 +815,7 @@ impl Workspace {
         run.active_tab = open.unwrap_or_else(|| {
             run.tabs.push(Tab::Page {
                 url: page,
+                kept: Kept::default(),
                 view: None,
                 name: None,
             });
@@ -862,21 +926,20 @@ impl Run {
                                 .unwrap_or(1),
                         ),
                         Tab::File { path, .. } => SavedKind::File(path.clone()),
-                        Tab::Page { view: Some(v), .. } => SavedKind::Page(v.read(cx).url().into()),
-                        Tab::Page { url, .. } => SavedKind::Page(url.clone()),
-                        Tab::Agent { .. } => return None,
+                        Tab::Page { view: Some(v), .. } => {
+                            SavedKind::Page(Kept::of(v.read(cx)).saved(v.read(cx).url().into()))
+                        }
+                        Tab::Page { url, kept, .. } => SavedKind::Page(kept.saved(url.clone())),
+                        Tab::Agent { view: Some(v), .. } => {
+                            SavedKind::Agent(SavedPage::at(v.read(cx).url()))
+                        }
+                        Tab::Agent { url, .. } => SavedKind::Agent(SavedPage::at(url.clone())),
                     };
                     let name = t.name().map(str::to_string);
                     Some(SavedTab { tab, name })
                 })
                 .collect(),
-            // Among the tabs kept: the agent's page isn't.
-            active_tab: match self.active() {
-                Some(Tab::Agent { .. }) => 0,
-                _ => (self.tabs[..self.active_tab.min(self.tabs.len())].iter())
-                    .filter(|t| !matches!(t, Tab::Agent { .. }))
-                    .count(),
-            },
+            active_tab: self.active_tab,
             showing_changes: self.showing_changes,
             files,
             file,

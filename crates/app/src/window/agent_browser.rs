@@ -35,6 +35,8 @@ struct AgentPage {
     starting: bool,
     /// Calls that came while the session was starting.
     waiting: Vec<(Entity<Host>, u64, String, String)>,
+    /// Where the page was before a restart, to open once the session is made.
+    restore: Option<String>,
     page: Option<gpui::WeakEntity<PageView>>,
     _engine: Option<Entity<browser::Engine>>,
     _titles: Option<gpui::Subscription>,
@@ -91,6 +93,22 @@ impl Root {
     /// A WebDriver and its session for the agent in `session`, then its
     /// waiting calls.
     fn start_session(&mut self, session: String, cx: &mut Context<Self>) {
+        // A tab restored after a restart opens where it was.
+        let restore = (self.workspaces.iter())
+            .flat_map(|ws| ws.runs.iter())
+            .filter(|r| r.agent.session == session)
+            .flat_map(|r| r.tabs.iter())
+            .find_map(|t| match t {
+                Tab::Agent {
+                    view: None, url, ..
+                } if url != "about:blank" => Some(url.clone()),
+                _ => None,
+            });
+        self.agent_browser
+            .runs
+            .entry(session.clone())
+            .or_default()
+            .restore = restore;
         let driver = match self.driver(&session, cx) {
             Ok(driver) => driver,
             Err(e) => return self.session_failed(&session, e, cx),
@@ -114,8 +132,45 @@ impl Root {
         };
         page.starting = false;
         page.session = Some(made.clone());
-        for (host, call, tool, arguments) in std::mem::take(&mut page.waiting) {
-            run_tool(host, call, tool, arguments, made.clone(), cx);
+        let Some(url) = page.restore.take() else {
+            for (host, call, tool, arguments) in std::mem::take(&mut page.waiting) {
+                run_tool(host, call, tool, arguments, made.clone(), cx);
+            }
+            return;
+        };
+        // Where it was before a restart, then what the agent asked meanwhile.
+        let opening = made.clone();
+        let opened = cx
+            .background_executor()
+            .spawn(async move { opening.open(&url) });
+        cx.spawn(async move |this, cx| {
+            let _ = opened.await;
+            let _ = this.update(cx, |root, cx| {
+                let Some(page) = root.agent_browser.runs.get_mut(&session) else {
+                    return;
+                };
+                for (host, call, tool, arguments) in std::mem::take(&mut page.waiting) {
+                    run_tool(host, call, tool, arguments, made.clone(), cx);
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// The agent's page restored after a restart, shown: its session starts,
+    /// and it opens where it was.
+    pub(super) fn load_agent_page(&mut self, cx: &mut Context<Self>) {
+        let Some(run) = self.workspace().and_then(|ws| ws.run()) else {
+            return;
+        };
+        if run.showing_changes || !matches!(run.active(), Some(Tab::Agent { view: None, .. })) {
+            return;
+        }
+        let session = run.agent.session.clone();
+        let page = self.agent_browser.runs.entry(session.clone()).or_default();
+        if page.session.is_none() && !page.starting {
+            page.starting = true;
+            self.start_session(session, cx);
         }
     }
 
@@ -188,12 +243,23 @@ impl Root {
         .detach();
         // Its title shows on the tab.
         let titles = cx.subscribe(&page, |_, _, _: &PageEvent, cx| cx.notify());
+        // In the tab restored for it after a restart, or a new one.
         for ws in &mut self.workspaces {
             for run in ws.runs.iter_mut().filter(|r| r.agent.session == session) {
-                run.tabs.push(Tab::Agent {
-                    view: page.clone(),
-                    name: None,
+                let restored = run.tabs.iter_mut().find_map(|t| match t {
+                    Tab::Agent {
+                        view: view @ None, ..
+                    } => Some(view),
+                    _ => None,
                 });
+                match restored {
+                    Some(view) => *view = Some(page.clone()),
+                    None => run.tabs.push(Tab::Agent {
+                        url: "about:blank".into(),
+                        view: Some(page.clone()),
+                        name: None,
+                    }),
+                }
             }
         }
         let entry = self.agent_browser.runs.entry(session).or_default();

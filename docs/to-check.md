@@ -41,6 +41,11 @@ Opened by a test hack; the keys and clicks are untried.
       app. The run shown resumes the conversation; the others resume when first opened. Tested
       by stopping `ridged`, with a stand-in transcript.
 - [ ] **After `/clear`**, a restart resumes the new conversation, not the one before it.
+- [ ] **A page tab comes back as left:** scroll a page with the wheel, zoom it and hand it to
+      the agent, then restart: it opens at the same address, scrolled there, at that zoom and
+      still handed over. Checked with a scroll made by the agent's click; the wheel is untried.
+- [ ] **The agent's page comes back** as its tab, at its address, and loads when shown or when
+      the agent next uses the browser, without a second tab opening for it.
 - [ ] **A run that finished and was looked at** shows no green dot after the app is opened
       again.
 - [ ] **The agent starts under fish**, if fish is the login shell on some host. Untested: fish

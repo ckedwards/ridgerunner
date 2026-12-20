@@ -189,8 +189,82 @@ pub enum SavedKind {
     Shell(u32),
     /// A file, by its path in the run's folder.
     File(String),
-    /// A browser page, by its URL.
-    Page(String),
+    /// A browser page, with where it was.
+    Page(SavedPage),
+    /// The agent's own page, by its address: loaded again, in a new session,
+    /// when shown or at the agent's next call.
+    Agent(SavedPage),
+}
+
+/// A page tab: its address, and how the user left it. Read from a bare
+/// address too, as pages were kept before.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(from = "PageForm")]
+pub struct SavedPage {
+    pub url: String,
+    /// Ladybird's zoom, where it isn't 100%.
+    #[serde(default = "one", skip_serializing_if = "is_one")]
+    pub zoom: f64,
+    /// Where it was scrolled to, in CSS pixels.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scroll: Option<[f64; 2]>,
+    /// Whether the user let the agent use it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub agent: bool,
+}
+
+impl SavedPage {
+    pub fn at(url: impl Into<String>) -> Self {
+        Self {
+            url: url.into(),
+            zoom: 1.,
+            scroll: None,
+            agent: false,
+        }
+    }
+}
+
+fn one() -> f64 {
+    1.
+}
+
+fn is_one(zoom: &f64) -> bool {
+    *zoom == 1.
+}
+
+/// A page as the file has it: a bare address, or with the rest.
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum PageForm {
+    Url(String),
+    Full {
+        url: String,
+        #[serde(default = "one")]
+        zoom: f64,
+        #[serde(default)]
+        scroll: Option<[f64; 2]>,
+        #[serde(default)]
+        agent: bool,
+    },
+}
+
+impl From<PageForm> for SavedPage {
+    fn from(form: PageForm) -> Self {
+        match form {
+            PageForm::Url(url) => SavedPage::at(url),
+            PageForm::Full {
+                url,
+                zoom,
+                scroll,
+                agent,
+            } => SavedPage {
+                url,
+                zoom,
+                scroll,
+                agent,
+            },
+        }
+    }
 }
 
 /// A moment, as seconds since the epoch, to keep in the file.
@@ -420,6 +494,30 @@ fn aside(file: &Path) -> PathBuf {
 mod tests {
     use super::*;
     use std::time::{Duration, Instant};
+
+    #[test]
+    fn a_page_reads_from_a_bare_address_as_before() {
+        let tab: SavedTab = serde_json::from_str(r#"{"page":"https://a.b/"}"#).unwrap();
+        assert_eq!(tab.tab, SavedKind::Page(SavedPage::at("https://a.b/")));
+    }
+
+    #[test]
+    fn a_page_keeps_how_it_was_left_and_only_what_isnt_a_default() {
+        let page = SavedPage {
+            url: "http://localhost:5173/".into(),
+            zoom: 1.25,
+            scroll: Some([0., 840.]),
+            agent: true,
+        };
+        let tab = SavedTab {
+            tab: SavedKind::Page(page.clone()),
+            name: None,
+        };
+        let json = serde_json::to_string(&tab).unwrap();
+        assert_eq!(serde_json::from_str::<SavedTab>(&json).unwrap(), tab);
+        let plain = serde_json::to_string(&SavedKind::Agent(SavedPage::at("about:blank"))).unwrap();
+        assert_eq!(plain, r#"{"agent":{"url":"about:blank"}}"#);
+    }
 
     #[test]
     fn moments_keep_to_the_second() {
