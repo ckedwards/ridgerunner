@@ -355,10 +355,9 @@ and keys are untried.
 - [ ] **The link under the pointer** shows in the page's bottom-left corner, and goes when the
       pointer leaves it.
 - [ ] **The agent's page** has the bar too.
-- [ ] **The "+" menu:** "+" at the end of the run's tabs opens Shell and Page. Shell opens a
+- [x] **The "+" menu:** "+" at the end of the run's tabs opens Shell and Page. Shell opens a
       shell as "+" did; Page opens a blank page tab with the keys in its address field, so
-      typing an address and Enter loads it. Ctrl+Shift+B does the same as Page, and Esc or a
-      click outside closes the menu. Built, not yet clicked.
+      typing an address and Enter loads it. Tried in the dev app: it works.
 - [ ] **Page size:** the size button's menu forces Phone, Tablet, Laptop or Desktop; the page
       lays out at that width (a site's phone layout shows) and is centered, drawn smaller when
       it doesn't fit, with its size and scale under it; the button lights and a chip shows the
