@@ -1094,6 +1094,20 @@ agents, so the rules target those:
 4. File trees and diffs are fetched lazily and virtualized.
 5. We measure idle memory and CPU from the first spike onward, and treat regressions as bugs.
 
+## Releases
+
+A tag `v*` builds the releases on GitHub's runners and publishes them with their checksums:
+Linux x86_64 and aarch64, and macOS on Apple silicon.
+
+- **What one holds:** the app, `ridged` for all three platforms, so any of them reaches a host
+  of any other, and the Ladybird install, built for a baseline CPU rather than the runner's.
+- **Linux:** a tarball of a prefix, `bin/ridge` with `libexec/ridgerunner/` and `share/`. The
+  app finds `ridged` and Ladybird from its own path, so it runs wherever it's unpacked.
+- **macOS:** `Ridgerunner.app` in a tarball, signed ad hoc, not with a Developer ID, and not
+  notarized. A browser marks what it downloads as quarantined, and Gatekeeper then refuses an
+  app signed so; curl marks nothing, so the Mac's install is from Terminal. A company's binary
+  allowlisting (Santa, or Jamf or CrowdStrike rules) can still block it.
+
 ## Risks, and the order of work
 
 The three pieces that could change the design come first. Everything after them is
@@ -1528,6 +1542,7 @@ one 908-byte version from January 2021, a library only, with no command and no r
 | 2026-12-20 | A run can start on a branch that exists, a local one or a remote's, or in a worktree that exists and no run has open, from the new-run dialog and `start_run`, beside a new branch and the checkout as it is |
 | 2026-12-20 | An added file, untracked ones among them, is always shown as itself in the editor, in Changes as in All files, with no "Diff" switch, as a deleted one is always its diff: an added file's diff is all additions, and the file itself has syntax highlighting. The gutter marks its lines added. In place of an added file being its diff in Changes, as a modified one is |
 | 2026-12-20 | Releases are built for Linux x86_64, Linux aarch64 and macOS arm64; Windows stays maybe later. The user's decision |
+| 2026-12-20 | No signing for now: the macOS release is `Ridgerunner.app` signed ad hoc, in a tarball, installed with `curl` from Terminal, as a work Mac blocks an unsigned app downloaded in a browser. Developer ID signing and notarization may come later. The user's decision |
 
 ## References
 
