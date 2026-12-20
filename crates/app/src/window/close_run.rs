@@ -254,7 +254,7 @@ impl Root {
             }
             text.push_str(
                 ". Your session ends with it, so this is your last answer: \
-                 what's removed shows in Ridgerunner's notice.",
+                 Ridgerunner's notice tells the user of anything that isn't done.",
             );
             host.read(cx)
                 .answer_tool(call, Ok(vec![ToolContent::Text(text)]));

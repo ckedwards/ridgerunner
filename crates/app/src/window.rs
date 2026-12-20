@@ -3785,8 +3785,9 @@ impl Root {
     }
 
     /// Removes the worktree at `path`, then deletes `branch` from the
-    /// repository at `repo` if asked: only if merged, unless forced. What's
-    /// deleted, or kept, or failed shows in the notice, and `done` hears it.
+    /// repository at `repo` if asked: only if merged, unless forced. Only
+    /// what wasn't done, a branch kept or a failure, shows in the notice;
+    /// `done` hears all of it, a deleted branch's commit too.
     fn remove_worktree(
         &mut self,
         host: &Entity<Host>,
@@ -3822,29 +3823,26 @@ impl Root {
                             branch,
                             force,
                             move |result, cx| {
-                                let (told, answer) = match result {
-                                    Ok(tip) => {
-                                        let short = &tip[..tip.len().min(12)];
-                                        (
-                                            format!(
-                                                "Deleted the branch {b}, which was at {short}: \
-                                                 `git branch {b} {short}` brings it back."
-                                            ),
-                                            format!(
-                                                "{removed} Deleted the branch {b}, which was at \
-                                                 {tip}: `git branch {b} {tip}` brings it back."
-                                            ),
-                                        )
-                                    }
-                                    Err(e) => (
-                                        format!("Kept the branch {b}: {e}."),
-                                        format!("{removed} Kept the branch {b}: {e}."),
+                                // The notice speaks only of a branch kept: one
+                                // deleted, or gone already, is what was asked.
+                                let answer = match result {
+                                    Ok(Some(tip)) => format!(
+                                        "{removed} Deleted the branch {b}, which was at {tip}: \
+                                         `git branch {b} {tip}` brings it back."
                                     ),
+                                    Ok(None) => format!(
+                                        "{removed} The branch {b} was gone already, deleted \
+                                         outside Ridgerunner."
+                                    ),
+                                    Err(e) => {
+                                        let told = format!("Kept the branch {b}: {e}.");
+                                        let _ = this.update(cx, |root, cx| {
+                                            root.tell(told);
+                                            cx.notify();
+                                        });
+                                        format!("{removed} Kept the branch {b}: {e}.")
+                                    }
                                 };
-                                let _ = this.update(cx, |root, cx| {
-                                    root.tell(told);
-                                    cx.notify();
-                                });
                                 if let Some(done) = done {
                                     done(Ok(answer), cx);
                                 }

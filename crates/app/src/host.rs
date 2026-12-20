@@ -135,7 +135,7 @@ pub struct Host {
     /// Removals asked for, by `worktree:<path>` or `container:<id>`.
     wanted_removals: HashMap<String, Then<Result<(), String>>>,
     /// Branches being deleted, by repository and name.
-    wanted_deletes: HashMap<(String, String), Then<Result<String, String>>>,
+    wanted_deletes: HashMap<(String, String), Then<Result<Option<String>, String>>>,
     /// Stopped for good: its container is gone.
     stopped: bool,
     /// Questions with one answer each, by [`answer_key`], with the request
@@ -362,13 +362,14 @@ impl Host {
     }
 
     /// Deletes the local `branch` of the repository holding `path`, only if
-    /// it's merged unless `force`; `then` gets the commit it was at.
+    /// it's merged unless `force`; `then` gets the commit it was at, or
+    /// `None` if it was gone already.
     pub fn delete_branch(
         &mut self,
         path: String,
         branch: String,
         force: bool,
-        then: impl FnOnce(Result<String, String>, &mut App) + 'static,
+        then: impl FnOnce(Result<Option<String>, String>, &mut App) + 'static,
         cx: &mut Context<Self>,
     ) {
         if !self.is_up() {

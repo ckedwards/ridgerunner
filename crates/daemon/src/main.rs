@@ -1818,8 +1818,21 @@ fn merged_pull_request(path: &str, branch: &str, tip: &str) -> Option<u64> {
 }
 
 /// Deletes the local `branch`: only when [`branch_state`] finds it merged,
-/// unless `force`. Answers with the commit it was at.
-fn branch_delete(path: &str, branch: &str, force: bool) -> Result<String, String> {
+/// unless `force`. Answers with the commit it was at, or `None` when there
+/// was no such branch to delete, as when it was deleted outside the app.
+fn branch_delete(path: &str, branch: &str, force: bool) -> Result<Option<String>, String> {
+    let exists = git(
+        path,
+        &[
+            "rev-parse",
+            "--verify",
+            "-q",
+            &format!("refs/heads/{branch}"),
+        ],
+    );
+    if exists.is_err() {
+        return Ok(None);
+    }
     let state = branch_state(path, branch)?;
     if state.into.is_none() && !force {
         return Err(format!(
@@ -1828,7 +1841,7 @@ fn branch_delete(path: &str, branch: &str, force: bool) -> Result<String, String
         ));
     }
     git(path, &["branch", "-D", "--", branch])?;
-    Ok(state.tip)
+    Ok(Some(state.tip))
 }
 
 /// `<repo>.worktrees/<branch>`, with the branch's slashes as dashes, made
@@ -2710,7 +2723,7 @@ mod tests {
         assert!(branch_state(repo.path(), "nope").is_err());
 
         let tip = repo.git(&["rev-parse", "done"]);
-        assert_eq!(branch_delete(repo.path(), "done", false), Ok(tip));
+        assert_eq!(branch_delete(repo.path(), "done", false), Ok(Some(tip)));
         let refused = branch_delete(repo.path(), "open", false).unwrap_err();
         assert!(
             refused.contains("isn't merged: 2 of its commits"),
@@ -2718,6 +2731,19 @@ mod tests {
         );
         assert!(branch_delete(repo.path(), "open", true).is_ok());
         assert_eq!(repo.git(&["branch", "--format=%(refname:short)"]), "main");
+    }
+
+    #[test]
+    fn a_branch_gone_already_counts_as_deleted() {
+        let repo = Repo::new("gone");
+        repo.git(&["branch", "gone"]);
+        repo.git(&["branch", "-d", "gone"]);
+        assert_eq!(branch_delete(repo.path(), "gone", false), Ok(None));
+        assert_eq!(branch_delete(repo.path(), "gone", true), Ok(None));
+        // A tag of that name isn't the branch, and stays.
+        repo.git(&["tag", "gone"]);
+        assert_eq!(branch_delete(repo.path(), "gone", true), Ok(None));
+        assert_eq!(repo.git(&["tag", "--list", "gone"]), "gone");
     }
 
     #[test]

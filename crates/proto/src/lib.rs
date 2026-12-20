@@ -406,11 +406,12 @@ pub enum Event {
         result: Result<BranchMerge, String>,
     },
     /// A [`Request::BranchDelete`] done, with the commit the branch was
-    /// at, to make it again; or refused.
+    /// at, to make it again, or `None` for a branch that was gone already;
+    /// or refused.
     BranchDeleted {
         path: String,
         branch: String,
-        result: Result<String, String>,
+        result: Result<Option<String>, String>,
     },
     DevcontainerUp {
         path: String,
