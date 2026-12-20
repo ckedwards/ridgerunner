@@ -43,11 +43,15 @@ pub fn png_base64(width: u32, height: u32, rgba: Vec<u8>) -> Result<String, Stri
     Ok(webdriver::base64(&png.into_inner()))
 }
 
-/// The Ladybird install: `LADYBIRD_DIR`, else the newest complete one in the
-/// build script's cache (`~/.cache`, or `~/Library/Caches` on macOS).
+/// The Ladybird install: `LADYBIRD_DIR`, else the one in the release the app
+/// runs from, else the newest complete one in the build script's cache
+/// (`~/.cache`, or `~/Library/Caches` on macOS).
 pub fn install_dir() -> Option<PathBuf> {
     if let Some(dir) = std::env::var_os("LADYBIRD_DIR") {
         return Some(dir.into());
+    }
+    if let Some(dir) = bundled("ladybird") {
+        return Some(dir);
     }
     let caches = if cfg!(target_os = "macos") {
         "Library/Caches"
@@ -80,4 +84,20 @@ pub fn program(install: &std::path::Path, name: &str) -> PathBuf {
         "bin"
     };
     install.join(folder).join(name)
+}
+
+/// A folder of the release the app runs from, if it runs from one:
+/// `Ridgerunner.app/Contents/Resources/<name>` on macOS, and
+/// `<prefix>/libexec/ridgerunner/<name>` beside `<prefix>/bin/ridge`
+/// elsewhere. Found from the app's own path with links resolved, so a `ridge`
+/// on the PATH that links to it finds them too.
+pub fn bundled(name: &str) -> Option<PathBuf> {
+    let exe = std::fs::canonicalize(std::env::current_exe().ok()?).ok()?;
+    let prefix = exe.parent()?.parent()?;
+    let folder = if cfg!(target_os = "macos") {
+        prefix.join("Resources").join(name)
+    } else {
+        prefix.join("libexec/ridgerunner").join(name)
+    };
+    folder.is_dir().then_some(folder)
 }
