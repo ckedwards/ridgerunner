@@ -3887,11 +3887,17 @@ fn behind_bar(session: &str, behind: &Behind, t: &Theme, cx: &mut Context<Root>)
         .bg(t.chrome)
         .text_size(px(12.))
         .text_color(t.input)
-        .child(format!(
-            "This shell is still in {}; the run moved to {}.",
-            folder_name(&behind.home),
-            folder_name(&behind.run)
-        ))
+        .child(match behind.removed {
+            true => format!(
+                "This shell's folder was removed; the run is in {}.",
+                folder_name(&behind.run)
+            ),
+            false => format!(
+                "This shell is still in {}; the run moved to {}.",
+                folder_name(&behind.home),
+                folder_name(&behind.run)
+            ),
+        })
         .child(div().flex_1())
         .child(
             div()

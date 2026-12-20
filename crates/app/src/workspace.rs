@@ -383,12 +383,15 @@ pub struct Behind {
     pub run: String,
     /// The run's path when asked: the bar is for that move only.
     pub path: String,
+    /// The shell's folder has been removed, as with its worktree.
+    pub removed: bool,
 }
 
 /// Whether a shell was left behind: it's at its prompt in the worktree it
-/// belongs to, the one it started in or last followed the run to, and the
-/// run, in `path`, is in another. Not once its bar's hidden for `path`, nor
-/// when the user took it somewhere else.
+/// belongs to, the one it started in or last followed the run to, or in a
+/// folder of it removed since, and the run, in `path`, is in another. Not
+/// once its bar's hidden for `path`, nor when the user took it somewhere
+/// else.
 fn left_behind(
     worktrees: &ShellWorktrees,
     followed: Option<&str>,
@@ -396,10 +399,18 @@ fn left_behind(
     path: &str,
 ) -> Option<Behind> {
     let home = followed.or(worktrees.started.as_deref())?;
-    (worktrees.now == home && home != worktrees.run && hidden_for != Some(path)).then(|| Behind {
+    let now = worktrees.now.as_str();
+    let there = match worktrees.removed {
+        // Git can't say which worktree a removed folder was in, so by its
+        // path.
+        true => now == home || now.starts_with(&format!("{home}/")),
+        false => now == home,
+    };
+    (there && home != worktrees.run && hidden_for != Some(path)).then(|| Behind {
         home: home.into(),
         run: worktrees.run.clone(),
         path: path.into(),
+        removed: worktrees.removed,
     })
 }
 
@@ -1364,12 +1375,14 @@ mod tests {
             run: run.into(),
             started: started.map(str::to_string),
             now: now.into(),
+            removed: false,
         };
         let behind = |home: &str| {
             Some(Behind {
                 home: home.into(),
                 run: "/r/b".into(),
                 path: "/r/b".into(),
+                removed: false,
             })
         };
         // Started in a, still there, the run gone to b.
@@ -1396,6 +1409,26 @@ mod tests {
         // Started outside the run's repository, never followed.
         let outside = at(None, "/r/a", "/r/b");
         assert_eq!(left_behind(&outside, None, None, "/r/b"), None);
+        // Its worktree removed under it, in a folder of it or at its top,
+        // after it followed there or started there.
+        let removed = |started: Option<&str>, now: &str| ShellWorktrees {
+            removed: true,
+            ..at(started, now, "/r/b")
+        };
+        let gone = Some(Behind {
+            removed: true,
+            ..behind("/r/c").unwrap()
+        });
+        let in_c = removed(Some("/r/a"), "/r/c/src");
+        assert_eq!(left_behind(&in_c, Some("/r/c"), None, "/r/b"), gone);
+        assert_eq!(
+            left_behind(&removed(Some("/r/c"), "/r/c"), None, None, "/r/b"),
+            gone
+        );
+        // A removed folder elsewhere, or only named like it: not its own.
+        assert_eq!(left_behind(&in_c, None, None, "/r/b"), None);
+        let cc = removed(Some("/r/c"), "/r/cc");
+        assert_eq!(left_behind(&cc, None, None, "/r/b"), None);
     }
 
     #[test]

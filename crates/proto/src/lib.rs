@@ -248,14 +248,19 @@ pub enum StackMove {
 }
 
 /// A shell's worktrees and its run's, by their tops, all of one repository.
+/// A folder removed since, which git can no longer place, is given as it
+/// was.
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
 pub struct ShellWorktrees {
     /// The run's: the one its `path` is in.
     pub run: String,
-    /// The one the shell started in, if of the run's repository.
+    /// The one the shell started in, if of the run's repository, or the
+    /// folder it started in, if that's been removed.
     pub started: Option<String>,
-    /// The one the shell is in now.
+    /// The one the shell is in now, or its folder, if that's been removed.
     pub now: String,
+    /// The shell's folder has been removed, as with its worktree.
+    pub removed: bool,
 }
 
 /// A branch's stack, as `gh stack` keeps it.

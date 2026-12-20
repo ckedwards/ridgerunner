@@ -926,7 +926,8 @@ many worktrees don't move it.
   moved to feat-b."), with Follow, which types `cd` to the run's worktree and Enter into the
   shell, and × to hide it until the run moves again. No bar once the user has taken the
   shell somewhere else, while a program runs in it, where typing would go to the program, or
-  in a container.
+  in a container. A shell whose worktree was removed under it, as when a worktree is closed,
+  is left behind too, and its bar says its folder was removed.
 - **Not for a run in a container yet:** its agent's folders are the container's, and the run's
   files are read on the workspace's host.
 - **Not with unsaved edits:** a file the run has open with unsaved edits belongs to the
@@ -1450,6 +1451,7 @@ one 908-byte version from January 2021, a library only, with no command and no r
 | 2026-12-20 | GitHub Copilot's CLI is a second agent beside Claude Code. The default is asked at the first launch and kept in settings; the new-run dialog picks it per run; the agent's bar switches a run's agent, which ends its conversation, as there's no handoff. Each agent shows its mark, and one a host doesn't have is grayed out |
 | 2026-12-20 | New shells start in the run's worktree once it has moved, and the agent's terminal where the run began, as only the agent's conversation is kept by its folder; a container run's shells stay where it began. Reverses: all of a run's terminals starting where it began |
 | 2026-12-20 | A shell left behind in the worktree it belongs to, the one it started in or last followed to, gets a bar with Follow, which types the `cd`, and ×, which hides it until the run moves again; only while the shell is at its prompt there, so not after the user's own `cd` elsewhere or while a program runs, and not in a container |
+| 2026-12-20 | A shell at its prompt in a removed folder of the worktree it belongs to gets the left-behind bar too, saying its folder was removed, with the same Follow and ×; it was the most stranded shell and had no bar, as git can't place a removed folder |
 
 ## References
 

@@ -762,16 +762,35 @@ fn worktree_of(path: &str) -> Option<(String, String)> {
 
 /// The worktrees of a shell in `cwd`, started in `started`, beside its
 /// run's in `run`: none when `cwd` isn't in the run's repository.
+///
+/// A folder removed since, as `/proc` names one, with " (deleted)" after
+/// it, is given as it was, for the app to place by the worktrees it knows.
 fn shell_worktrees(run: &str, started: &str, cwd: &str) -> Option<proto::ShellWorktrees> {
     let (run, repo) = worktree_of(run)?;
-    let (now, common) = worktree_of(cwd)?;
-    if common != repo {
-        return None;
-    }
-    let started = worktree_of(started)
-        .filter(|(_, common)| *common == repo)
-        .map(|(top, _)| top);
-    Some(proto::ShellWorktrees { run, started, now })
+    let gone = |path: &str| !Path::new(path).exists();
+    let removed = (cwd.strip_suffix(" (deleted)")).filter(|cwd| gone(cwd));
+    let now = match removed {
+        Some(cwd) => cwd.to_string(),
+        None => {
+            let (now, common) = worktree_of(cwd)?;
+            if common != repo {
+                return None;
+            }
+            now
+        }
+    };
+    let started = match gone(started) {
+        true => Some(started.to_string()),
+        false => worktree_of(started)
+            .filter(|(_, common)| *common == repo)
+            .map(|(top, _)| top),
+    };
+    Some(proto::ShellWorktrees {
+        run,
+        started,
+        now,
+        removed: removed.is_some(),
+    })
 }
 
 /// The stack in `gh stack`'s file, `gh-stack` in the repository's git
@@ -2197,12 +2216,36 @@ mod tests {
                 run: repo_top.into(),
                 started: Some(repo_top.into()),
                 now: other.into(),
+                removed: false,
             })
         );
         // A shell outside the run's repository: nothing to say.
         assert_eq!(
             shell_worktrees(repo, repo, elsewhere.to_str().unwrap()),
             None
+        );
+        // A shell at its prompt in the other worktree, which is removed
+        // under it: its folder as it was, as `/proc` names it.
+        let pty = native_pty_system().openpty(size(80, 24)).unwrap();
+        let mut command = CommandBuilder::new("sh");
+        command.args(["-c", &format!("cd '{other}' && exec sleep 5")]);
+        let mut child = pty.slave.spawn_command(command).unwrap();
+        let pid = child.process_id();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while Instant::now() < deadline && prompt_cwd(&*pty.master, pid).as_deref() != Some(other) {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        std::fs::remove_dir_all(other).unwrap();
+        let cwd = prompt_cwd(&*pty.master, pid).unwrap();
+        let _ = child.kill();
+        assert_eq!(
+            shell_worktrees(repo, other, &cwd),
+            Some(proto::ShellWorktrees {
+                run: repo_top.into(),
+                started: Some(other.into()),
+                now: other.into(),
+                removed: true,
+            })
         );
         std::fs::remove_dir_all(&root).unwrap();
     }
