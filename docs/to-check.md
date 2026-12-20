@@ -109,6 +109,11 @@ place of the click on the pull request.
       view's Branch mode shows only its own commits.
 - [ ] **A narrow window:** a long page title ends in "…", the pull request's words go before
       "+ run" and "close run", and nothing hides under the agent sidebar.
+- [ ] **On a Mac, Back to another site** shows the new page, with no frame of the old one left
+      on screen or flashing between them. On Linux, a new web process's buffers were taken for
+      the old ones and the old page stayed; that's fixed. The Mac's host copies frames into
+      buffers of its own, so it shouldn't have that bug, but it copies only what changed, so a
+      new page whose first frame doesn't redraw all of it could leave parts of the old one.
 
 ## The agent's browser
 
