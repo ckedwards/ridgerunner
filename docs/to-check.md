@@ -433,3 +433,8 @@ clicked in the real app is untried.
 - [ ] **In a shell after `cd`,** a relative path opens from the new folder, where the shell
       reports it (OSC 7); fish does by default, bash and zsh only with their own setup.
 - [ ] **A file tab of a file outside the worktree** comes back after a restart.
+- [ ] **Ctrl+click on a path that isn't there,** such as a branch name or a deleted file, shows
+      "No file at" and the full path in a note just above the pointer, which fades after about
+      two seconds; on the top lines it shows below the pointer, and in the narrow agent sidebar
+      the path gives up its middle folders to fit. Tests checked when it shows and goes; how it
+      looks in the app is untried.

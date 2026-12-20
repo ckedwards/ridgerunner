@@ -182,6 +182,34 @@ fn looks_like_path(path: &str) -> bool {
     }
 }
 
+/// `path` in at most `max` chars, its middle folders given up for `…`: as
+/// much of its start and of its end as fit, its file's name always.
+pub fn elide(path: &str, max: usize) -> String {
+    if path.chars().count() <= max {
+        return path.to_string();
+    }
+    let parts: Vec<&str> = path.split('/').collect();
+    let fits = |s: &String| s.chars().count() <= max;
+    for head in (0..=2.min(parts.len().saturating_sub(2))).rev() {
+        for tail in (1..parts.len() - head).rev() {
+            let end = parts[parts.len() - tail..].join("/");
+            let shown = match head {
+                0 => format!("…/{end}"),
+                _ => format!("{}/…/{end}", parts[..head].join("/")),
+            };
+            if fits(&shown) {
+                return shown;
+            }
+        }
+    }
+    let chars: Vec<char> = path.chars().collect();
+    let keep = max.saturating_sub(1);
+    format!(
+        "…{}",
+        chars[chars.len() - keep..].iter().collect::<String>()
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -277,5 +305,22 @@ mod tests {
     fn after_wide_chars() {
         let (_, found) = at("✅ 完了 src/a.rs", "src").unwrap();
         assert_eq!(found, path("src/a.rs", None, None));
+    }
+
+    #[test]
+    fn a_long_path_gives_up_its_middle() {
+        let path =
+            "~/Work/ridgerunner.worktrees/feat-open-references/docs/handoffs/language-detection.md";
+        assert_eq!(elide(path, 200), path);
+        assert_eq!(
+            elide(path, 60),
+            "~/Work/…/docs/handoffs/language-detection.md"
+        );
+        assert_eq!(elide(path, 40), "~/Work/…/handoffs/language-detection.md");
+        assert_eq!(elide(path, 30), "~/Work/…/language-detection.md");
+        assert_eq!(elide(path, 25), "~/…/language-detection.md");
+        assert_eq!(elide(path, 23), "…/language-detection.md");
+        assert_eq!(elide(path, 10), "…ection.md");
+        assert_eq!(elide("/srv/a/b/c/d/file.rs", 16), "/srv/…/d/file.rs");
     }
 }

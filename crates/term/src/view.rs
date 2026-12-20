@@ -194,7 +194,26 @@ pub struct TerminalView {
     link: Option<Hovered>,
     /// A press opened a link: its release isn't the program's either.
     link_pressed: bool,
+    /// The link last clicked, and where, for a note if it leads nowhere.
+    clicked: Option<(Link, Point<Pixels>)>,
+    /// What's said by the pointer when a click led nowhere.
+    note: Option<Note>,
+    notes: usize,
 }
+
+/// Said by the pointer for two seconds after a link clicked led nowhere:
+/// "No file at" and the path looked for.
+struct Note {
+    lead: String,
+    path: String,
+    at: Point<Pixels>,
+    /// Restarts the fade for each note.
+    id: usize,
+    _gone: gpui::Task<()>,
+}
+
+/// How long a note shows, fading out over its last part.
+const NOTE_SHOWN: Duration = Duration::from_millis(2400);
 
 /// A path or an address in a terminal's text, and the folder the shell said
 /// it was in (OSC 7), for a relative path.
@@ -294,6 +313,9 @@ impl TerminalView {
             link_keys: false,
             link: None,
             link_pressed: false,
+            clicked: None,
+            note: None,
+            notes: 0,
         })
     }
 
@@ -882,6 +904,104 @@ impl TerminalView {
         }
     }
 
+    /// The link clicked leads nowhere: says so by the pointer, as `lead` and
+    /// the path looked for, such as "No file at" and `~/a/b.md`.
+    pub fn link_failed(&mut self, link: &Link, lead: &str, path: &str, cx: &mut Context<Self>) {
+        let Some(at) = (self.clicked.as_ref())
+            .filter(|(clicked, _)| clicked == link)
+            .map(|(_, at)| *at)
+        else {
+            return;
+        };
+        self.notes += 1;
+        let gone = cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(NOTE_SHOWN).await;
+            let _ = this.update(cx, |v, cx| {
+                v.note = None;
+                cx.notify();
+            });
+        });
+        self.note = Some(Note {
+            lead: lead.to_string(),
+            path: path.to_string(),
+            at,
+            id: self.notes,
+            _gone: gone,
+        });
+        cx.notify();
+    }
+
+    /// The note, over the grid by where the link was clicked: above the
+    /// pointer, or below it on the top lines, and kept inside the terminal.
+    fn note_element(&self) -> Option<gpui::AnyElement> {
+        let note = self.note.as_ref()?;
+        let m = self.metrics.as_ref()?;
+        let pad = px(PADDING);
+        let origin = self.grid_bounds.origin - point(pad, pad);
+        let width = self.grid_bounds.size.width + pad * 2.0;
+        let at = note.at - origin;
+        let cols = self.term.cols().unwrap_or(80) as usize;
+        let room = cols.saturating_sub(note.lead.chars().count() + 8).max(12);
+        let path = links::elide(&note.path, room);
+
+        let c = &self.colors;
+        let mix = |t: f32| hsla(blend(c.background, c.foreground, t));
+        let gap = m.cell_h() * 1.2;
+        let mut el = div()
+            .absolute()
+            .flex()
+            .items_center()
+            .gap(px(8.))
+            .max_w(width - px(8.))
+            .overflow_hidden()
+            .px(px(10.))
+            .py(px(5.))
+            .rounded(px(5.))
+            .bg(mix(0.08))
+            .border_1()
+            .border_color(mix(0.15))
+            .shadow_md()
+            .text_size(px(12.))
+            .text_color(mix(0.6))
+            .whitespace_nowrap()
+            .child(
+                div()
+                    .flex_none()
+                    .size(px(6.))
+                    .rounded_full()
+                    .bg(hsla(c.ansi[1])),
+            )
+            .child(note.lead.clone())
+            .child(
+                div()
+                    .font_family(self.family.clone())
+                    .text_color(hsla(c.foreground))
+                    .child(path),
+            );
+        el = match at.y > gap * 2.0 {
+            true => el.top(at.y - gap * 2.0),
+            false => el.top(at.y + gap),
+        };
+        el = match at.x > width / 2.0 {
+            true => el.right((width - at.x - px(40.)).max(px(4.))),
+            false => el.left((at.x - px(40.)).max(px(4.))),
+        };
+        let fade = |t: f32| match t {
+            t if t < 0.06 => t / 0.06,
+            t if t > 0.7 => (1.0 - t) / 0.3,
+            _ => 1.0,
+        };
+        Some(
+            gpui::AnimationExt::with_animation(
+                el,
+                gpui::ElementId::NamedInteger("link-note".into(), note.id as u64),
+                gpui::Animation::new(NOTE_SHOWN),
+                move |el, t| el.opacity(fade(t)),
+            )
+            .into_any_element(),
+        )
+    }
+
     /// Looks again at what's under the pointer, as after it moves, the keys
     /// change, or the text under it does.
     fn find_link(&mut self, cx: &mut Context<Self>) {
@@ -1025,11 +1145,14 @@ impl TerminalView {
     fn mouse_down(&mut self, ev: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         window.focus(&self.focus, cx);
         // A link, held with Ctrl or Cmd, opens, whether or not the program
-        // has the mouse.
+        // has the mouse; one not known to lead anywhere is looked for, and
+        // said to be missing by the pointer.
         if ev.button == MouseButton::Left && ev.modifiers.secondary(cx) {
             let at = self.grid_point(ev.position);
-            if let Some(hovered) = self.link.as_ref().filter(|h| h.ok && h.covers(at)) {
-                cx.emit(LinkEvent::Open(hovered.link.clone()));
+            if let Some(hovered) = self.link.as_ref().filter(|h| h.covers(at)) {
+                let link = hovered.link.clone();
+                self.clicked = Some((link.clone(), ev.position));
+                cx.emit(LinkEvent::Open(link));
                 self.link_pressed = true;
                 return;
             }
@@ -1284,6 +1407,16 @@ fn mouse_button(b: MouseButton) -> Option<mouse::Button> {
     }
 }
 
+/// `a` with `t` of `b` mixed in.
+fn blend(a: Rgb, b: Rgb, t: f32) -> Rgb {
+    let mix = |a: u8, b: u8| (a as f32 + (b as f32 - a as f32) * t).round() as u8;
+    Rgb {
+        r: mix(a.r, b.r),
+        g: mix(a.g, b.g),
+        b: mix(a.b, b.b),
+    }
+}
+
 fn hsla(c: Rgb) -> Hsla {
     gpui::rgb(((c.r as u32) << 16) | ((c.g as u32) << 8) | c.b as u32).into()
 }
@@ -1446,8 +1579,10 @@ impl Render for TerminalView {
             true => CursorStyle::PointingHand,
             false => CursorStyle::IBeam,
         };
+        let note = self.note_element();
         div()
             .id("terminal")
+            .relative()
             .size_full()
             .key_context(crate::KEY_CONTEXT)
             .track_focus(&self.focus)
@@ -1521,6 +1656,7 @@ impl Render for TerminalView {
                 )
                 .size_full(),
             )
+            .children(note)
     }
 }
 
@@ -1713,9 +1849,9 @@ mod tests {
         cx.simulate_mouse_move(along, None, ctrl);
         assert_eq!(events.borrow().len(), 1);
 
-        // Not known to lead anywhere: a click is the terminal's own.
-        cx.simulate_click(at, ctrl);
-        assert_eq!(events.borrow().len(), 1);
+        // Not yet underlined: not until it's known to lead somewhere.
+        let cells = view.read_with(cx, |v, _| v.link.as_ref().filter(|h| h.ok).is_some());
+        assert!(!cells);
 
         view.update(cx, |v, cx| v.link_checked(&src_lib(), true, cx));
         let cells = view.read_with(cx, |v, _| v.link.as_ref().map(|h| h.cells.len()));
@@ -1760,5 +1896,42 @@ mod tests {
         assert_eq!(*events.borrow(), vec![(false, url)]);
         let cells = view.read_with(cx, |v, _| v.link.as_ref().map(|h| h.cells.len()));
         assert_eq!(cells, Some("click here".len()));
+    }
+
+    /// A click on a path that names no file: it's looked for all the same,
+    /// the program doesn't get it, and a note says so by the pointer, then
+    /// goes.
+    #[gpui::test]
+    fn a_missing_file_is_said_by_the_pointer(cx: &mut TestAppContext) {
+        let (view, typed, events, cx) = terminal("see src/lib.rs:4 now", cx);
+        let at = cell(&view, 6, 0, cx);
+        cx.simulate_mouse_move(at, None, Modifiers::control());
+        view.update(cx, |v, cx| v.link_checked(&src_lib(), false, cx));
+        cx.simulate_click(at, Modifiers::control());
+        assert_eq!(events.borrow().last(), Some(&(true, src_lib())));
+        assert!(typed.0.lock().unwrap().is_empty());
+
+        let path = "~/code/app/src/lib.rs";
+        view.update(cx, |v, cx| {
+            v.link_failed(&src_lib(), "No file at", path, cx)
+        });
+        let note = view.read_with(cx, |v, _| v.note.as_ref().map(|n| (n.path.clone(), n.at)));
+        assert_eq!(note, Some((path.to_string(), at)));
+
+        cx.executor().advance_clock(NOTE_SHOWN);
+        cx.run_until_parked();
+        assert!(view.read_with(cx, |v, _| v.note.is_none()));
+    }
+
+    /// A link's answer comes after another link was clicked: no note.
+    #[gpui::test]
+    fn a_late_answer_for_another_link_says_nothing(cx: &mut TestAppContext) {
+        let (view, _, _, cx) = terminal("see src/lib.rs:4 now", cx);
+        let other = Link {
+            found: Found::Url("https://example.com".into()),
+            pwd: None,
+        };
+        view.update(cx, |v, cx| v.link_failed(&other, "No file at", "x", cx));
+        assert!(view.read_with(cx, |v, _| v.note.is_none()));
     }
 }

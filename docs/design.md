@@ -658,6 +658,10 @@ terminal does:
   Ctrl underlines it once `ridged` has said the file is there, and the pointer becomes a hand; a
   word that names no file isn't underlined. The click opens it even in a program that takes the
   mouse, as Claude Code does, and the program doesn't see it.
+  - **A path that names no file,** Ctrl+clicked, says so in a note by the pointer for two
+    seconds: "No file at" and the full path looked for, from `~` on this machine, its middle
+    folders given up to fit. Only a click says it, as branch names and versions look like paths
+    too.
   - **A file of the run's worktree** opens in the files tab, at the line and column given.
   - **Any other file** opens in a file tab of its own, as a full path. It isn't followed on disk
     yet: `ridged` watches worktrees, and a folder such as `~` is too big to watch that way.
@@ -1398,6 +1402,7 @@ one 908-byte version from January 2021, a library only, with no command and no r
 | 2026-12-20 | A click in the page takes find's highlights away and leaves its box open, as Ladybird's own browser does. Rejected: closing the box with them, or finding again after each click, which would clear the click's selection and move the page |
 | 2026-12-20 | Images and SVGs open as pictures in their file tab, drawn by GPUI from bytes `ridged` reads; an SVG has "Source" for its text, as markdown has |
 | 2026-12-20 | Paths and addresses in a terminal's text open: a file of the run's worktree in the files tab, any other file, an image or an HTML page in a new tab of the run |
+| 2026-12-20 | A Ctrl+click on a path that names no file says so in a note by the pointer, which fades after two seconds. Picked from mockups over the note in the terminal's corner. Rejected: marking every word that looks like a path on hover, which marks branch names and versions, and the window's notice bar, too heavy for a missed click |
 
 ## References
 

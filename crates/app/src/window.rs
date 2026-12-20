@@ -811,13 +811,29 @@ impl Root {
             return;
         };
         let host = workspace.host.clone();
+        let local = host.read(cx).target.hops.is_empty();
         let place = terminal_link::RunPaths {
             path: r.path.clone(),
             cwd: r.place.cwd.clone(),
             container: r.place.container.is_some(),
-            local: host.read(cx).target.hops.is_empty(),
+            local,
+        };
+        // A path as the note shows it: from `~` on this machine.
+        let shown = move |path: &str| match std::env::var("HOME") {
+            Ok(home) if local => match path.strip_prefix(&home) {
+                Some(rest) if rest.is_empty() || rest.starts_with('/') => format!("~{rest}"),
+                _ => path.to_string(),
+            },
+            _ => path.to_string(),
         };
         match place.wanted(&link) {
+            None if open => {
+                let text = match &link.found {
+                    term::links::Found::Url(url) => url.clone(),
+                    term::links::Found::Path { path, .. } => path.clone(),
+                };
+                view.update(cx, |v, cx| v.link_failed(&link, "Can't open", &text, cx))
+            }
             None => view.update(cx, |v, cx| v.link_checked(&link, false, cx)),
             Some(terminal_link::Wanted::Page(url)) if open => self.open_page(ws, run, url, cx),
             Some(terminal_link::Wanted::Page(_)) => {
@@ -826,14 +842,25 @@ impl Root {
             Some(terminal_link::Wanted::File { path, line, column }) => {
                 let this = cx.entity().downgrade();
                 let handle = window.window_handle();
+                let looked_for = path.clone();
                 host.update(cx, |h, _| {
                     h.find_file(path, move |found, cx| {
-                        let opening = found.and_then(|f| place.opening(&f, line, column));
+                        let opening = (found.as_ref()).and_then(|f| place.opening(f, line, column));
                         if !open {
                             view.update(cx, |v, cx| v.link_checked(&link, opening.is_some(), cx));
                             return;
                         }
-                        let Some(opening) = opening else { return };
+                        let Some(opening) = opening else {
+                            // There, but an image on another machine, which
+                            // the browser here can't load.
+                            let (lead, path) = match &found {
+                                Some(found) => ("Can't show a remote host's image", found),
+                                None => ("No file at", &looked_for),
+                            };
+                            let path = shown(path);
+                            view.update(cx, |v, cx| v.link_failed(&link, lead, &path, cx));
+                            return;
+                        };
                         let _ = handle.update(cx, |_, window, cx| {
                             this.update(cx, |root, cx| {
                                 root.open_reference(ws, run, opening, window, cx)
