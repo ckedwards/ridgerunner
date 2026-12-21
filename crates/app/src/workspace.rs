@@ -191,6 +191,9 @@ fn hooks() -> String {
 #[derive(Clone, Default)]
 pub struct Start {
     pub prompt: Option<String>,
+    /// The branch it starts on, when known before its folder's is: a new
+    /// branch's name, which names the run.
+    pub branch: Option<String>,
     /// Which agent the run has.
     pub agent: AgentKind,
     /// The run shown before stays shown.
@@ -308,6 +311,8 @@ pub fn container_target(host: &Target, container: &Container) -> Target {
 pub struct Run {
     /// Unique within the workspace, and part of its sessions' names.
     pub id: u32,
+    /// What the run strip and the overview call it.
+    pub name: RunName,
     /// Where it works on the workspace's host: the workspace's folder, or
     /// its worktree.
     pub path: String,
@@ -326,6 +331,51 @@ pub struct Run {
     next_shell: u32,
     /// When the run was last on screen, for "done until you look".
     pub seen: Option<Instant>,
+}
+
+/// A run's name: the branch it started on, kept as its branch changes,
+/// unless the user renamed it. Kept in the state file with the run.
+#[derive(Serialize, Deserialize, Clone, Default, Debug, PartialEq)]
+pub struct RunName {
+    /// The branch it started on, once known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    /// The name the user gave it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub renamed: Option<String>,
+}
+
+impl RunName {
+    /// Takes `branch` as the name the run started with, unless it has one:
+    /// a run is named once. Whether it took it.
+    pub fn learn(&mut self, branch: Option<&str>) -> bool {
+        match (&self.name, branch) {
+            (None, Some(branch)) => {
+                self.name = Some(branch.to_string());
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// Names it as the user typed; an empty name goes back to the name it
+    /// started with. A name left as that one isn't given, so it reads as
+    /// never renamed.
+    pub fn rename(&mut self, new: &str) {
+        let new = new.trim();
+        self.renamed =
+            (!new.is_empty() && Some(new) != self.name.as_deref()).then(|| new.to_string());
+    }
+
+    /// The name shown: the user's, else the one it started with.
+    pub fn shown(&self) -> Option<&str> {
+        self.renamed.as_deref().or(self.name.as_deref())
+    }
+
+    /// Whether `wanted` names it, by either name.
+    pub fn is(&self, wanted: &str) -> bool {
+        self.shown() == Some(wanted) || self.name.as_deref() == Some(wanted)
+    }
 }
 
 /// A file tab's file on the host, for a run in `worktree`.
@@ -645,6 +695,10 @@ impl Workspace {
             colors,
             cx,
         );
+        if let Some(run) = self.runs.iter_mut().find(|r| r.id == id) {
+            run.name.learn(start.branch.as_deref());
+        }
+        self.name_runs(cx);
         if let Some(at) = (shown.filter(|_| start.quiet))
             .and_then(|shown| self.runs.iter().position(|r| r.id == shown))
         {
@@ -700,6 +754,7 @@ impl Workspace {
         }
         let mut run = Run {
             id,
+            name: saved.as_ref().map(|s| s.name.clone()).unwrap_or_default(),
             path,
             place,
             agent,
@@ -1146,8 +1201,26 @@ impl Workspace {
         }
     }
 
-    pub fn run_branch(&self, run: &Run, cx: &App) -> Option<String> {
-        self.host.read(cx).branch(&run.path).map(str::to_string)
+    /// Names each run not named yet after its folder's branch, once known:
+    /// the branch it started on, or for a run saved before runs had names,
+    /// the one it's on at its first launch since. Whether any was named.
+    pub fn name_runs(&mut self, cx: &App) -> bool {
+        let host = self.host.read(cx);
+        let mut named = false;
+        for run in &mut self.runs {
+            named |= run.name.learn(host.branch(&run.path));
+        }
+        named
+    }
+
+    /// What the run strip and the overview call a run: its name, or, before
+    /// its branch is known, where it works.
+    pub fn run_name(&self, run: &Run) -> String {
+        match run.name.shown() {
+            Some(name) => name.to_string(),
+            None if run.path == self.path => "checkout".into(),
+            None => "worktree".into(),
+        }
     }
 }
 
@@ -1297,6 +1370,7 @@ impl Run {
         let (files, file, all_files) = self.changes.read(cx).saved();
         SavedRun {
             id: self.id,
+            name: self.name.clone(),
             path: self.path.clone(),
             cwd: (self.place.container.is_none() && self.place.cwd != self.path)
                 .then(|| self.place.cwd.clone()),
@@ -1441,6 +1515,43 @@ pub(crate) fn moved(index: usize, from: usize, to: usize) -> usize {
 mod tests {
     use super::*;
     use std::time::Duration;
+
+    #[test]
+    fn a_run_is_named_once_and_keeps_its_name_as_its_branch_changes() {
+        let mut name = RunName::default();
+        assert_eq!(name.shown(), None);
+        // Not known as the run starts.
+        assert!(!name.learn(None));
+        assert!(name.learn(Some("fix/a")));
+        // Walked up its stack, or switched by the agent.
+        assert!(!name.learn(Some("fix/b")));
+        assert!(!name.learn(None));
+        assert_eq!(name.shown(), Some("fix/a"));
+    }
+
+    #[test]
+    fn a_rename_shows_and_an_empty_one_goes_back_to_where_it_started() {
+        let mut name = RunName::default();
+        name.learn(Some("fix/a"));
+        name.rename("  parser crash ");
+        assert_eq!(name.shown(), Some("parser crash"));
+        // Its branch is known by now; the name still isn't it.
+        name.learn(Some("fix/b"));
+        assert_eq!(name.shown(), Some("parser crash"));
+        name.rename(" ");
+        assert_eq!(name.shown(), Some("fix/a"));
+        assert_eq!(name.renamed, None);
+        // Left as it started, it isn't a rename.
+        name.rename("fix/a");
+        assert_eq!(name.renamed, None);
+        // Renamed before its branch was known, it keeps the user's name.
+        let mut early = RunName::default();
+        early.rename("spike");
+        early.learn(Some("main"));
+        assert_eq!(early.shown(), Some("spike"));
+        early.rename("");
+        assert_eq!(early.shown(), Some("main"));
+    }
 
     #[test]
     fn a_finished_run_once_seen_stays_seen_through_a_repeated_done() {

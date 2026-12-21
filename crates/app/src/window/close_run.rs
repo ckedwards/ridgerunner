@@ -5,6 +5,7 @@
 
 use super::*;
 use crate::state::AgentRuns;
+use crate::workspace::RunName;
 use proto::ToolContent;
 use serde_json::Value;
 
@@ -15,7 +16,8 @@ const OWN_RUN_GRACE: Duration = Duration::from_millis(1500);
 /// What `close_run` was asked for.
 #[derive(Debug, PartialEq)]
 struct Wanted {
-    /// The run, by its folder or branch; the agent's own when not given.
+    /// The run, by its folder, name or branch; the agent's own when not
+    /// given.
     run: Option<String>,
     remove_worktree: bool,
     delete_branch: bool,
@@ -43,7 +45,8 @@ impl Root {
         let ws = &self.workspaces[w];
         let host = ws.host.read(cx);
         let mut out = format!(
-            "The workspace {}, on {}, in {}, has these runs, by folder:",
+            "The workspace {}, on {}, in {}, has these runs, by folder, with the name \
+             each has in the run strip:",
             ws.name, host.target, ws.path
         );
         for (r, run) in ws.runs.iter().enumerate() {
@@ -51,9 +54,13 @@ impl Root {
             if r == own {
                 line.push_str(" (yours)");
             }
+            match run.name.shown() {
+                Some(name) => line.push_str(&format!(": named {name}")),
+                None => line.push_str(": not named yet"),
+            }
             match host.branch(&run.path) {
-                Some(branch) => line.push_str(&format!(": branch {branch}")),
-                None => line.push_str(": no branch checked out, or not known yet"),
+                Some(branch) => line.push_str(&format!("; branch {branch}")),
+                None => line.push_str("; no branch checked out, or not known yet"),
             }
             line.push_str(match run.path == ws.path {
                 true => ", in the workspace's checkout",
@@ -180,7 +187,7 @@ impl Root {
         check(ws_host, changes, merged, then, cx);
     }
 
-    /// The run `close_run` names, by folder or branch, in the agent's
+    /// The run `close_run` names, by folder, name or branch, in the agent's
     /// workspace; its own without a name.
     fn closing_for_agent(
         &self,
@@ -206,8 +213,12 @@ impl Root {
             return Ok(open(own));
         };
         let name = name.trim_end_matches('/');
-        let found = (ws.runs.iter().position(|r| r.path == name))
-            .or_else(|| (ws.runs.iter()).position(|r| host.branch(&r.path) == Some(name)));
+        let found = find_run(
+            ws.runs
+                .iter()
+                .map(|r| (r.path.as_str(), &r.name, host.branch(&r.path))),
+            name,
+        );
         if let Some(r) = found {
             return Ok(open(r));
         }
@@ -221,8 +232,9 @@ impl Root {
                 branch: None,
             }),
             None => Err(format!(
-                "No run of your workspace works in {name}, or has it checked out: \
-                 `runs` lists them. A run in another workspace can't be closed from here."
+                "No run of your workspace works in {name}, is named {name}, or has it \
+                 checked out: `runs` lists them. A run in another workspace can't be closed \
+                 from here."
             )),
         }
     }
@@ -394,6 +406,21 @@ fn wanted(arguments: &str) -> Result<Wanted, String> {
     Ok(wanted)
 }
 
+/// Which of `runs`, each by its folder, name and branch, `wanted` names:
+/// the one working in that folder, else the one of that name, else the one
+/// with that branch checked out.
+fn find_run<'a>(
+    runs: impl Iterator<Item = (&'a str, &'a RunName, Option<&'a str>)> + Clone,
+    wanted: &str,
+) -> Option<usize> {
+    (runs.clone().position(|(path, _, _)| path == wanted))
+        .or_else(|| runs.clone().position(|(_, name, _)| name.is(wanted)))
+        .or_else(|| {
+            runs.clone()
+                .position(|(_, _, branch)| branch == Some(wanted))
+        })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -422,6 +449,30 @@ mod tests {
         );
         assert_eq!(wanted(r#"{"run": ""}"#).unwrap().run, None);
         assert!(wanted("not json").is_ok());
+    }
+
+    #[test]
+    fn close_run_finds_a_run_by_folder_name_or_branch() {
+        let named = |name: &str, renamed: Option<&str>| RunName {
+            name: Some(name.into()),
+            renamed: renamed.map(String::from),
+        };
+        // Started on fix/a, now walked up its stack to fix/b; started on
+        // feat/x, renamed "parser", now on fix/a.
+        let (first, second) = (named("fix/a", None), named("feat/x", Some("parser")));
+        let runs = [
+            ("/r", &first, Some("fix/b")),
+            ("/r.worktrees/x", &second, Some("fix/a")),
+        ];
+        let find = |wanted: &str| find_run(runs.iter().copied(), wanted);
+        assert_eq!(find("/r.worktrees/x"), Some(1));
+        // The name before the branch: it's what the user sees.
+        assert_eq!(find("fix/a"), Some(0));
+        assert_eq!(find("parser"), Some(1));
+        // Still by the name it started with, after a rename.
+        assert_eq!(find("feat/x"), Some(1));
+        assert_eq!(find("fix/b"), Some(0));
+        assert_eq!(find("main"), None);
     }
 
     #[test]

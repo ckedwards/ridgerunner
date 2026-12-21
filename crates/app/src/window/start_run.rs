@@ -87,6 +87,7 @@ impl Root {
                     prompt: Some(wanted.prompt),
                     agent: ws.runs[r].kind,
                     quiet: true,
+                    branch: None,
                 };
                 return self.start_run_in_worktree(host, id, w, folder, start, cx);
             }
@@ -94,10 +95,13 @@ impl Root {
         let (ws_id, ws_name, ws_host, path) =
             (ws.id, ws.name.clone(), ws.host.clone(), ws.path.clone());
         // The same agent as the one that asked, which wrote the prompt.
+        // A new branch names the run; a branch that exists may be a
+        // remote's, so the run is named after the local one, once known.
         let start = Start {
             prompt: Some(wanted.prompt),
             agent: ws.runs[r].kind,
             quiet: true,
+            branch: from.is_some().then(|| branch.clone()),
         };
         let this = cx.entity().downgrade();
         ws_host.update(cx, |ws_host, cx| {
@@ -122,7 +126,8 @@ impl Root {
                         Some(from) => format!("on a new branch {branch} from {from}"),
                         None => format!("on the branch {branch}"),
                     };
-                    let started = started(&ws_name, &what, &folder);
+                    let name = from.is_some().then_some(branch.as_str());
+                    let started = started(&ws_name, &what, &folder, name);
                     let made = format!("The worktree for {branch} was made in {folder}");
                     let updated = this.update(cx, |root, cx| {
                         root.start_agent_run(
@@ -189,7 +194,7 @@ impl Root {
                     Some(branch) => format!("on the branch {branch}"),
                     None => "with no branch checked out".to_string(),
                 };
-                let started = started(&ws_name, &what, &folder);
+                let started = started(&ws_name, &what, &folder, worktree.branch.as_deref());
                 let made = format!("{folder} is a worktree");
                 let _ = this.update(cx, |root, cx| {
                     root.start_agent_run(host, id, ws_id, folder, start, started, made, cx)
@@ -326,12 +331,21 @@ fn plain_container(target: &Target) -> bool {
 }
 
 /// The answer to a run started: where it is, so the agent can tell the user.
-fn started(workspace: &str, what: &str, folder: &str) -> String {
+/// The answer to `start_run`: where the run started, and its `name` when
+/// known, the branch it starts on.
+fn started(workspace: &str, what: &str, folder: &str, name: Option<&str>) -> String {
+    let named = match name {
+        Some(name) => format!("It's named {name}, there and in `runs`; it keeps that name"),
+        None => "It's named after the branch it starts on, there and in `runs`, and keeps \
+                 that name"
+            .to_string(),
+    };
     format!(
         "Started a run in the workspace {workspace}, {what}, in the worktree {folder}. \
          Its agent has your prompt and is working on it. \
          The run is in the workspace's run strip, under its tab in Ridgerunner's title bar; \
-         the user's screen stayed where it was."
+         the user's screen stayed where it was. \
+         {named} as its branch changes, unless the user renames it."
     )
 }
 
@@ -401,6 +415,17 @@ mod tests {
         let option_base = r#"{"branch": "b", "from": "--orphan", "prompt": "p"}"#;
         assert!(error(option_base).contains("isn't a branch to start from"));
         assert!(error("not json").contains("Say where"));
+    }
+
+    #[test]
+    fn the_answer_names_the_run() {
+        let named = started("r", "on a new branch fix/a from main", "/w", Some("fix/a"));
+        assert!(named.contains("It's named fix/a"), "{named}");
+        let unnamed = started("r", "on the branch origin/b", "/w", None);
+        assert!(
+            unnamed.contains("named after the branch it starts on"),
+            "{unnamed}"
+        );
     }
 
     #[test]

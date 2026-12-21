@@ -81,12 +81,16 @@ checkpoints, and notes.
   workspace's × sits at its tab's right edge, away from its name, so it isn't clicked by
   mistake. They scroll and move as the run's tabs do; the overview's tab stays first and in
   place, as does the "+".
-- **The overview** is the first tab: every run in every workspace, sorted into needs you,
-  done, working and idle. Each group is ordered by when its runs entered that state, then by
+- **The overview** is the first tab: every run in every workspace, by its workspace and name,
+  sorted into needs you, done, working and idle. Each group is ordered by when its runs entered that state, then by
   workspace and run strip, so a run stays put while it's in the state and moves only when its
   state changes. Its time counts from then too, not from the agent's last report.
-- **The run strip** under the workspace tabs: each run's state and branch. A workspace with one
-  run has no strip. Its runs scroll and move as the run's tabs do; the "+" stays put after them.
+- **The run strip** under the workspace tabs: each run's state and name. A workspace with one
+  run has no strip. A run is named once, with the branch it started on, the checkout's as it
+  was for a run in the checkout, and keeps that name as its branch changes, as it walks its
+  stack or its agent checks out another; the chip at the end of its tabs shows the branch it's
+  on. A run renames from a double click on its place in the strip, as a tab does: Enter keeps
+  the name, Esc drops it, and an empty name goes back to the one it started with. Its runs scroll and move as the run's tabs do; the "+" stays put after them.
 - **The run's tabs:** the files tab, first, then terminals, browser pages, and files opened in
   a tab of their own. Each but the files tab closes from its ×, shown on the selected tab and the one under the mouse, from a
   middle click, or from its menu, which a right click opens. Any of them renames from a double
@@ -694,7 +698,7 @@ into a run they started from the "+".
   fetched, which gets a local branch tracking it, and its whole stack if it's in one on
   GitHub, as in [Stacks](#stacks); or `worktree`, the full path of a worktree of
   the workspace's repository that no run has open. And `prompt`, the new agent's first message.
-  No title: the run strip shows a run's branch.
+  No title: the run is named after the branch it starts on.
 - **What it starts:** in the agent's workspace, a run in that worktree, as the "+" dialog makes
   one, its agent given the prompt. Never the checkout as it is, nor in another workspace.
 - **The setting:** with "Runs by the agent" Off, it's refused, saying so.
@@ -713,8 +717,8 @@ into a run they started from the "+".
   checked out; and with a `worktree` that a run has open, or that isn't one of the
   repository's.
 - **The answer** comes once the run has started, its container up in a devcontainer workspace:
-  the new run's branch and folder, and that its agent has the prompt, so the agent can tell the
-  user where to look. A failure, such as a branch that exists, comes back as the tool's error.
+  the new run's branch, name and folder, and that its agent has the prompt, so the agent can
+  tell the user where to look. A failure, such as a branch that exists, comes back as the tool's error.
 - **The prompt stands alone:** the new agent has none of the other's conversation, which the
   tool's description says.
 - **Left out:** driving another run's agent once it has started. Closing runs is
@@ -739,10 +743,10 @@ own agent.
 
 - **A tool, `close_run`,** in `ridged mcp`, which closes a run of the agent's workspace, any of
   them, its own among them, and never one in another workspace. It takes `run`, the run's
-  folder or branch, by default the agent's own; `remove_worktree`; `delete_branch`, which needs
+  folder, name or branch, by default the agent's own; `remove_worktree`; `delete_branch`, which needs
   `remove_worktree`, as git won't delete a branch checked out in a worktree that stays; and
   `force`.
-- **A tool, `runs`,** lists the workspace's runs for it: each one's folder, branch, whether
+- **A tool, `runs`,** lists the workspace's runs for it: each one's folder, name, branch, whether
   it's a worktree or the checkout, what its agent is doing and its pull request, and what the
   setting lets the agent do.
 - **Asking first is Claude Code's,** before each call unless allowed, with the arguments in
@@ -1619,6 +1623,8 @@ one 908-byte version from January 2021, a library only, with no command and no r
 | 2026-12-21 | The agent's page off screen is told it's hidden once its agent has made no browser call for 30 seconds, and told it's on screen again for the next call. It had never been told, and drew at full rate in a tab nobody saw. Rejected: telling it like any page, as Ladybird's WebDriver then hangs: a hidden page's screenshot never comes back and holds up every call after it, and a page hidden from the start never finishes loading. The user's decision: hide it, and wake it when the agent needs it |
 | 2026-12-21 | A page handed to the agent sleeps and wakes as the agent's own page does: told it's on screen for each of the agent's calls in it and 30 seconds after, and hidden after that while its tab is off screen. It was told it was hidden whenever its tab was, calls or not, and a hidden page draws no frames, so a screenshot after a click there showed the page before it. The user's decision |
 | 2026-12-21 | The app doesn't copy the frames of a page off screen, and copies the newest when the page is shown. A page the agent is using is drawn by Ladybird even off screen, and copying its frames cost the app 15% of a core for an animated page at 1920 × 1080. The user's decision |
+| 2026-12-21 | A run is named once, with the branch it started on, and keeps that name as its branch changes; the run strip, the overview and the agent's `runs` show it. In place of the label following the run's branch, which the user found confusing as it changed whenever the run walked its stack or the agent switched branches. The user's decision |
+| 2026-12-21 | The user can rename a run, from a double click on its place in the run strip, as a tab renames; an empty name goes back to the one it started with. The user's decision |
 
 ## References
 

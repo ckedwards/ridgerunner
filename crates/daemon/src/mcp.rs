@@ -86,12 +86,12 @@ fn tools() -> Value {
         },
         {
             "name": "runs",
-            "description": "Lists the runs of your workspace in Ridgerunner, yours among them: each one's folder, branch, whether it's a worktree or the workspace's checkout, what its agent is doing, and its pull request when known; and whether the user's settings let you start and close runs.",
+            "description": "Lists the runs of your workspace in Ridgerunner, yours among them: each one's folder, its name in the run strip (the branch it started on, kept as its branch changes, or a name the user gave it), its branch now, whether it's a worktree or the workspace's checkout, what its agent is doing, and its pull request when known; and whether the user's settings let you start and close runs.",
             "inputSchema": {"type": "object", "properties": {}}
         },
         {
             "name": "start_run",
-            "description": "Starts another run in your workspace, for work that belongs on a branch of its own, such as a bug beside the one you're fixing or a follow-up, with its own agent, which begins with `prompt`. It works in a new worktree on a new branch (`branch`, from `from`), in a new worktree on a branch that exists (`existing_branch`, a local branch or a remote's such as `origin/fix`, which gets a local branch tracking it), or in a worktree that exists and no run has open (`worktree`): give one of the three. A branch that exists and is in a stack on GitHub brings the whole stack, which the new run can move along: for a stacked pull request, give its branch as `existing_branch` (`gh pr view <number> --json headRefName` names it). The run appears in the workspace's run strip without taking the user's screen. The new agent has none of your conversation, so the prompt has to stand alone: what to do, where, and what you found. Answers once the run has started, with its branch and folder.",
+            "description": "Starts another run in your workspace, for work that belongs on a branch of its own, such as a bug beside the one you're fixing or a follow-up, with its own agent, which begins with `prompt`. It works in a new worktree on a new branch (`branch`, from `from`), in a new worktree on a branch that exists (`existing_branch`, a local branch or a remote's such as `origin/fix`, which gets a local branch tracking it), or in a worktree that exists and no run has open (`worktree`): give one of the three. A branch that exists and is in a stack on GitHub brings the whole stack, which the new run can move along: for a stacked pull request, give its branch as `existing_branch` (`gh pr view <number> --json headRefName` names it). The run appears in the workspace's run strip without taking the user's screen. The new agent has none of your conversation, so the prompt has to stand alone: what to do, where, and what you found. Answers once the run has started, with its branch and folder. The run is named after the branch it starts on, and keeps that name as its branch changes.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -110,7 +110,7 @@ fn tools() -> Value {
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "run": {"type": "string", "description": "The run's folder or branch, as `runs` lists them: your own run if not given."},
+                    "run": {"type": "string", "description": "The run's folder, name or branch, as `runs` lists them: your own run if not given."},
                     "remove_worktree": {"type": "boolean", "description": "Remove the run's worktree, its folder. Not for a run in the workspace's checkout."},
                     "delete_branch": {"type": "boolean", "description": "Delete the run's local branch once its worktree is removed: needs `remove_worktree`."},
                     "force": {"type": "boolean", "description": "Go ahead though uncommitted changes, unsaved edits or an unmerged branch would be lost. Only when the user said so."}

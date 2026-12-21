@@ -5,7 +5,7 @@
 
 use crate::split::Sizes;
 use crate::theme::Pair;
-use crate::workspace::Credentials;
+use crate::workspace::{Credentials, RunName};
 use serde::{Deserialize, Deserializer, Serialize, Serializer, de::DeserializeOwned};
 use std::path::{Path, PathBuf};
 
@@ -171,6 +171,10 @@ impl<T: Serialize> Serialize for Kept<T> {
 #[derive(Serialize, Deserialize, Clone)]
 pub struct SavedRun {
     pub id: u32,
+    /// Its name, and the user's for it. A run saved without one is named at
+    /// launch after the branch it's on.
+    #[serde(flatten)]
+    pub name: RunName,
     pub path: String,
     /// In a container of its own, given these: brought up again at launch.
     #[serde(default)]
@@ -535,6 +539,35 @@ fn aside(file: &Path) -> PathBuf {
 mod tests {
     use super::*;
     use std::time::{Duration, Instant};
+
+    #[test]
+    fn a_run_keeps_its_name_and_the_users_across_a_restart() {
+        let run: SavedRun = serde_json::from_str(r#"{"id": 2, "path": "/w"}"#).unwrap();
+        let mut name = run.name.clone();
+        name.learn(Some("fix/a"));
+        name.rename("parser");
+        let saved = SavedRun { name, ..run };
+        let json = serde_json::to_value(&saved).unwrap();
+        assert_eq!(json["name"], "fix/a");
+        assert_eq!(json["renamed"], "parser");
+        let back: SavedRun = serde_json::from_value(json).unwrap();
+        assert_eq!(back.name, saved.name);
+        assert_eq!(back.name.shown(), Some("parser"));
+    }
+
+    #[test]
+    fn a_run_saved_without_a_name_is_named_after_its_branch() {
+        let run: SavedRun = serde_json::from_str(r#"{"id": 2, "path": "/w"}"#).unwrap();
+        assert_eq!(run.name, RunName::default());
+        // As the workspace names it once the branch is known at launch.
+        let mut name = run.name;
+        assert!(name.learn(Some("feat/x")));
+        assert_eq!(name.shown(), Some("feat/x"));
+        // Nothing written for what it hasn't got.
+        let unnamed: SavedRun = serde_json::from_str(r#"{"id": 3, "path": "/v"}"#).unwrap();
+        let json = serde_json::to_value(&unnamed).unwrap();
+        assert!(json.get("name").is_none() && json.get("renamed").is_none());
+    }
 
     #[test]
     fn a_page_reads_from_a_bare_address_as_before() {
