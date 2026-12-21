@@ -401,6 +401,11 @@ worktree and back, also across a restart. The rest needs clicks, GitHub or a rea
       row; and the ⋯ menu's right edge is on the ⋯'s. Resizing the window with the panel
       open, it stays on the chip, and in a window narrower than the panel it stays in the
       window. A test checks the placement; real clicks and the look are untried.
+- [ ] **The chip fits its branch:** on "master", and on a branch of a letter or two, the ▾
+      ends the chip with no empty room after it or after the branch. On a long branch in a
+      narrowing window the tabs go first, then the branch shortens to "…", and the ▾, the
+      place in the stack and the pull request stay whole. A test checks the sizes; the look
+      is untried.
 - [ ] **A branch in the panel** moves the run there through `gh stack checkout`; the run's own
       branch doesn't take a click.
 - [ ] **Add to stack** opens a field in the panel: Enter adds the branch on top through
