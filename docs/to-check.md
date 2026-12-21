@@ -280,6 +280,10 @@ agent has called it.
       tool's error, naming the worktree made.
 - [ ] **Refusals:** in a plain container's workspace, and with a branch that already exists,
       the agent gets an error that says why.
+- [ ] **"Here" doesn't keep it in the run:** a fresh agent in a run, asked to "fix X here" for
+      something unrelated to its branch, starts a run for it with `start_run` rather than
+      editing in its own worktree, from the server's instructions alone, with no CLAUDE.md
+      saying so. Try it in Claude Code and in Copilot.
 
 ## A new run and Tab
 

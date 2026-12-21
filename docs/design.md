@@ -907,6 +907,14 @@ into a run they started from the "+".
   when that differs, its pull request when known) and saying an agent started it, not the user,
   then the agent's `why`, refused when missing or empty, then the prompt. The app writes who, so
   it can't be left out or wrong.
+- **When to start a run is in the server's instructions,** which every agent gets from
+  `ridged mcp` on any host, Claude Code and Copilot alike, so it needs no dotfiles: each line of
+  work gets a run of its own, and work that would make its own branch and pull request is one,
+  with `start_run` its first change; "here", "now" or "fix this" say what and how soon, not which
+  run; a run on the default branch changes nothing itself and starts a run for everything; a
+  stack is the exception, its next pull request staying in the run on a branch added to the
+  stack; and other worktrees are reached with `git -C`, since a `cd` can move the run. The tool's
+  description says how, the instructions when.
 - **Left out:** driving another run's agent once it has started. Closing runs is
   [`close_run`](#the-agent-closes-a-run)'s.
 
@@ -1895,6 +1903,7 @@ one 908-byte version from January 2021, a library only, with no command and no r
 | 2026-12-23 | A page tab can be muted, through Ladybird's own per-tab mute rather than by suspending the page's audio, which a page can detect. A speaker on the tab shows while the page plays sound and mutes it on a click; a muted page keeps a crossed speaker, bright while it makes sound and faint once quiet, which unmutes it. The tab's right-click menu has Mute page or Unmute page. Per tab only, with no mute for every page; kept with the layout per tab, not per site; the agent's own page starts muted. The user's decision, approving the proposal and its mockup |
 | 2026-12-23 | Moving the tab shown left and right, Ctrl+Alt+PageUp and Ctrl+Alt+PageDown, are two shortcuts in the table, so the Shortcuts tab shows them and they can be changed. Asked for by the user |
 | 2026-12-23 | A run started by an agent's `start_run` tells its agent who started it and why: the user's decision, after finding a run another agent had started with nothing in its prompt saying so. How, proposed by the agent: the app opens the new agent's first message with a line naming the calling run (its name, its branch when that differs, its pull request) and saying an agent started it, not the user, and `start_run` takes a required `why`, a sentence that goes in that line. Left out: anything in the run strip saying who started a run |
+| 2026-12-21 | `ridged mcp`'s instructions carry when an agent starts a run: a run for each line of work, the test of its own branch and pull request, "here" not placing it, a default-branch run starting runs for everything, the stack exception and `git -C`. So it reaches every agent on every device without dotfiles, in place of living only in the user's own CLAUDE.md. The user's decision |
 
 ## References
 
