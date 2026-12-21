@@ -271,11 +271,11 @@ on one page (`identity/index.html`), with the files.
 ### Settings
 
 One dialog, opened with Ctrl+, or the gear at the end of the title bar, with every setting the
-design names and no others, in two tabs: General and Themes. A change applies at once and is
-kept in the state file. ↑ and ↓ move between them; ← and → or Space change one; Tab switches
-tabs; Esc closes.
+design names and no others, in three tabs: General, Themes and Shortcuts. A change applies at
+once and is kept in the state file. ↑ and ↓ move between them; ← and → or Space change one; Tab
+switches tabs; Esc closes.
 
-Both tabs are the same size, so switching doesn't move the dialog.
+The tabs are the same size, so switching doesn't move the dialog.
 
 Themes:
 
@@ -286,6 +286,27 @@ Themes:
   The arrows move through the grid; Space or Enter uses one.
 - **Reset to system:** over the grid, once a theme has been clicked, with its place kept when
   it's hidden: back to Dark or Light, as the system's set.
+
+Shortcuts:
+
+- **Every keyboard shortcut,** listed by where it applies: everywhere, in a terminal, in a
+  page, in a file, and in the files tab's list, each with its name and its keys. They come from
+  one table in the app, `crates/app/src/shortcuts.rs`, which every key handler reads, with
+  macOS's own keys where they differ (Cmd+S saves there).
+- **Changing one:** a click on its keys, or Enter on its row, records the next key press as its
+  new keys; Esc cancels.
+- **Keys another shortcut has** where the two meet, in the same place or everywhere, which is
+  caught before any place, say which shortcut has them and ask before swapping: that one gets
+  the old keys.
+- **Keys a terminal program commonly reads,** for a shortcut everywhere or in a terminal, warn
+  that a terminal won't get them any more, and ask before they're used: Ctrl+C, Ctrl+D,
+  Ctrl+R, Ctrl+W and the like, unshifted. As built, that's Ctrl or Alt with a letter, Ctrl
+  with `[`, `]`, `\`, `/`, `_` or Space, and a key with no Ctrl, Alt or Cmd, which types.
+- **Reset** beside each changed shortcut, and Reset all over the list.
+- **Kept** in the state file beside the other settings, under `shortcuts`: only the changed
+  ones, by the shortcut's id, with their keys.
+- **Not listed:** the editor's and text fields' own editing keys (copy, paste, undo and the
+  like), and a dialog's own Enter, Esc and arrows. They aren't shortcuts.
 
 General:
 
@@ -1848,6 +1869,10 @@ one 908-byte version from January 2021, a library only, with no command and no r
 | 2026-12-21 | A `ridged` server with no client and no session for 10 minutes exits. The user's decision |
 | 2026-12-21 | Whatever scrolls has gpui-kit's scrollbar, as the source view has, shown and colored as the theme has the editor's, everywhere in the app: the files tree, the open files, the overview, the new-run dialog's list and errors, the containers to pick from, a picture at its own size and the comparison with a file changed on disk. Where this document already says how a scrollbar shows, as for Settings' themes and the rows of tabs, it stays so. The user's decision |
 | 2026-12-21 | Only a run's own agent reports its state and conversation: `ridged` takes a hook's report only when the hook's parent, which its command `exec`s, is the session's own process. Agents the run's agent starts, with its `RIDGE_SESSION` and, for Copilot, the global hooks file, are dropped. A fix for false "needs you" and "done" notifications the user reported, sent by a research run's Copilot test agents; the rule and the parent-process check are the fix's. Not a parent further up: an agent's tool commands may be its direct children |
+| 2026-12-21 | Settings has a third tab, Shortcuts, to view and override every keyboard shortcut: each one's keys change from a click that records the next key press, with a reset for each changed one and Reset all. The user's request |
+| 2026-12-21 | The app's shortcuts come from one table of an id, a name, where each applies and its default keys, with macOS's own where they differ, and every key handler reads it. The editor's and text fields' editing keys and a dialog's Enter, Esc and arrows aren't in it |
+| 2026-12-21 | Taking keys another shortcut has where the two meet says which one and asks before swapping them; taking keys a terminal program commonly uses (Ctrl+C, Ctrl+D, Ctrl+R, Ctrl+W and the like, unshifted) warns that the terminal won't get them any more |
+| 2026-12-21 | Changed shortcuts are kept in the state file beside the other settings, only the changes, by the shortcut's id; with no migration, as before 1.0 |
 | 2026-12-22 | A run follows its agent only into a worktree on one of the run's own branches: its branch, or, for a run in a stack, any branch of that stack, by `gh stack`'s list or by the history, when one branch holds the other and both have commits off the trunk. A move into a worktree on any other branch is ignored and the run stays where it is; back into the worktree it began in still moves it. The user's decision: a run only ever works on its own branch or its stack's, and a worktree on any other branch, such as an unrelated fix, is another line of work. Made after the Commands stack's agent ran a `cd` into test/mockups's worktree, a branch in no part of that stack, and the run sat on test/mockups for two hours. Narrows: the run following its agent into any of the workspace's own worktrees |
 | 2026-12-22 | A right click on a run in the run strip opens a menu to close it, bring it to the front or move it to the back; the moves it can't make are left out. The user's decision |
 | 2026-12-23 | A branch nothing was ever committed to is shown in the close dialog as having no commits of its own, not as merged, and starts ticked as nothing is lost. The user found 'merged into master' misleading for a branch never pushed. The user's decision |
@@ -1859,6 +1884,7 @@ one 908-byte version from January 2021, a library only, with no command and no r
 | 2026-12-23 | Bring to front and Move to back in the run strip's menu scroll the strip smoothly with the run's slide when its new place is out of sight, so it ends in view at its end of the strip, kept in view in place of the run shown; with its new place in sight, the strip doesn't scroll. The user found the run sliding out of sight with the strip left where it was. Drags and the keys that move a run one place are unchanged. The user's decision |
 | 2026-12-23 | Every item in a right-click menu has an icon, in a column of its own before its label, so the labels line up: the run strip's (Close ×, Close when merged, Bring to front and Move to back as arrows to a line), the tab's (Rename ✎, Close ×) and a file's (Keep open as a pin, Close ×, Open in a tab as a window). An on-or-off item shows an empty box while off and a ticked one while on, in place of a ✓ beside it and a blank while off, which left its label out of line. The user's decision; which icons, and the file menu having them too, were proposed, not picked by the user |
 | 2026-12-23 | A page tab can be muted, through Ladybird's own per-tab mute rather than by suspending the page's audio, which a page can detect. A speaker on the tab shows while the page plays sound and mutes it on a click; a muted page keeps a crossed speaker, bright while it makes sound and faint once quiet, which unmutes it. The tab's right-click menu has Mute page or Unmute page. Per tab only, with no mute for every page; kept with the layout per tab, not per site; the agent's own page starts muted. The user's decision, approving the proposal and its mockup |
+| 2026-12-23 | Moving the tab shown left and right, Ctrl+Alt+PageUp and Ctrl+Alt+PageDown, are two shortcuts in the table, so the Shortcuts tab shows them and they can be changed. Asked for by the user |
 
 ## References
 
