@@ -573,29 +573,43 @@ are from GitHub's docs, untried.
 
 ## Closing runs, their worktrees and branches
 
-- [ ] **The close dialog's branch box:** picking Remove shows "Delete the local branch … too"
-      under it; B or a click ticks it; each branch says whether it's merged and into what,
-      or how many commits it holds; an unmerged one brings "Delete them anyway", and the line
-      turns red once that's ticked.
-- [ ] **A close that does what was asked,** Remove + branch with a merged branch, leaves no
-      notice under the tab bars.
-- [ ] **The notice** after a close names each branch kept, with why: one that isn't merged,
-      with how many commits are in no copy of the trunk.
-- [ ] **A branch gone already:** open the close dialog, pick Remove + branch, then from a
-      terminal outside the app run `git -C <worktree> switch --detach` and `git branch -D` the
-      branch; confirm the dialog: no notice, not "Kept the branch".
+- [ ] **A stacked run whose lower pull requests are merged on GitHub:** in a scratch
+      `gh stack` repository, merge the bottom pull requests (a squash merge), then close the
+      run. The dialog lists the worktree, then each branch from the top of the stack down;
+      the merged ones are ticked ("merged by pull request #N"), the open one isn't, with its
+      commit count. "Close and delete selected" removes the worktree and deletes the ticked
+      branches, with no notice, and `git branch` no longer lists them.
+- [ ] **A worktree with changes starts unticked,** with "N uncommitted changes, so it's
+      kept", and the branch checked out in it has no box ("stays with it") until the
+      worktree is ticked by hand, when the note turns red.
+- [ ] **Ticking an unmerged branch by hand** deletes it anyway; unticking a merged one keeps
+      it; "Close, delete nothing" keeps the worktree and every branch.
+- [ ] **The keys:** ↑↓ move through the list and the box, Space ticks, Enter closes and
+      deletes, Esc cancels.
+- [ ] **"Don't ask when it's all merged and clean":** tick it and close; the next close of a
+      run whose worktree is clean and whose branches are all merged closes with nothing
+      shown, and one with a change or an unmerged branch shows the dialog. Settings show it
+      as "Closing a run", and unticking it there brings the dialog back.
+- [ ] **The run in the workspace's checkout,** on a stack branch: the dialog offers the
+      stack's other branches, not the one checked out.
+- [ ] **The notice** after a close names each branch kept that was ticked, with why, and
+      nothing for what was unticked.
+- [ ] **A branch gone already:** open the close dialog, then from a terminal outside the app
+      run `git -C <worktree> switch --detach` and `git branch -D` the branch; close and delete:
+      no notice, not "Kept the branch".
 - [ ] **A squash-merged pull request** counts as merged: the branch's tip is the pull request's
       head on GitHub. Untried: the tests have no GitHub remote.
-- [ ] **Remove + branch remembered** closes without asking when nothing is uncommitted, keeping
-      an unmerged branch and saying so in the notice.
-- [ ] **Settings' two rows,** "Closing a run's worktree" with its four choices and "Runs by the
-      agent" with its three, fit the dialog and work with the keys.
+- [ ] **Settings' rows,** "Closing a run" with its box and "Runs by the agent" with its three
+      choices, fit the dialog and work with the keys.
 - [ ] **The agent closing its own run** with `close_run`: Claude Code shows the answer before
       its session ends, and no notice follows when the worktree and branch go as asked.
 - [ ] **The agent closing another run** by its branch or folder, and each refusal: uncommitted
       changes, unsaved edits, an unmerged branch, the checkout's worktree, and the setting at
       Start or Off. Its answer gives the deleted branch's commit and the `git branch` command,
       which works, while the window shows no notice.
+- [ ] **The agent closing a stacked run** with `delete_branch`: the stack's other merged
+      branches go too, an unmerged one is kept and named in the answer, and the window shows
+      no notice for it.
 
 ## Starting a run on what exists
 
