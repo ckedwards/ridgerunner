@@ -553,7 +553,7 @@ are from GitHub's docs, untried.
 
 Built by `.github/workflows/release.yml`; tried only as far as CI builds them.
 
-- [ ] **The Mac install on the work Mac:** the `curl … get.sh | sh` line in docs/install.md puts
+- [ ] **The Mac install on the work Mac:** the `curl … install.sh | sh` line in docs/install.md puts
       `Ridgerunner.app` in `~/Applications`, and it opens from Finder and Spotlight with its
       icon, with no Gatekeeper prompt. `xattr -l ~/Applications/Ridgerunner.app` shows no
       `com.apple.quarantine`.

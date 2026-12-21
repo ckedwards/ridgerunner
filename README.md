@@ -10,7 +10,7 @@ Status: the spikes in the design are done up to the sixth; the app is being buil
 - [Installing it](docs/install.md), on macOS or Linux:
 
   ```sh
-  curl -fsSL https://raw.githubusercontent.com/ckedwards/ridgerunner/master/scripts/get.sh | sh
+  curl -fsSL https://raw.githubusercontent.com/ckedwards/ridgerunner/master/scripts/install.sh | sh
   ```
 
 - [Initial design](docs/design.md)
