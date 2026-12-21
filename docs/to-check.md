@@ -182,15 +182,38 @@ the tabs weren't seen.
       elsewhere shuts it.
 - [ ] **Names come back** after quitting and starting the app again.
 - [ ] **The selected tab's accent** runs along its top, as in the identity's window.
-- [ ] **Dragging a tab** onto another moves it there, with a line on the side it'll go and a
-      copy of the tab under the mouse; the tab shown stays shown, and the order comes back
-      after a restart. A drag doesn't also select or rename the tab.
+- [ ] **Dragging a tab** moves it, as the next section has it; the tab shown stays shown,
+      and a drag doesn't also select or rename the tab.
 - [ ] **More tabs than fit** scroll sideways by the wheel or touchpad; a thin scrollbar shows
       along the row's bottom while the mouse is over it, and dragging its thumb scrolls the
       row. A tab dragged to an end scrolls the row that way.
 - [ ] **Renaming a tab with a long name** keeps the field within the tab's width, with no "…",
       the name scrolling in it; a click in it moves the cursor without selecting or dragging
       the tab.
+
+## Every row of tabs
+
+The workspace tabs, the run strip and a run's tabs share one implementation. Tests drove a
+drag through GPUI with simulated mouse events. The app was seen in a headless sway with nine
+workspaces and eight runs: the workspace tabs stop at 140 pixels and overflow, the strip
+scrolled to the run shown, and the runs' order was read and saved as left. A headless seat
+has no pointer, so a real mouse and touchpad are untried.
+
+- [ ] **Wheel and touchpad scrolling** on each of the three rows, with more workspaces, runs
+      or tabs than fit; the thin scrollbar shows along each row's bottom while the mouse is
+      over it, and its thumb drags.
+- [ ] **The one shown is kept in view** on each row: choosing a workspace or run that's out of
+      sight, by Ctrl+Shift+J or the overview, scrolls it in.
+- [ ] **The fixed items stay put:** the overview's tab and the title bar's "+", the strip's
+      "+", and the run's "+" and controls; the files tab stays first.
+- [ ] **The feel of a drag:** the tab follows the mouse along its row only, at the row's
+      height, however far the mouse wanders up or down; the others slide aside, smoothly at
+      60 Hz, as it passes their middles; let go, it settles into place without a jump. A
+      press that barely moves is still a click.
+- [ ] **A dragged tab held near an end** scrolls the row that way, the others still making
+      room as new ones pass under it.
+- [ ] **The order after a restart:** reorder workspaces, a workspace's runs and a run's tabs,
+      quit and start the app again; all three come back as left.
 
 ## The files tab
 
