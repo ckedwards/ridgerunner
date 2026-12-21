@@ -195,10 +195,10 @@ pub struct PageView {
     url: SharedString,
     /// Why there's no page: the host couldn't start, or ended.
     error: Option<String>,
-    /// The frame to draw: the newest, and the only one kept, shown or not.
-    /// A frame it replaces is dropped, and GPUI frees its place in the
-    /// sprite atlas once it's off screen, as it does for any image whose
-    /// last `Arc` is gone.
+    /// The frame to draw: the newest copied, and the only one kept. Off
+    /// screen, frames aren't copied (`on_screen`). A frame it replaces is
+    /// dropped, and GPUI frees its place in the sprite atlas once it's off
+    /// screen, as it does for any image whose last `Arc` is gone.
     image: Option<Arc<RenderImage>>,
     /// Where the page is drawn: its box, or a forced size's place in it;
     /// its box; and the size and scale last asked of the host.
@@ -212,6 +212,12 @@ pub struct PageView {
     prompt: Option<passkey::Prompt>,
     /// Whether the page was last told it's on screen.
     visible: bool,
+    /// Whether it's on screen, which a page can be told it is while it
+    /// isn't, as the agent's page is while the agent uses it. A frame that
+    /// comes while it's off screen goes back to the host uncopied, and
+    /// `behind` says so; the newest is copied once it's shown.
+    on_screen: bool,
+    behind: bool,
     /// Since when it's been hidden.
     hidden_since: Option<Instant>,
     /// Whether something was typed into it since its page last loaded.
@@ -428,6 +434,8 @@ impl PageView {
             buttons: 0,
             prompt: None,
             visible: true,
+            on_screen: true,
+            behind: false,
             hidden_since: None,
             typed: false,
             evaluations: HashMap::new(),
@@ -528,8 +536,10 @@ impl PageView {
     /// a frame of that size has come; none before.
     pub fn laid_out(&self) -> Option<(u32, u32)> {
         let (width, height, ratio) = self.asked.get();
-        let frame = self.image.as_ref()?.size(0);
-        let fits = frame.width.0 as u32 == width && frame.height.0 as u32 == height;
+        // The newest frame's, copied or not: off screen, frames aren't.
+        let frame = self.frame.lock().unwrap();
+        let (_, store) = frame.front.as_ref()?;
+        let fits = store.width == width && store.height == height;
         (fits && ratio > 0.).then(|| {
             let css = |d: u32| (d as f64 / ratio).floor() as u32;
             (css(width), css(height))
@@ -678,9 +688,16 @@ impl PageView {
     /// use it: a script for `evaluate`, giving the lines as JSON.
     pub const TAKE_CONSOLE: &'static str = "JSON.stringify(window.__ridgerunnerConsole ? window.__ridgerunnerConsole.splice(0) : null)";
 
-    /// The frame on screen, as RGBA pixels: its width, height and bytes.
+    /// The newest frame, as RGBA pixels: its width, height and bytes.
     pub fn frame_rgba(&self) -> Option<(u32, u32, Vec<u8>)> {
-        let image = self.image.as_ref()?;
+        // Off screen, the newest may not have been copied.
+        let newest = if self.behind {
+            let front = self.frame.lock().unwrap().front.clone();
+            front.map(|(_, store)| Arc::new(bgra_image(&store)))
+        } else {
+            None
+        };
+        let image = newest.as_ref().or(self.image.as_ref())?;
         let size = image.size(0);
         let mut bytes = image.as_bytes(0)?.to_vec();
         for pixel in bytes.chunks_exact_mut(4) {
@@ -764,6 +781,18 @@ impl PageView {
             self.visible = visible;
             self.hidden_since = (!visible).then(Instant::now);
             self.send(Message::new(ToHost::Visible, self.id).u8(visible as u8));
+        }
+    }
+
+    /// Whether it's on screen, apart from what the page is told: off screen,
+    /// its frames aren't copied, which for a page that draws all the time
+    /// is a tenth of a core or more.
+    pub fn set_on_screen(&mut self, on: bool, cx: &mut Context<Self>) {
+        if self.on_screen != on {
+            self.on_screen = on;
+            if on && self.behind {
+                self.take_frame(cx);
+            }
         }
     }
 
@@ -934,7 +963,8 @@ impl PageView {
     }
 
     /// Copies the newest frame out of shared memory into an image GPUI can
-    /// draw, and gives the store back to the host.
+    /// draw, and gives the store back to the host; off screen, gives it back
+    /// uncopied.
     fn take_frame(&mut self, cx: &mut Context<Self>) {
         let (store_id, image) = {
             let mut frame = self.frame.lock().unwrap();
@@ -943,9 +973,13 @@ impl PageView {
             let Some((store_id, store)) = frame.front.clone() else {
                 return;
             };
-            (store_id, bgra_image(&store))
+            (store_id, self.on_screen.then(|| bgra_image(&store)))
         };
         self.send(Message::new(ToHost::Done, self.id).i32(store_id));
+        self.behind = image.is_none();
+        let Some(image) = image else {
+            return;
+        };
         self.image = Some(Arc::new(image));
         cx.notify();
     }
