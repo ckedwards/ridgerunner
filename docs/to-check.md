@@ -143,6 +143,11 @@ machine, with a test trigger in place of closing the tab.
 - [ ] **Two runs' agents at once,** each with its own page: the second's `open` works while the
       first's tab is open, and closing a tab leaves no `ladybird-driver` behind (`pgrep -a
       ladybird-driver`, one for each agent tab).
+- [ ] **The agent's tab shown after it slept:** with an animated page in it, leave the agent
+      idle a minute on another tab, then show the agent's tab. It shows the page as it is
+      now, moving, not a frame from before it slept. Tested through `ridged mcp` with the tab
+      off screen: the page was told it was hidden 30 seconds after the last call, and woken by
+      the next.
 
 ## The agent starts a run
 

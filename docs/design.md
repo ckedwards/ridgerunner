@@ -581,7 +581,8 @@ the client:
   setting, which applies to every view and each page it goes on to load. The host has a
   message for it, added here.
 - **Hidden pages stay loaded:** a page tab that isn't on screen keeps its page, and Ladybird is
-  told it's hidden, so its `visibilityState` says so and its timers and drawing slow. A page
+  told it's hidden, so its `visibilityState` says so and its timers and drawing slow. The app
+  doesn't copy the frames of a page off screen, and copies the newest when it's shown. A page
   restored with a workspace loads when first shown. Rendered markdown not on screen is still
   dropped, and made again from the file.
 - **Until left a long while:** as browsers drop tabs left unused, a page hidden for 30 minutes
@@ -627,7 +628,11 @@ How it's built:
   of its own, started with its first call, and its session: a WebDriver holds one session at a
   time, as the standard has it for an endpoint, and refuses a second.
 - **The agent's page is a tab of its run,** titled "agent · " and its title. It appears without
-  taking the screen, and stays alive while hidden, since WebDriver needs its window. A restart
+  taking the screen, and stays alive while hidden, since WebDriver needs its window. Off
+  screen, it's told it's hidden once the agent has left it alone for 30 seconds, and woken for
+  the agent's next call: WebDriver's screenshot of a hidden page never comes back, and a page
+  hidden from the start never finishes loading. While the agent works in it, it runs as on
+  screen. A restart
   brings it back as a tab with its address, loaded when it's shown or the agent next uses the
   browser, in a new session. Closing it ends the session and its WebDriver; the next call
   starts others.
@@ -1609,6 +1614,8 @@ one 908-byte version from January 2021, a library only, with no command and no r
 | 2026-12-21 | The overview orders each group by when its runs entered the state, ties by workspace and run strip, in place of each run's last report: the user found the Working list jumping, as an agent reports working at every tool call. A repeated report keeps the time, in the app and in `ridged`, so the times shown and done-until-you-look go by it too |
 | 2026-12-21 | A run on a branch of a stack made elsewhere gets the whole stack: a new run on a branch that exists, from the "+" dialog or `start_run`, runs `gh stack checkout <branch>` in its new worktree, which fetches the stack's other branches and records it locally. A branch in no stack, or no `gh stack`, leaves the run as it was, without a notice. A run is one stack, and a run opened on a stacked pull request had only its one branch. The user's decision |
 | 2026-12-21 | For a run already open on a branch of a stack on GitHub that isn't tracked here, the chip's panel offers Get the whole stack, which runs the same `gh stack checkout`, once a read-only look at GitHub finds the stack. Follows from the user's request above, for runs opened before it, rather than asked for in so many words |
+| 2026-12-21 | The agent's page off screen is told it's hidden once its agent has made no browser call for 30 seconds, and told it's on screen again for the next call. It had never been told, and drew at full rate in a tab nobody saw. Rejected: telling it like any page, as Ladybird's WebDriver then hangs: a hidden page's screenshot never comes back and holds up every call after it, and a page hidden from the start never finishes loading. The user's decision: hide it, and wake it when the agent needs it |
+| 2026-12-21 | The app doesn't copy the frames of a page off screen, and copies the newest when the page is shown. A page the agent is using is drawn by Ladybird even off screen, and copying its frames cost the app 15% of a core for an animated page at 1920 × 1080. The user's decision |
 
 ## References
 

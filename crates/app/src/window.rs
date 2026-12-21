@@ -2850,11 +2850,13 @@ impl Root {
             self.load_agent_page(cx);
             self.edit_new_page_address(window, cx);
         }
-        // Pages not on screen stay loaded, told they're hidden; rendered
-        // markdown not on screen is dropped.
+        // Pages not on screen stay loaded, told they're hidden, but for the
+        // agent's while it's in use; rendered markdown not on screen is
+        // dropped.
         let (active, overview) = (self.active, self.overview);
         for (i, ws) in self.workspaces.iter_mut().enumerate() {
-            ws.hide_pages(!overview && i == active, cx);
+            let agents = &self.agent_browser;
+            ws.hide_pages(!overview && i == active, |s| agents.in_use(s), cx);
         }
         self.refresh_pull_request(cx);
         self.sync_base(cx);

@@ -17,14 +17,33 @@ use serde_json::Value;
 use std::collections::HashMap;
 use std::os::unix::net::UnixStream;
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 /// The most page text a read gives back.
 pub(super) const READ_CHARS: usize = 40_000;
+
+/// How long the agent's page stays awake after its last call: told it's on
+/// screen while its tab isn't, so an agent working in it sees a page as a
+/// browser on screen would show it, its animation frames and timers at full
+/// rate, rather than a hidden one woken for each call.
+const AWAKE_AFTER: Duration = Duration::from_secs(30);
 
 #[derive(Default)]
 pub(super) struct AgentBrowser {
     /// Each agent's page, by its session.
     runs: HashMap<String, AgentPage>,
+}
+
+impl AgentBrowser {
+    /// Whether the agent in `session` is using its page: a call is under way,
+    /// or was answered less than `AWAKE_AFTER` ago. Its page is told it's on
+    /// screen meanwhile, as WebDriver needs: a hidden page's screenshot never
+    /// comes back, nor its first load.
+    pub(super) fn in_use(&self, session: &str) -> bool {
+        self.runs
+            .get(session)
+            .is_some_and(|p| p.calls > 0 || p.last_call.is_some_and(|t| t.elapsed() < AWAKE_AFTER))
+    }
 }
 
 #[derive(Default)]
@@ -37,6 +56,9 @@ struct AgentPage {
     waiting: Vec<(Entity<Host>, u64, String, String)>,
     /// Where the page was before a restart, to open once the session is made.
     restore: Option<String>,
+    /// Calls through WebDriver not answered yet, and when the last was.
+    calls: usize,
+    last_call: Option<Instant>,
     page: Option<gpui::WeakEntity<PageView>>,
     _engine: Option<Entity<browser::Engine>>,
     _titles: Option<gpui::Subscription>,
@@ -86,11 +108,16 @@ impl Root {
             return host.read(cx).answer_tool(*call, Err(error));
         }
         let page = self.agent_browser.runs.entry(session.clone()).or_default();
-        let alive = page.page.as_ref().is_some_and(|p| p.upgrade().is_some());
+        let alive = page.page.as_ref().and_then(|p| p.upgrade());
+        // Its page is woken for the call, and kept awake a while after.
+        if tool != "size" {
+            page.calls += 1;
+        }
         match (&page.session, alive) {
-            (Some(s), true) => {
+            (Some(s), Some(view)) => {
                 let s = s.clone();
-                run_tool(host, *call, tool.clone(), arguments.clone(), s, cx)
+                view.update(cx, |v, _| v.set_visible(true));
+                run_tool(host, *call, session, tool.clone(), arguments.clone(), s, cx)
             }
             _ => {
                 page.waiting
@@ -149,13 +176,17 @@ impl Root {
             return self.run_waiting(&session, made, cx);
         };
         // Where it was before a restart, then what the agent asked meanwhile.
+        page.calls += 1;
         let opening = made.clone();
         let opened = cx
             .background_executor()
             .spawn(async move { opening.open(&url) });
         cx.spawn(async move |this, cx| {
             let _ = opened.await;
-            let _ = this.update(cx, |root, cx| root.run_waiting(&session, made, cx));
+            let _ = this.update(cx, |root, cx| {
+                root.call_answered(&session, cx);
+                root.run_waiting(&session, made, cx)
+            });
         })
         .detach();
     }
@@ -167,6 +198,9 @@ impl Root {
             return;
         };
         let view = page.page.as_ref().and_then(|p| p.upgrade());
+        if let Some(view) = &view {
+            view.update(cx, |v, _| v.set_visible(true));
+        }
         for (host, call, tool, arguments) in std::mem::take(&mut page.waiting) {
             match (tool.as_str(), &view) {
                 ("size", Some(view)) => {
@@ -176,9 +210,24 @@ impl Root {
                 ("size", None) => host
                     .read(cx)
                     .answer_tool(call, Err("Your browser page didn't open.".into())),
-                _ => run_tool(host, call, tool, arguments, made.clone(), cx),
+                _ => run_tool(host, call, session, tool, arguments, made.clone(), cx),
             }
         }
+    }
+
+    /// A call through WebDriver was answered: once the agent has left its
+    /// page alone for `AWAKE_AFTER`, it's told it's hidden, if its tab is.
+    fn call_answered(&mut self, session: &str, cx: &mut Context<Self>) {
+        let Some(page) = self.agent_browser.runs.get_mut(session) else {
+            return;
+        };
+        page.calls = page.calls.saturating_sub(1);
+        page.last_call = Some(Instant::now());
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(AWAKE_AFTER).await;
+            let _ = this.update(cx, |_, cx| cx.notify());
+        })
+        .detach();
     }
 
     /// The agent's page restored after a restart, shown: its session starts,
@@ -332,10 +381,12 @@ impl Root {
     }
 }
 
-/// Runs `tool` off the main thread, and answers the call.
+/// Runs `tool` off the main thread, and answers the call of the agent in
+/// `run`.
 fn run_tool(
     host: Entity<Host>,
     call: u64,
+    run: &str,
     tool: String,
     arguments: String,
     session: Arc<Session>,
@@ -345,9 +396,11 @@ fn run_tool(
         let arguments: Value = serde_json::from_str(&arguments).unwrap_or_default();
         tool_result(&session, &tool, &arguments)
     });
-    cx.spawn(async move |_, cx| {
+    let run = run.to_string();
+    cx.spawn(async move |this, cx| {
         let result = result.await;
         let _ = host.read_with(cx, |host, _| host.answer_tool(call, result));
+        let _ = this.update(cx, |root, cx| root.call_answered(&run, cx));
     })
     .detach();
 }
@@ -415,5 +468,36 @@ fn tool_result(s: &Session, tool: &str, arguments: &Value) -> Result<Vec<ToolCon
             })
         }
         tool => Err(format!("There's no browser tool {tool}.")),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn with(calls: usize, last_call: Option<Instant>) -> AgentBrowser {
+        let mut browser = AgentBrowser::default();
+        browser.runs.insert(
+            "run".into(),
+            AgentPage {
+                calls,
+                last_call,
+                ..Default::default()
+            },
+        );
+        browser
+    }
+
+    #[test]
+    fn the_agents_page_is_in_use_during_a_call_and_a_while_after() {
+        let now = Instant::now();
+        assert!(!AgentBrowser::default().in_use("run"), "no page");
+        assert!(!with(0, None).in_use("run"), "never called");
+        assert!(with(1, None).in_use("run"), "a first call under way");
+        assert!(with(0, Some(now)).in_use("run"), "just answered");
+        let long_ago = now.checked_sub(AWAKE_AFTER + Duration::from_secs(1));
+        assert!(!with(0, long_ago).in_use("run"), "left alone");
+        assert!(with(1, long_ago).in_use("run"), "a call under way");
+        assert!(!with(1, None).in_use("other"), "another run's agent");
     }
 }

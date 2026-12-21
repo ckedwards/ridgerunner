@@ -1003,20 +1003,34 @@ impl Workspace {
     }
 
     /// Tells browser pages whether they're on screen, and drops rendered
-    /// markdown that isn't; `shown` is whether the workspace is.
-    pub fn hide_pages(&mut self, shown: bool, cx: &mut App) {
+    /// markdown that isn't; `shown` is whether the workspace is, and
+    /// `in_use` whether an agent, by its session, is using its page.
+    pub fn hide_pages(&mut self, shown: bool, in_use: impl Fn(&str) -> bool, cx: &mut App) {
         let active = self.active_run;
         for (r, run) in self.runs.iter_mut().enumerate() {
             let files_on = shown && r == active && run.showing_changes;
             run.changes
                 .update(cx, |v, cx| v.discard_pages(files_on, cx));
             let on = shown && r == active && !run.showing_changes;
+            let agent_awake = in_use(&run.agent.session);
             for (i, tab) in run.tabs.iter_mut().enumerate() {
                 let hidden = !(on && i == run.active_tab);
                 match tab {
                     // A page stays loaded, told whether it's on screen.
                     Tab::Page { view: Some(v), .. } => {
-                        v.update(cx, |v, _| v.set_visible(!hidden));
+                        v.update(cx, |v, cx| {
+                            v.set_visible(!hidden);
+                            v.set_on_screen(!hidden, cx);
+                        });
+                    }
+                    // The agent's page too, but told it's on screen while
+                    // the agent uses it: WebDriver's screenshot never comes
+                    // back from a hidden page, nor its first load.
+                    Tab::Agent { view: Some(v), .. } => {
+                        v.update(cx, |v, cx| {
+                            v.set_visible(!hidden || agent_awake);
+                            v.set_on_screen(!hidden, cx);
+                        });
                     }
                     // A markdown file's rendered page is dropped, and made
                     // again from the file when shown.
