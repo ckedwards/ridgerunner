@@ -195,9 +195,11 @@ pub struct PageView {
     url: SharedString,
     /// Why there's no page: the host couldn't start, or ended.
     error: Option<String>,
-    /// The frame to draw, and frames drawn before it, to free from the atlas.
+    /// The frame to draw: the newest, and the only one kept, shown or not.
+    /// A frame it replaces is dropped, and GPUI frees its place in the
+    /// sprite atlas once it's off screen, as it does for any image whose
+    /// last `Arc` is gone.
     image: Option<Arc<RenderImage>>,
-    stale: Rc<std::cell::RefCell<Vec<Arc<RenderImage>>>>,
     /// Where the page is drawn: its box, or a forced size's place in it;
     /// its box; and the size and scale last asked of the host.
     bounds: Rc<Cell<Bounds<Pixels>>>,
@@ -418,7 +420,6 @@ impl PageView {
             url: url.into(),
             error,
             image: None,
-            stale: Default::default(),
             bounds: Rc::new(Cell::new(Bounds::default())),
             area: Rc::new(Cell::new(Bounds::default())),
             asked: Rc::new(Cell::new((0, 0, 0.))),
@@ -854,9 +855,7 @@ impl PageView {
                 let image = image.map(|(width, height, pitch, format, _, bytes)| {
                     Arc::new(bgra(width, height, pitch, format, &bytes))
                 });
-                if let Some(old) = std::mem::replace(&mut self.favicon, image) {
-                    self.stale.borrow_mut().push(old);
-                }
+                self.favicon = image;
                 cx.emit(PageEvent::Changed);
                 cx.notify();
             }
@@ -947,9 +946,7 @@ impl PageView {
             (store_id, bgra_image(&store))
         };
         self.send(Message::new(ToHost::Done, self.id).i32(store_id));
-        if let Some(old) = self.image.replace(Arc::new(image)) {
-            self.stale.borrow_mut().push(old);
-        }
+        self.image = Some(Arc::new(image));
         cx.notify();
     }
 
@@ -1363,7 +1360,6 @@ impl Render for PageView {
                 .into_any_element();
         }
         let image = self.image.clone();
-        let stale = self.stale.clone();
         let (bounds_cell, area_cell, asked, scale_cell, host, id) = (
             self.bounds.clone(),
             self.area.clone(),
@@ -1408,9 +1404,6 @@ impl Render for PageView {
                         bounds
                     },
                     move |_, bounds, window, _| {
-                        for old in stale.borrow_mut().drain(..) {
-                            let _ = window.drop_image(old);
-                        }
                         if forced.is_some() {
                             window.paint_quad(gpui::outline(
                                 bounds.dilate(px(1.)),
@@ -1453,6 +1446,98 @@ impl Render for PageView {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::Weak;
+
+    /// A window that draws `page` while `shown`, as a tab does.
+    struct Tab {
+        page: Entity<PageView>,
+        shown: bool,
+    }
+
+    impl Render for Tab {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            div()
+                .size_full()
+                .when(self.shown, |d| d.child(self.page.clone()))
+        }
+    }
+
+    /// A page with no host, as if the host had sent it frames.
+    fn page(cx: &mut gpui::TestAppContext) -> (Entity<Tab>, &mut gpui::VisualTestContext) {
+        let engine = cx.new(|_| Engine {
+            profile: None,
+            host: None,
+            pages: HashMap::new(),
+            next: 1,
+            dark: false,
+            _router: None,
+        });
+        let (tab, cx) = cx.add_window_view(|window, cx| {
+            let page = cx.new(|cx| {
+                let mut page = PageView::new(&engine, "about:blank".into(), window, cx);
+                // Drawn as a page, not the error a missing host gives.
+                page.error = None;
+                page
+            });
+            Tab { page, shown: true }
+        });
+        cx.simulate_resize(size(px(320.), px(240.)));
+        cx.run_until_parked();
+        (tab, cx)
+    }
+
+    /// A frame the host presents, `n` in its first byte, and the page
+    /// told of it.
+    fn present(tab: &Entity<Tab>, n: u8, cx: &mut gpui::VisualTestContext) -> Weak<RenderImage> {
+        let page = tab.read_with(cx, |t, _| t.page.clone());
+        page.update(cx, |p, cx| {
+            let store = host::Mapping::filled(64, 48, [n, 0, 0, 255]);
+            p.frame.lock().unwrap().front = Some((n as i32, Arc::new(store)));
+            p.take_frame(cx);
+            Arc::downgrade(p.image.as_ref().unwrap())
+        })
+    }
+
+    fn show(tab: &Entity<Tab>, shown: bool, cx: &mut gpui::VisualTestContext) {
+        tab.update(cx, |t, cx| {
+            t.shown = shown;
+            t.page.update(cx, |p, _| p.set_visible(shown));
+            cx.notify();
+        });
+        cx.run_until_parked();
+    }
+
+    /// The first red byte of the frame the page would draw now.
+    fn drawn(tab: &Entity<Tab>, cx: &mut gpui::VisualTestContext) -> u8 {
+        let page = tab.read_with(cx, |t, _| t.page.clone());
+        page.read_with(cx, |p, _| p.frame_rgba().unwrap().2[2])
+    }
+
+    /// A page not drawn, as in a tab not shown, holds its newest frame and
+    /// no other, the one last drawn included, however many come; shown
+    /// again, it draws the newest at once.
+    #[gpui::test]
+    fn a_hidden_page_keeps_only_its_newest_frame(cx: &mut gpui::TestAppContext) {
+        let (tab, cx) = page(cx);
+        let painted = present(&tab, 1, cx);
+        cx.run_until_parked();
+        assert_eq!(drawn(&tab, cx), 1);
+
+        show(&tab, false, cx);
+        let mut frames = vec![painted];
+        for n in 2..=100 {
+            frames.push(present(&tab, n, cx));
+            cx.run_until_parked();
+        }
+        let (newest, older) = frames.split_last().unwrap();
+        let kept = older.iter().filter(|f| f.strong_count() > 0).count();
+        assert_eq!(kept, 0, "older frames still held while hidden");
+        assert_eq!(newest.strong_count(), 1);
+
+        show(&tab, true, cx);
+        assert_eq!(drawn(&tab, cx), 100);
+        assert!(newest.strong_count() > 0);
+    }
 
     #[test]
     fn a_forced_size_that_fits_is_drawn_at_its_size_in_the_middle() {

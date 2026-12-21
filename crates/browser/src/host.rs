@@ -76,6 +76,24 @@ impl Mapping {
         unsafe { std::slice::from_raw_parts(self.pointer, self.size) }
     }
 }
+#[cfg(test)]
+impl Mapping {
+    /// A store of `width` × `height` pixels, each `pixel` in Ladybird's
+    /// BGRA with alpha, in memory of its own rather than the host's.
+    pub fn filled(width: u32, height: u32, pixel: [u8; 4]) -> Self {
+        let size = (width * height * 4) as usize;
+        // SAFETY: a new descriptor, owned from here on.
+        let fd = unsafe { libc::memfd_create(c"store".as_ptr(), 0) };
+        assert!(fd >= 0, "memfd_create");
+        let fd = unsafe { OwnedFd::from_raw_fd(fd) };
+        let bytes: Vec<u8> = pixel.iter().copied().cycle().take(size).collect();
+        std::fs::File::from(fd.try_clone().unwrap())
+            .write_all(&bytes)
+            .unwrap();
+        Self::new(fd, size, width, height, width * 4, 2).unwrap()
+    }
+}
+
 impl Drop for Mapping {
     fn drop(&mut self) {
         // SAFETY: the mapping made in `new`, unmapped once.
