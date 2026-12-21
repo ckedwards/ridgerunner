@@ -24,6 +24,9 @@ const RESIZE_WAIT: Duration = Duration::from_secs(5);
 /// How long after a click or typing the page is given before saying where
 /// it is, for what the click started.
 const SETTLE: Duration = Duration::from_millis(400);
+/// How long a screenshot of a page woken for it waits for a new frame: a
+/// hidden page draws none, so its newest is from before it slept.
+const WAKE_WAIT: Duration = Duration::from_secs(1);
 
 /// Where the tool runs: the agent's own page, or a page of the user's.
 pub(super) enum Target {
@@ -77,8 +80,27 @@ impl Root {
     ) {
         let arguments: Value = serde_json::from_str(arguments).unwrap_or_default();
         let tool = tool.to_string();
-        page.update(cx, |p, cx| p.set_acting(true, cx));
-        cx.spawn(async move |_, cx| {
+        // Woken for the call, and kept awake a while after, as the agent's
+        // own page is.
+        let id = page.entity_id();
+        self.agent_browser.handed.entry(id).or_default().started();
+        let (asleep, frames) = page.update(cx, |p, cx| {
+            p.set_acting(true, cx);
+            let asleep = !p.visible();
+            p.set_visible(true);
+            (asleep, p.frames())
+        });
+        cx.spawn(async move |this, cx| {
+            if asleep && tool == "screenshot" {
+                let started = std::time::Instant::now();
+                while started.elapsed() < WAKE_WAIT
+                    && page.read_with(cx, |p, _| p.frames()) == frames
+                {
+                    cx.background_executor()
+                        .timer(Duration::from_millis(20))
+                        .await;
+                }
+            }
             let result = handed_tool(&page, &tool, &arguments, cx).await;
             let _ = page.update(cx, |p, cx| {
                 p.set_acting(false, cx);
@@ -86,6 +108,12 @@ impl Root {
                 p.check_scroll_soon(cx);
             });
             let _ = host.read_with(cx, |host, _| host.answer_tool(call, result));
+            let _ = this.update(cx, |root, cx| {
+                let handed = &mut root.agent_browser.handed;
+                handed.entry(id).or_default().answered();
+                handed.retain(|_, used| used.in_use());
+                root.sleep_later(cx);
+            });
         })
         .detach();
     }

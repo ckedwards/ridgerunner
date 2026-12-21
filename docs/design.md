@@ -643,7 +643,9 @@ How it's built:
   acts with the user's sign-ins, GitHub's among them: the user chose to hand the page over, and
   can see it's handed over and take it back. These pages aren't WebDriver's: the tools reach
   them through the host, by evaluating scripts to find elements, sending the mouse and keys to
-  click and type, and its snapshots for screenshots.
+  click and type, and its snapshots for screenshots. Off screen, a handed page sleeps and
+  wakes as the agent's own does, and a screenshot of one woken for it waits up to a second
+  for its first new frame.
 
 ### The agent sees its run
 
@@ -1615,6 +1617,7 @@ one 908-byte version from January 2021, a library only, with no command and no r
 | 2026-12-21 | A run on a branch of a stack made elsewhere gets the whole stack: a new run on a branch that exists, from the "+" dialog or `start_run`, runs `gh stack checkout <branch>` in its new worktree, which fetches the stack's other branches and records it locally. A branch in no stack, or no `gh stack`, leaves the run as it was, without a notice. A run is one stack, and a run opened on a stacked pull request had only its one branch. The user's decision |
 | 2026-12-21 | For a run already open on a branch of a stack on GitHub that isn't tracked here, the chip's panel offers Get the whole stack, which runs the same `gh stack checkout`, once a read-only look at GitHub finds the stack. Follows from the user's request above, for runs opened before it, rather than asked for in so many words |
 | 2026-12-21 | The agent's page off screen is told it's hidden once its agent has made no browser call for 30 seconds, and told it's on screen again for the next call. It had never been told, and drew at full rate in a tab nobody saw. Rejected: telling it like any page, as Ladybird's WebDriver then hangs: a hidden page's screenshot never comes back and holds up every call after it, and a page hidden from the start never finishes loading. The user's decision: hide it, and wake it when the agent needs it |
+| 2026-12-21 | A page handed to the agent sleeps and wakes as the agent's own page does: told it's on screen for each of the agent's calls in it and 30 seconds after, and hidden after that while its tab is off screen. It was told it was hidden whenever its tab was, calls or not, and a hidden page draws no frames, so a screenshot after a click there showed the page before it. The user's decision |
 | 2026-12-21 | The app doesn't copy the frames of a page off screen, and copies the newest when the page is shown. A page the agent is using is drawn by Ladybird even off screen, and copying its frames cost the app 15% of a core for an animated page at 1920 × 1080. The user's decision |
 
 ## References
