@@ -157,9 +157,14 @@ pub struct Host {
     /// to ask again on a new link: they're reads, so asking twice is
     /// harmless.
     asked: HashMap<String, (Request, Vec<Then<Event>>)>,
-    /// Folders watched, each with who to tell when something in it changes.
-    watched: HashMap<String, Vec<std::rc::Rc<dyn Fn(&mut App)>>>,
+    /// Folders watched, each with who to tell when something in it changes,
+    /// by [`Host::listen`]'s id. A folder no one listens to isn't here.
+    watched: HashMap<String, Vec<(u64, Listener)>>,
+    next_listener: u64,
 }
+
+/// Told of each batch of changes in a watched folder.
+type Listener = std::rc::Rc<dyn Fn(&mut App)>;
 
 /// The key a question and its answer share.
 fn answer_key(event: &Event) -> Option<String> {
@@ -235,6 +240,7 @@ impl Host {
             stopped: false,
             asked: HashMap::new(),
             watched: HashMap::new(),
+            next_listener: 0,
         };
         host.connect(Duration::ZERO);
         host
@@ -757,15 +763,54 @@ impl Host {
     }
 
     /// Watches what git doesn't ignore in the folder at `path`, and its git
-    /// directory: `on_change` hears of each batch of changes.
-    pub fn watch(&mut self, path: String, on_change: impl Fn(&mut App) + 'static) {
-        let first = !self.watched.contains_key(&path);
-        self.watched
-            .entry(path.clone())
-            .or_default()
-            .push(std::rc::Rc::new(on_change));
-        if first {
-            self.send(Request::Watch { path, all: false });
+    /// directory, for as long as the entity of `cx` lasts: `on_change`
+    /// hears of each batch of changes.
+    pub fn watch<T: 'static>(
+        this: &Entity<Self>,
+        path: String,
+        cx: &mut Context<T>,
+        on_change: impl Fn(&mut T, &mut Context<T>) + 'static,
+    ) {
+        let view = cx.entity().downgrade();
+        let id = this.update(cx, |host, _| {
+            host.listen(path.clone(), move |cx| {
+                let _ = view.update(cx, |v, cx| on_change(v, cx));
+            })
+        });
+        let host = this.downgrade();
+        cx.on_release(move |_, cx| {
+            let _ = host.update(cx, |host, _| host.unlisten(&path, id));
+        })
+        .detach();
+    }
+
+    /// Tells `on_change` of each batch of changes in the folder at `path`,
+    /// watching it if no one was; the id ends it, in [`Host::unlisten`].
+    fn listen(&mut self, path: String, on_change: impl Fn(&mut App) + 'static) -> u64 {
+        let id = self.next_listener;
+        self.next_listener += 1;
+        if !self.watched.contains_key(&path) {
+            self.send(Request::Watch {
+                path: path.clone(),
+                all: false,
+            });
+        }
+        let listeners = self.watched.entry(path).or_default();
+        listeners.push((id, std::rc::Rc::new(on_change)));
+        id
+    }
+
+    /// Ends [`Host::listen`]'s `id`, and the folder's watch with the last:
+    /// `ridged` keeps a watcher for as long as it's told to, and runs for
+    /// weeks, while runs close and worktrees go.
+    fn unlisten(&mut self, path: &str, id: u64) {
+        let Some(listeners) = self.watched.get_mut(path) else {
+            return;
+        };
+        listeners.retain(|(listener, _)| *listener != id);
+        if listeners.is_empty() {
+            self.watched.remove(path);
+            self.send(Request::Unwatch { path: path.into() });
         }
     }
 
@@ -827,7 +872,8 @@ impl Host {
     }
 
     fn tell_watchers(&self, path: &str, cx: &mut Context<Self>) {
-        for on_change in self.watched.get(path).cloned().unwrap_or_default() {
+        let listeners = self.watched.get(path).into_iter().flatten();
+        for on_change in listeners.map(|(_, on_change)| on_change.clone()) {
             cx.defer(move |cx| on_change(cx));
         }
     }

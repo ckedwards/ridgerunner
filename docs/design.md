@@ -500,6 +500,10 @@ One small static binary runs wherever a workspace lives. The app never touches a
 - **Watches what git doesn't ignore:** each folder git doesn't ignore, without recursion, and
   the git directory. Watching a whole worktree takes an inotify watch per folder, and build
   output is most of them: 15,491 folders in this repository, against 29.
+- **A watch lasts while it's needed:** one per folder for each connection, however often it's
+  asked. The app stops it once nothing open needs the folder, as when a run closes or moves to
+  another worktree, and `ridged` drops it itself when the folder is removed. `ridged` runs for
+  weeks, and each watch holds three files and two threads.
 
 ### Containers
 
@@ -1661,6 +1665,7 @@ one 908-byte version from January 2021, a library only, with no command and no r
 | 2026-12-21 | The agent's `close_run` with `delete_branch` deletes the run's stack's other branches that are merged too, as the dialog starts with them ticked; `force` still forces only the run's own branch. In place of `delete_branch` deleting only the branch checked out |
 | 2026-12-21 | The close dialog's buttons are "Close and delete", which Enter presses, and "Close only", in place of "Close and delete selected" and "Close, delete nothing", which ran past the dialog's edge: the title asks "Close …?" already, so the labels say only what happens to the worktree and branches. The box is "Don't ask again", in the dialog and in Settings, in place of "Don't ask when it's all merged and clean", and works as before; Settings says beside it that it still asks when something isn't merged or clean. The user's decision: shorter labels and "Don't ask again"; the pair of labels picked from the user's examples |
 | 2026-12-21 | A run follows its agent only into the workspace's own places: its checkout and the worktrees in `<repo>.worktrees/` beside it. A worktree of the repository anywhere else doesn't move it. When the worktree a run has moved to is removed, the run goes back to the worktree it began in, through the same move, so its files tab, watch and pull request follow. Both the user's decisions, after an agent's scratch worktree in `/tmp` took its run along and was then removed, leaving the run on a folder that was gone. Reverses: the run following its agent into any worktree of the repository |
+| 2026-12-21 | A folder's watch ends when nothing in the app needs it, or when the folder is removed; asked for by the user |
 
 ## References
 

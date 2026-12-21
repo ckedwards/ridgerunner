@@ -113,12 +113,7 @@ struct Row {
 
 impl ChangesView {
     pub fn new(host: Entity<Host>, path: String, cx: &mut Context<Self>) -> Self {
-        let view = cx.entity().downgrade();
-        host.update(cx, |h, _| {
-            h.watch(path.clone(), move |cx| {
-                let _ = view.update(cx, |v, cx| v.look(cx));
-            })
-        });
+        Host::watch(&host, path.clone(), cx, |v, cx| v.look(cx));
         let mut this = Self {
             host,
             path,

@@ -725,3 +725,16 @@ left it flat at 135 MB for 3 minutes, where it had grown 2.4 GB in 5 seconds.
       about where it was after the first few minutes (`grep VmRSS /proc/$(pgrep -x ridge)/status`).
 - [ ] **Shown again at once:** going back to one of those pages shows what it shows now, not an
       old frame or a blank.
+
+## ridged letting go of folders
+
+Tested: `ridged` keeps one watch per folder for each connection, and its files and threads go
+when the app unwatches the folder or the folder is removed. The app unwatches a folder once
+nothing open shows it: no run's files tab, and no file tab from it.
+
+- [ ] **Closing runs frees their watches:** in the installed app, after updating it, open a few
+      runs in new worktrees, then close them and remove their worktrees. `ridged` then holds no
+      more inotify files than the folders still open (`ls -l /proc/<pid>/fd | grep -c inotify`,
+      with `<pid>` from `pgrep -f "ridged.* serve"`).
+- [ ] **A run moved to another worktree** stops watching the one it left, and its files tab
+      still shows changes in the new one.

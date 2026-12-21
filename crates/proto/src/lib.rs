@@ -29,10 +29,16 @@ pub enum Request {
         path: String,
     },
     /// Watch a folder and everything under it that git doesn't ignore, or
-    /// with `all`, everything; changes arrive as `Event::Changed`.
+    /// with `all`, everything; changes arrive as `Event::Changed`. A folder
+    /// is watched once per connection: asked again, nothing changes. The
+    /// watch lasts until `Unwatch`, the connection's end or the folder's.
     Watch {
         path: String,
         all: bool,
+    },
+    /// Stop watching the folder at `path`, as nothing needs it watched.
+    Unwatch {
+        path: String,
     },
     /// Start a terminal session, or attach to the one of that name: its
     /// recent output is replayed, then it goes on.
