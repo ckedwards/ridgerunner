@@ -445,6 +445,7 @@ impl Root {
             .detach();
         // The settings, before any terminal opens.
         term::set_scrollback_lines(root.scrollback as usize);
+        crate::shortcuts::apply(Keys::from_saved(&state.shortcuts), cx);
         root.apply_theme(window, cx);
         let colors = Theme::get(cx).terminal;
         // The active workspace, among those that open.
@@ -679,6 +680,7 @@ impl Root {
             scrollback: self.scrollback,
             container: self.container_defaults,
             default_agent: self.default_agent,
+            shortcuts: cx.global::<Keys>().saved(),
             sizes: Sizes::get(cx),
             agent: match (self.agent_open, self.agent_wide) {
                 (false, _) => AgentPane::Collapsed,

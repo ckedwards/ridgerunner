@@ -24,6 +24,36 @@ pub enum Place {
     FilesTab,
 }
 
+impl Place {
+    pub const ALL: [Place; 5] = [
+        Place::Everywhere,
+        Place::Terminal,
+        Place::Page,
+        Place::File,
+        Place::FilesTab,
+    ];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Place::Everywhere => "Everywhere",
+            Place::Terminal => "In a terminal",
+            Place::Page => "In a page",
+            Place::File => "In a file",
+            Place::FilesTab => "In the files tab's list",
+        }
+    }
+
+    /// The keys of one can be caught before the other's, or in its stead.
+    fn overlaps(self, other: Place) -> bool {
+        self == other || self == Place::Everywhere || other == Place::Everywhere
+    }
+
+    /// A terminal sees keys pressed here, unless a shortcut takes them.
+    fn reaches_terminal(self) -> bool {
+        matches!(self, Place::Everywhere | Place::Terminal)
+    }
+}
+
 /// A shortcut, as the handlers know it.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Hash, PartialOrd, Ord)]
 pub enum Id {
@@ -396,6 +426,14 @@ impl Combo {
         .normal()
     }
 
+    /// A key that's only a modifier, pressed on its way to a combination.
+    pub fn is_modifier(&self) -> bool {
+        matches!(
+            self.key.as_str(),
+            "shift" | "control" | "alt" | "platform" | "function"
+        )
+    }
+
     /// GPUI's spelling, which [`Combo::parse`] reads.
     pub fn spelling(&self) -> String {
         let mut s = String::new();
@@ -454,6 +492,23 @@ impl Combo {
         s.push_str(&key);
         s
     }
+
+    /// A key that programs in a terminal commonly read, which a shortcut
+    /// would take from them: typing, Ctrl with a letter (Ctrl+C, Ctrl+D,
+    /// Ctrl+R, Ctrl+W…) or a few marks, and Alt with a letter, unshifted.
+    pub fn terminal_reads(&self) -> bool {
+        if self.platform {
+            return false;
+        }
+        let letter = self.key.len() == 1 && self.key.as_bytes()[0].is_ascii_lowercase();
+        let mark = matches!(self.key.as_str(), "[" | "]" | "\\" | "/" | "space" | "_");
+        match (self.ctrl, self.alt) {
+            (false, false) => true,
+            (true, false) => !self.shift && (letter || mark),
+            (false, true) => !self.shift && letter,
+            (true, true) => false,
+        }
+    }
 }
 
 /// The table's keys, with the overrides chosen in Settings over them: a
@@ -465,7 +520,42 @@ pub struct Keys {
 
 impl Global for Keys {}
 
+/// What one shortcut's new keys would do to the others.
+#[derive(Clone, PartialEq, Debug)]
+pub struct Taking {
+    /// Another shortcut where these keys go has them.
+    pub conflict: Option<Id>,
+    /// A program in a terminal would no longer get them.
+    pub terminal: bool,
+}
+
 impl Keys {
+    /// From what the state file kept; ids it doesn't know and keys that
+    /// don't read are dropped.
+    pub fn from_saved(saved: &BTreeMap<String, Vec<String>>) -> Keys {
+        let mut keys = Keys::default();
+        for (key, combos) in saved {
+            let Some(s) = TABLE.iter().find(|s| s.key == key) else {
+                continue;
+            };
+            let combos: Vec<Combo> = combos.iter().filter_map(|c| Combo::parse(c)).collect();
+            if !combos.is_empty() {
+                keys.set(s.id, combos);
+            }
+        }
+        keys
+    }
+
+    /// What the state file keeps: only the shortcuts changed.
+    pub fn saved(&self) -> BTreeMap<String, Vec<String>> {
+        (self.overrides.iter())
+            .map(|(id, combos)| {
+                let spelled = combos.iter().map(Combo::spelling).collect();
+                (shortcut(*id).key.to_string(), spelled)
+            })
+            .collect()
+    }
+
     /// The table's keys for `id`, on this system.
     pub fn defaults(id: Id) -> Vec<Combo> {
         let s = shortcut(id);
@@ -491,6 +581,20 @@ impl Keys {
         self.of(id).first().map(Combo::label).unwrap_or_default()
     }
 
+    /// All of them, as Settings shows them.
+    pub fn labels(&self, id: Id) -> String {
+        let labels: Vec<String> = self.of(id).iter().map(Combo::label).collect();
+        labels.join(" or ")
+    }
+
+    pub fn changed(&self, id: Id) -> bool {
+        self.overrides.contains_key(&id)
+    }
+
+    pub fn any_changed(&self) -> bool {
+        !self.overrides.is_empty()
+    }
+
     /// Whether the keys pressed are `id`'s.
     pub fn is(&self, id: Id, k: &Keystroke) -> bool {
         let pressed = Combo::from_keystroke(k);
@@ -504,6 +608,44 @@ impl Keys {
             .filter(|s| s.place == place)
             .find(|s| self.of(s.id).contains(&pressed))
             .map(|s| s.id)
+    }
+
+    /// What giving `id` the keys `combo` would do.
+    pub fn taking(&self, id: Id, combo: &Combo) -> Taking {
+        let place = shortcut(id).place;
+        let conflict = (TABLE.iter())
+            .filter(|s| s.id != id && s.place.overlaps(place))
+            .find(|s| self.of(s.id).contains(combo))
+            .map(|s| s.id);
+        Taking {
+            conflict,
+            terminal: place.reaches_terminal() && combo.terminal_reads(),
+        }
+    }
+
+    /// Puts `id` on `combos`, kept only if they aren't its defaults.
+    pub fn set(&mut self, id: Id, combos: Vec<Combo>) {
+        if combos == Keys::defaults(id) {
+            self.overrides.remove(&id);
+        } else {
+            self.overrides.insert(id, combos);
+        }
+    }
+
+    /// Puts `id` on `combo`, and gives the shortcut that had it `id`'s
+    /// keys before.
+    pub fn swap(&mut self, id: Id, combo: Combo, other: Id) {
+        let old = self.of(id);
+        self.set(other, old);
+        self.set(id, vec![combo]);
+    }
+
+    pub fn reset(&mut self, id: Id) {
+        self.overrides.remove(&id);
+    }
+
+    pub fn reset_all(&mut self) {
+        self.overrides.clear();
     }
 }
 
@@ -595,6 +737,16 @@ mod tests {
     }
 
     #[test]
+    fn no_two_defaults_share_keys_where_they_meet() {
+        let keys = Keys::default();
+        for s in TABLE {
+            for c in Keys::defaults(s.id) {
+                assert_eq!(keys.taking(s.id, &c).conflict, None, "{}: {c:?}", s.key);
+            }
+        }
+    }
+
+    #[test]
     fn keys_read_and_spell_back() {
         for s in [
             "ctrl-shift-t",
@@ -620,6 +772,7 @@ mod tests {
         assert_eq!(combo("ctrl--").label(), "Ctrl+-");
         assert_eq!(combo("shift-f5").label(), "Shift+F5");
         assert_eq!(combo("ctrl-shift-tab").label(), "Ctrl+Shift+Tab");
+        assert_eq!(Keys::default().labels(Id::ZoomIn), "Ctrl+= or Ctrl++");
     }
 
     #[test]
@@ -640,5 +793,140 @@ mod tests {
         assert_eq!(found(Page, "ctrl-shift-="), Some(Id::ZoomIn));
         assert_eq!(found(Page, "ctrl-+"), Some(Id::ZoomIn));
         assert_eq!(found(Page, "ctrl-shift-+"), Some(Id::ZoomIn));
+    }
+
+    #[test]
+    fn an_override_replaces_the_defaults() {
+        let mut keys = Keys::default();
+        keys.set(Id::NewShell, vec![combo("ctrl-alt-t")]);
+        assert!(keys.changed(Id::NewShell));
+        assert_eq!(
+            keys.find(Everywhere, &stroke("ctrl-alt-t")),
+            Some(Id::NewShell)
+        );
+        assert_eq!(keys.find(Everywhere, &stroke("ctrl-shift-t")), None);
+        assert_eq!(keys.label(Id::NewShell), "Ctrl+Alt+T");
+        // Set back to its defaults, it's no longer an override.
+        keys.set(Id::NewShell, Keys::defaults(Id::NewShell));
+        assert!(!keys.changed(Id::NewShell));
+        keys.set(Id::NewShell, vec![combo("ctrl-alt-t")]);
+        keys.set(Id::Find, vec![combo("ctrl-shift-f")]);
+        keys.reset(Id::NewShell);
+        assert_eq!(keys.of(Id::NewShell), Keys::defaults(Id::NewShell));
+        assert!(keys.any_changed());
+        keys.reset_all();
+        assert_eq!(keys, Keys::default());
+    }
+
+    #[test]
+    fn keys_another_shortcut_has_where_they_meet_conflict() {
+        let keys = Keys::default();
+        // The same place.
+        let taking = keys.taking(Id::NewShell, &combo("ctrl-shift-b"));
+        assert_eq!(taking.conflict, Some(Id::NewPage));
+        // An everywhere shortcut is caught before a page's.
+        let taking = keys.taking(Id::Find, &combo("ctrl-shift-t"));
+        assert_eq!(taking.conflict, Some(Id::NewShell));
+        let taking = keys.taking(Id::NewShell, &combo("ctrl-l"));
+        assert_eq!(taking.conflict, Some(Id::EditAddress));
+        // A page and the files tab never have the keys at once.
+        assert_eq!(keys.taking(Id::Refresh, &combo("ctrl-l")).conflict, None);
+        // Its own keys aren't a conflict.
+        assert_eq!(
+            keys.taking(Id::NewShell, &combo("ctrl-shift-t")).conflict,
+            None
+        );
+    }
+
+    #[test]
+    fn a_swap_gives_the_other_the_old_keys() {
+        let mut keys = Keys::default();
+        keys.swap(Id::NewShell, combo("ctrl-shift-b"), Id::NewPage);
+        assert_eq!(
+            keys.find(Everywhere, &stroke("ctrl-shift-b")),
+            Some(Id::NewShell)
+        );
+        assert_eq!(
+            keys.find(Everywhere, &stroke("ctrl-shift-t")),
+            Some(Id::NewPage)
+        );
+        assert_eq!(
+            keys.taking(Id::NewShell, &combo("ctrl-shift-b")).conflict,
+            None
+        );
+    }
+
+    #[test]
+    fn keys_a_terminal_program_reads_are_warned_of() {
+        let keys = Keys::default();
+        let warned = |id, s: &str| keys.taking(id, &combo(s)).terminal;
+        for s in [
+            "ctrl-c", "ctrl-d", "ctrl-r", "ctrl-w", "ctrl-[", "alt-b", "x", "shift-x", "enter",
+        ] {
+            assert!(warned(Id::NewShell, s), "{s}");
+        }
+        for s in [
+            "ctrl-shift-c",
+            "ctrl-alt-t",
+            "cmd-t",
+            "ctrl-pagedown",
+            "ctrl-f5",
+        ] {
+            assert!(!warned(Id::NewShell, s), "{s}");
+        }
+        assert!(warned(Id::Copy, "ctrl-c"));
+        // A page or a file has the keys before a terminal could.
+        assert!(!warned(Id::Find, "ctrl-r"));
+        assert!(!warned(Id::Save, "ctrl-d"));
+    }
+
+    #[test]
+    fn saved_overrides_come_back() {
+        let mut keys = Keys::default();
+        keys.set(Id::NextRun, vec![combo("ctrl-alt-pagedown")]);
+        keys.set(Id::ZoomOut, vec![combo("ctrl--"), combo("ctrl-_")]);
+        let saved = keys.saved();
+        assert_eq!(saved.len(), 2);
+        assert_eq!(saved["next-run"], ["ctrl-alt-pagedown"]);
+        let json = serde_json::to_string(&saved).unwrap();
+        let back: BTreeMap<String, Vec<String>> = serde_json::from_str(&json).unwrap();
+        assert_eq!(Keys::from_saved(&back), keys);
+        // An id or keys no longer known are dropped.
+        let old: BTreeMap<String, Vec<String>> =
+            serde_json::from_str(r#"{"gone":["ctrl-g"],"reload":["hyper-r"]}"#).unwrap();
+        assert_eq!(Keys::from_saved(&old), Keys::default());
+    }
+
+    /// Save's binding follows its keys, once however often they change,
+    /// and the rest of the keymap stays as it was.
+    #[gpui::test]
+    fn the_file_bindings_follow_the_keys(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            apply(Keys::default(), cx);
+            let count = || cx.key_bindings().borrow().bindings().len();
+            let before = count();
+            let saves = |cx: &App| -> Vec<KeyBinding> {
+                let keymap = cx.key_bindings();
+                let keymap = keymap.borrow();
+                (keymap.bindings())
+                    .filter(|b| b.action().partial_eq(&crate::file::Save))
+                    .cloned()
+                    .collect()
+            };
+            let mut keys = Keys::default();
+            keys.set(Id::Save, vec![combo("ctrl-alt-s")]);
+            apply(keys.clone(), cx);
+            apply(keys, cx);
+            let bound = saves(cx);
+            assert_eq!(bound.len(), 1);
+            assert_eq!(
+                bound[0].match_keystrokes(&[stroke("ctrl-alt-s")]),
+                Some(false)
+            );
+            assert_eq!(bound[0].match_keystrokes(&[stroke("ctrl-s")]), None);
+            assert_eq!(cx.key_bindings().borrow().bindings().len(), before);
+            assert!(cx.global::<Keys>().changed(Id::Save));
+        });
     }
 }
