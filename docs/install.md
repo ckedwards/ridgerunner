@@ -135,10 +135,11 @@ The state is apart, in `~/.local/state/ridgerunner`, with the browser profile in
 ## Checking a release
 
 `SHA256SUMS` comes from the same release as the tarballs, so it shows only that a download
-arrived whole. Each tarball is also attested: GitHub signs a record that the repository's
-`release.yml` built it, from which tag and commit, on GitHub's own runners. The install script
-checks it when gh is installed; gh needn't be signed in, though signed out the script needs
-`jq` (macOS 15 and later have it). To check a tarball yourself:
+arrived whole. Each tarball from v0.1.3 on is also attested: GitHub signs a record that the
+repository's `release.yml` built it, from which tag and commit, on GitHub's own runners. The
+install script checks it when gh is installed, and so won't install an earlier release; gh
+needn't be signed in, though signed out the script needs `jq` (macOS 15 and later have it). To
+check a tarball yourself:
 
 ```sh
 gh attestation verify ridgerunner-linux-x86_64.tar.gz --repo ckedwards/ridgerunner \
@@ -146,7 +147,7 @@ gh attestation verify ridgerunner-linux-x86_64.tar.gz --repo ckedwards/ridgerunn
   --deny-self-hosted-runners
 ```
 
-Add `--source-ref refs/tags/v0.1.0` to require that release's tag. gh says which run built it;
+Add `--source-ref refs/tags/v0.1.3` to require that release's tag. gh says which run built it;
 `--format json` gives the whole record.
 
 This shows the tarball came from the repository's release workflow, not that the repository

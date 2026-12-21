@@ -58,14 +58,27 @@ attestation() {
         --cert-identity-regex "^https://github\.com/$repository/\.github/workflows/release\.yml@refs/tags/v"
     [ -z "${RIDGERUNNER_VERSION:-}" ] || set -- "$@" --source-ref "refs/tags/$RIDGERUNNER_VERSION"
     if gh auth status >/dev/null 2>&1; then
-        gh attestation verify "$@" >/dev/null || return 1
+        signed_in=1
     elif command -v jq >/dev/null; then
-        curl -fsSL --retry 3 -o "$work/attestations.json" \
-            "https://api.github.com/repos/$repository/attestations/sha256:$actual" || return 3
-        jq -c '.attestations[].bundle' "$work/attestations.json" >"$work/attestations.jsonl" || return 3
-        gh attestation verify "$@" --bundle "$work/attestations.jsonl" >/dev/null || return 1
+        signed_in=0
     else
         return 2
+    fi
+    # Only the build provenance release.yml makes: GitHub adds a release
+    # record of its own to each asset, which says nothing of who built it. A
+    # 404 means there's none, so it's told apart from one that doesn't verify.
+    status=$(curl -sSL --retry 3 -o "$work/attestations.json" -w '%{http_code}' \
+        "https://api.github.com/repos/$repository/attestations/sha256:$actual?predicate_type=https%3A%2F%2Fslsa.dev%2Fprovenance%2Fv1") || return 3
+    case $status in
+    200) ;;
+    404) return 4 ;;
+    *) return 3 ;;
+    esac
+    if [ "$signed_in" = 1 ]; then
+        gh attestation verify "$@" >/dev/null || return 1
+    else
+        jq -c '.attestations[].bundle' "$work/attestations.json" >"$work/attestations.jsonl" || return 3
+        gh attestation verify "$@" --bundle "$work/attestations.jsonl" >/dev/null || return 1
     fi
 }
 by_hand="docs/install.md says how to check it by hand"
@@ -76,6 +89,7 @@ if command -v gh >/dev/null; then
     0) say "checked $archive's attestation: release.yml built it from a tag" ;;
     2) say "gh isn't signed in and jq isn't installed, so only the checksum was checked; $by_hand" ;;
     3) fail "couldn't get $archive's attestation from GitHub; try again later, or $by_hand" ;;
+    4) fail "$archive has no attestation that release.yml built it (releases before v0.1.3 have none): not installing it" ;;
     *) fail "$archive's attestation doesn't verify: not installing it" ;;
     esac
 else
