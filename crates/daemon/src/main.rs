@@ -2559,6 +2559,11 @@ mod tests {
             rx.recv_timeout(Duration::from_secs(5)),
             Ok(Event::Watching { .. })
         ));
+        // FSEvents can deliver the setup's own changes after the watch has
+        // begun: they're let pass until a second goes by with none. The
+        // file's time stays ahead of now, so each read would bump its access
+        // time, and that mustn't be heard either.
+        while rx.recv_timeout(Duration::from_secs(1)).is_ok() {}
         git_status(path);
         let heard: Vec<_> = std::iter::from_fn(|| rx.recv_timeout(Duration::from_secs(1)).ok())
             .filter_map(|event| match event {
