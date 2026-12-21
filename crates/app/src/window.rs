@@ -777,20 +777,35 @@ impl Root {
         if self.overview {
             return;
         }
-        let Some(ws) = self.workspaces.get_mut(self.active) else {
+        let Some(ws) = self.workspaces.get(self.active) else {
             return;
         };
         let Some(path) = ws.run().map(|r| r.path.clone()) else {
             return;
         };
-        // Asked again each minute, and at once on another branch, as after
-        // a checkout; a branch's pull request isn't shown on another.
+        self.look_up_pull_request(ws.id, path, false, cx);
+    }
+
+    /// Asks for the pull request of the folder at `path`, in workspace
+    /// `ws`: once a minute, and at once on another branch, as after a
+    /// checkout, since a branch's pull request isn't shown on another; or
+    /// at once when `at_once`, unless an ask is already waiting.
+    pub(super) fn look_up_pull_request(
+        &mut self,
+        ws: u64,
+        path: String,
+        at_once: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(ws) = self.workspace_by_id(ws) else {
+            return;
+        };
         let branch = ws.host.read(cx).branch(&path).map(str::to_string);
         let asked = ws.pull_requests.get(&path);
-        let same = asked.is_some_and(|a| a.branch == branch);
-        if same && asked.is_some_and(|a| a.at.elapsed() < Duration::from_secs(60)) {
+        if !crate::workspace::ask_pull_request(asked, branch.as_deref(), at_once, Instant::now()) {
             return;
         }
+        let same = asked.is_some_and(|a| a.branch == branch);
         let known = asked.filter(|_| same).and_then(|a| a.pull_request.clone());
         // The page last known, for a tab on it to follow the run to the
         // next branch's.
@@ -802,6 +817,7 @@ impl Root {
             branch: branch.clone(),
             pull_request: known,
             last_page: last_page.clone(),
+            waiting: true,
         };
         ws.pull_requests.insert(path.clone(), entry);
         let ws_id = ws.id;
@@ -820,6 +836,7 @@ impl Root {
                                 branch,
                                 pull_request: pr,
                                 last_page: last_page.clone(),
+                                waiting: false,
                             };
                             ws.pull_requests.insert(path.clone(), entry);
                             if let (Some(old), Some(new)) = (last_page, page) {
@@ -828,7 +845,12 @@ impl Root {
                                 }
                             }
                         }
-                        Err(e) => eprintln!("ridge: {path}: pull request: {e}"),
+                        Err(e) => {
+                            if let Some(asked) = ws.pull_requests.get_mut(&path) {
+                                asked.waiting = false;
+                            }
+                            eprintln!("ridge: {path}: pull request: {e}");
+                        }
                     }
                     cx.notify();
                 });

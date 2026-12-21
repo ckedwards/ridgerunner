@@ -552,6 +552,28 @@ pub struct AskedPullRequest {
     /// The page of the pull request last known for the folder, whatever
     /// its branch: a tab on it follows the run to the next one's.
     pub last_page: Option<String>,
+    /// Asked for and not yet answered.
+    pub waiting: bool,
+}
+
+/// Whether to ask for a folder's pull request, on `branch`, at `now`: when
+/// it was never asked for, or on another branch; else once a minute, or at
+/// once when `at_once`, as the chip's panel opens, unless an ask is already
+/// waiting for its answer, which comes to both.
+pub fn ask_pull_request(
+    asked: Option<&AskedPullRequest>,
+    branch: Option<&str>,
+    at_once: bool,
+    now: Instant,
+) -> bool {
+    let Some(asked) = asked.filter(|a| a.branch.as_deref() == branch) else {
+        return true;
+    };
+    if at_once {
+        !asked.waiting
+    } else {
+        now.duration_since(asked.at) >= std::time::Duration::from_secs(60)
+    }
 }
 
 impl Workspace {
@@ -1361,6 +1383,37 @@ fn moved(index: usize, from: usize, to: usize) -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_pull_request_is_asked_for_once_a_minute_or_at_once() {
+        let at = Instant::now();
+        let asked = |branch: &str, waiting: bool| AskedPullRequest {
+            at,
+            branch: Some(branch.into()),
+            pull_request: None,
+            last_page: None,
+            waiting,
+        };
+        let soon = at + std::time::Duration::from_secs(10);
+        let later = at + std::time::Duration::from_secs(61);
+        // Never asked for, or on another branch: asked at once either way.
+        for at_once in [false, true] {
+            assert!(ask_pull_request(None, Some("a"), at_once, soon));
+            let other = asked("b", true);
+            assert!(ask_pull_request(Some(&other), Some("a"), at_once, soon));
+        }
+        // On its branch, answered: once a minute, or at once.
+        let answered = asked("a", false);
+        assert!(!ask_pull_request(Some(&answered), Some("a"), false, soon));
+        assert!(ask_pull_request(Some(&answered), Some("a"), false, later));
+        assert!(ask_pull_request(Some(&answered), Some("a"), true, soon));
+        // Still waiting: not asked again at once, as that answer comes;
+        // the minute's ask goes on as before.
+        let waiting = asked("a", true);
+        assert!(!ask_pull_request(Some(&waiting), Some("a"), true, soon));
+        assert!(!ask_pull_request(Some(&waiting), Some("a"), false, soon));
+        assert!(ask_pull_request(Some(&waiting), Some("a"), false, later));
+    }
 
     #[test]
     fn a_moved_tab_takes_its_neighbors_along() {
