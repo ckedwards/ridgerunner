@@ -131,9 +131,9 @@ pub struct Root {
     listening: std::collections::HashMap<gpui::EntityId, Vec<gpui::Subscription>>,
     /// Each page's tab, its bar over it, by the page's entity.
     page_tabs: std::collections::HashMap<gpui::EntityId, Entity<crate::page_tab::PageTab>>,
-    /// A tab of the active run being renamed, by index, with the field its
+    /// A tab of the active run, or a run, being renamed, with the field its
     /// name is typed in.
-    renaming: Option<(usize, Entity<InputState>)>,
+    renaming: Option<(Renaming, Entity<InputState>)>,
     /// A new branch's name for the top of a run's stack, being typed.
     naming_branch: Option<stack::NamingBranch>,
     /// The run chip's panel, open.
@@ -164,6 +164,16 @@ pub struct Root {
     unread: Vec<serde_json::Value>,
     /// A save soon, after a change: one for a burst of changes.
     saving: Option<gpui::Task<()>>,
+}
+
+/// What's being renamed.
+#[derive(Clone, Copy, PartialEq)]
+enum Renaming {
+    /// A tab of the active run, by index in its tabs.
+    Tab(usize),
+    /// A run, by its workspace's id and its own: ids repeat across
+    /// workspaces, and another's tab may be shown before the rename ends.
+    Run { ws: u64, id: u32 },
 }
 
 /// A file with unsaved edits, asked about before it closes.
@@ -514,7 +524,18 @@ impl Root {
         }
         let daemon = self.daemon.clone();
         let host = cx.new(|cx| Host::new(target, daemon, cx));
-        cx.observe(&host, |_, _, cx| cx.notify()).detach();
+        cx.observe(&host, |this, host, cx| {
+            // A run is named after its branch once that's known.
+            let mut named = false;
+            for ws in (this.workspaces.iter_mut()).filter(|ws| ws.host == host) {
+                named |= ws.name_runs(cx);
+            }
+            if named {
+                this.save_soon(cx);
+            }
+            cx.notify()
+        })
+        .detach();
         cx.subscribe(&host, |this, host, ev: &AgentChanged, cx| {
             this.agent_changed(host, ev, cx)
         })
@@ -1163,7 +1184,7 @@ impl Root {
 
     /// Sounds, and a notification when the window is behind, for a run that
     /// isn't on screen.
-    fn agent_changed(&mut self, host: Entity<Host>, ev: &AgentChanged, cx: &mut Context<Self>) {
+    fn agent_changed(&mut self, host: Entity<Host>, ev: &AgentChanged, _: &mut Context<Self>) {
         let found = self.workspaces.iter().enumerate().find_map(|(w, ws)| {
             (ws.runs.iter())
                 .position(|r| r.agent.session == ev.session && r.place.host == host)
@@ -1181,10 +1202,10 @@ impl Root {
                 if !self.in_front {
                     let ws = &self.workspaces[w];
                     let run = &ws.runs[r];
-                    let branch = (ws.host.read(cx).branch(&run.path))
+                    let name = (run.name.shown())
                         .map(str::to_string)
                         .unwrap_or_else(|| format!("run {}", run.id));
-                    attention::notify(format!("{} needs you", ws.name), branch);
+                    attention::notify(format!("{} needs you", ws.name), name);
                 }
             }
             AgentState::Done if self.sounds => attention::play(Sound::Done),
@@ -1437,7 +1458,7 @@ impl Root {
         }
         self.discard = None;
         // Both name a tab by its place, which closing moves.
-        self.renaming = None;
+        self.stop_renaming_tab();
         self.tab_menu = None;
         if let Some(ws) = self.workspaces.get_mut(self.active) {
             ws.close_tab(index, cx);
@@ -1502,7 +1523,7 @@ impl Root {
     /// Moves the active run's tab at `from` to `to`, dragged there.
     fn move_tab(&mut self, from: usize, to: usize, window: &mut Window, cx: &mut Context<Self>) {
         // Each names a tab by its place, which moving changes.
-        self.renaming = None;
+        self.stop_renaming_tab();
         self.tab_menu = None;
         if matches!(self.discard, Some(Discard::Tab(_))) {
             self.discard = None;
@@ -1512,6 +1533,14 @@ impl Root {
             self.focus_active(window, cx);
             self.save(cx);
             cx.notify();
+        }
+    }
+
+    /// Drops the rename of a tab, named by its place, when its place
+    /// changes.
+    fn stop_renaming_tab(&mut self) {
+        if matches!(self.renaming, Some((Renaming::Tab(_), _))) {
+            self.renaming = None;
         }
     }
 
@@ -1526,25 +1555,51 @@ impl Root {
         self.tab_menu = None;
         let name = field::state(&title, "", window, cx);
         field::focus(&name, window, cx);
-        self.renaming = Some((index, name));
+        self.renaming = Some((Renaming::Tab(index), name));
         cx.notify();
     }
 
-    /// Ends a rename: keeps the name typed, or drops it. A name left as the
-    /// title isn't given, so a page's title can still change; an empty one
-    /// goes back to the title.
+    /// Starts renaming the active workspace's run `id`, from its name.
+    fn start_rename_run(&mut self, id: u32, window: &mut Window, cx: &mut Context<Self>) {
+        let Some((ws, name)) = self
+            .workspace()
+            .and_then(|ws| (ws.runs.iter().find(|r| r.id == id)).map(|r| (ws.id, ws.run_name(r))))
+        else {
+            return;
+        };
+        let name = field::state(&name, "", window, cx);
+        field::focus(&name, window, cx);
+        self.renaming = Some((Renaming::Run { ws, id }, name));
+        cx.notify();
+    }
+
+    /// Ends a rename: keeps the name typed, or drops it. A tab's name left
+    /// as its title isn't given, so a page's title can still change; an
+    /// empty one goes back to the title. A run's empty name goes back to the
+    /// one it started with.
     fn finish_rename(&mut self, keep: bool, window: &mut Window, cx: &mut Context<Self>) {
-        let Some((index, name)) = self.renaming.take() else {
+        let Some((renaming, name)) = self.renaming.take() else {
             return;
         };
         let text = field::value(&name, cx);
         if keep {
-            let tab = (self.workspaces.get_mut(self.active))
-                .and_then(|ws| ws.runs.get_mut(ws.active_run))
-                .and_then(|run| run.tabs.get_mut(index));
-            if let Some(tab) = tab {
-                if tab.name().is_some() || text.trim() != tab.title(cx) {
-                    tab.rename(&text);
+            match renaming {
+                Renaming::Tab(index) => {
+                    let tab = (self.workspaces.get_mut(self.active))
+                        .and_then(|ws| ws.runs.get_mut(ws.active_run))
+                        .and_then(|run| run.tabs.get_mut(index));
+                    if let Some(tab) = tab {
+                        if tab.name().is_some() || text.trim() != tab.title(cx) {
+                            tab.rename(&text);
+                        }
+                    }
+                }
+                Renaming::Run { ws, id } => {
+                    let run = (self.workspace_by_id(ws))
+                        .and_then(|ws| ws.runs.iter_mut().find(|r| r.id == id));
+                    if let Some(run) = run {
+                        run.name.rename(&text);
+                    }
                 }
             }
             self.save(cx);
@@ -1553,7 +1608,7 @@ impl Root {
         cx.notify();
     }
 
-    /// Keys while a tab is renamed, those its field leaves: Enter keeps the
+    /// Keys while a tab or run is renamed, those its field leaves: Enter keeps the
     /// name, Esc drops it. Whether it took `key`.
     fn rename_key(&mut self, key: &str, window: &mut Window, cx: &mut Context<Self>) -> bool {
         match key {
@@ -1842,7 +1897,7 @@ impl Root {
             return;
         };
         let ws_id = ws.id;
-        let start = Start {
+        let mut start = Start {
             agent: dialog.agent,
             ..Start::default()
         };
@@ -1884,6 +1939,9 @@ impl Root {
                     cx.notify();
                     return;
                 }
+                // It names the run; a branch that exists may be a remote's,
+                // so that run is named after the local one, once known.
+                start.branch = Some(name.clone());
                 (name, Some(chosen))
             }
             Setup::Branch => (chosen, None),
@@ -2390,7 +2448,7 @@ impl Root {
             .child("⚙")
     }
 
-    /// The run strip: each run's state and branch. Hidden with one run.
+    /// The run strip: each run's state and name. Hidden with one run.
     /// Runs that don't fit scroll sideways, the one shown kept in view, and
     /// a run moves by dragging; the "+" stays put after them.
     fn run_strip(
@@ -2421,14 +2479,21 @@ impl Root {
         for (i, run) in ws.runs.iter().enumerate() {
             let selected = i == ws.active_run;
             let state = run.state(cx).0;
-            let branch = (ws.host.read(cx))
-                .branch(&run.path)
-                .unwrap_or(if run.path == ws.path {
-                    "checkout"
-                } else {
-                    "worktree"
-                })
-                .to_string();
+            let label = match self.renaming.as_ref() {
+                // Within its place's width, a long name scrolling in it.
+                Some((Renaming::Run { ws: w, id }, name)) if (*w, *id) == (ws.id, run.id) => {
+                    field::view(name, 20., t)
+                        .min_w(px(90.))
+                        .max_w(px(220.))
+                        // A click in it moves its cursor, rather than selecting,
+                        // dragging or renaming the run.
+                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                        .on_mouse_down_out(
+                            cx.listener(|this, _, window, cx| this.finish_rename(true, window, cx)),
+                        )
+                }
+                _ => div().child(ws.run_name(run)),
+            };
             let item = div()
                 .id(SharedString::from(format!("run-{i}")))
                 .flex_none()
@@ -2450,8 +2515,17 @@ impl Root {
                     let fill = t.raised;
                     d.bg(fill).hover(move |s| s.bg(fill)).shadow_sm()
                 })
+                // Shown as the mouse went down; a double click renames it.
+                .on_click({
+                    let run_id = run.id;
+                    cx.listener(move |this, ev: &ClickEvent, window, cx| {
+                        if ev.click_count() > 1 {
+                            this.start_rename_run(run_id, window, cx)
+                        }
+                    })
+                })
                 .child(state_dot(t, state))
-                .child(branch)
+                .child(label)
                 .child(
                     tab_bar::own_press(close_x(t, SharedString::from(format!("run-close-{i}"))))
                         .on_click({
@@ -2539,7 +2613,11 @@ impl Root {
                 None if ws.tab_dirty(run, tab, cx) => format!("{} •", tab.title(cx)),
                 None => tab.title(cx),
             };
-            let label = match self.renaming.as_ref().filter(|(r, _)| *r == i) {
+            let label = match self
+                .renaming
+                .as_ref()
+                .filter(|(r, _)| *r == Renaming::Tab(i))
+            {
                 // Within the tab's width, a long name scrolling in it.
                 Some((_, name)) => field::view(name, 22., t)
                     .min_w(px(90.))
@@ -3060,9 +3138,7 @@ impl Root {
                 .rounded(px(6.));
             for &&(state, since, w, r) in &group {
                 let ws = &self.workspaces[w];
-                let branch = ws
-                    .run_branch(&ws.runs[r], cx)
-                    .unwrap_or_else(|| "checkout".into());
+                let name = ws.run_name(&ws.runs[r]);
                 let host = ws.host.read(cx).target.short().to_string();
                 list = list.child(
                     div()
@@ -3081,7 +3157,7 @@ impl Root {
                         )
                         .child(state_dot(t, state))
                         .child(div().text_color(t.bright).child(ws.name.clone()))
-                        .child(div().text_color(t.muted).child(branch))
+                        .child(div().text_color(t.muted).child(name))
                         .child(div().flex_1())
                         .child(div().text_color(t.faint).text_size(px(12.)).child(host))
                         .child(
@@ -3676,6 +3752,12 @@ impl Root {
             return;
         };
         let run = ws.runs.remove(at);
+        // Its name's field goes with it, and would keep the keys.
+        let ws_id = ws.id;
+        if matches!(self.renaming, Some((Renaming::Run { ws, id: r }, _)) if (ws, r) == (ws_id, id))
+        {
+            self.renaming = None;
+        }
         if ws.active_run > at || ws.active_run >= ws.runs.len() {
             ws.active_run = ws.active_run.saturating_sub(1);
         }
@@ -3973,12 +4055,11 @@ impl Root {
     fn close_dialog(&self, t: &Theme, cx: &mut Context<Self>) -> Option<AnyElement> {
         let closing = self.closing.as_ref().filter(|c| !c.quiet)?;
         let ws = self.workspaces.iter().find(|w| w.id == closing.ws)?;
-        let host = ws.host.read(cx);
         let (title, what) = match closing.run {
             Some(id) => {
                 let run = ws.runs.iter().find(|r| r.id == id);
                 let name = run
-                    .and_then(|r| host.branch(&r.path))
+                    .and_then(|r| r.name.shown())
                     .unwrap_or("the run")
                     .to_string();
                 let container = run.is_some_and(|r| r.place.container.is_some());
