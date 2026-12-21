@@ -57,6 +57,18 @@ jobs:
       # rust-lld, and macOS's on a Mac
       - name: Build ridged for each platform
         run: scripts/ridged.sh target/ridged
+      # Ghostty's build panics at any tag on HEAD but its own version's, and
+      # found a release's tag in this repository until .cargo/config.toml
+      # kept git from looking above target/. So libghostty is built again on
+      # a tagged commit, as a release builds it; the clean makes its build
+      # script run, which the cache would skip. One platform is enough: git
+      # behaves the same on all of them.
+      - name: Build libghostty on a tagged commit
+        if: matrix.os == 'ubuntu-24.04'
+        run: |
+          git tag v0.0.0-ci
+          cargo clean -p libghostty-vt-sys
+          cargo build --locked -p libghostty-vt-sys
 
   secrets:
     name: Secrets
