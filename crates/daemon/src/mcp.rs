@@ -119,7 +119,7 @@ fn tools() -> Value {
         },
         {
             "name": "open",
-            "description": "Opens a URL in your browser page, a tab of your run that the user can see, and waits for it to load; or in a page the user handed to you, with `tab`. The browser runs on the user's machine with the app, not where you run. Your own page has its own profile: no sign-ins. If you make no browser call for 30 seconds while its tab isn't shown, it's told it's hidden, as a background tab is: `visibilityState` is \"hidden\", timers slow and animation frames stop. Your next call wakes it first.",
+            "description": "Opens a URL in your browser page, a tab of your run that the user can see, and waits for it to load; or in a page the user handed to you, with `tab`. The browser runs on the user's machine with the app, not where you run. Your own page has its own profile: no sign-ins. A page you use, your own or one handed to you, is told it's hidden once you've made no call in it for 30 seconds while its tab isn't shown, as a background tab is: `visibilityState` is \"hidden\", timers slow and animation frames stop. Your next call in it wakes it first.",
             "inputSchema": {
                 "type": "object",
                 "properties": {"url": {"type": "string", "description": "The URL to open."}, "tab": handed},

@@ -133,7 +133,7 @@ impl Engine {
         match delivery {
             Delivery::Frame(view) => {
                 if let Some(page) = page(self, view) {
-                    page.update(cx, |p, cx| p.take_frame(cx));
+                    page.update(cx, |p, cx| p.frame_came(cx));
                 }
             }
             Delivery::Gone => {
@@ -218,6 +218,8 @@ pub struct PageView {
     /// `behind` says so; the newest is copied once it's shown.
     on_screen: bool,
     behind: bool,
+    /// How many times the host has said a new frame came.
+    frames: u64,
     /// Since when it's been hidden.
     hidden_since: Option<Instant>,
     /// Whether something was typed into it since its page last loaded.
@@ -436,6 +438,7 @@ impl PageView {
             visible: true,
             on_screen: true,
             behind: false,
+            frames: 0,
             hidden_since: None,
             typed: false,
             evaluations: HashMap::new(),
@@ -794,6 +797,21 @@ impl PageView {
                 self.take_frame(cx);
             }
         }
+    }
+
+    /// Whether the page was last told it's on screen.
+    pub fn visible(&self) -> bool {
+        self.visible
+    }
+
+    /// How many times a new frame has come: a higher count, a newer frame.
+    pub fn frames(&self) -> u64 {
+        self.frames
+    }
+
+    fn frame_came(&mut self, cx: &mut Context<Self>) {
+        self.frames += 1;
+        self.take_frame(cx);
     }
 
     /// How long it's been hidden; `None` while it's on screen.

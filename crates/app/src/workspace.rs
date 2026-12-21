@@ -11,6 +11,7 @@ use browser::PageView;
 use gpui::{App, AppContext, Entity};
 use proto::{AgentState, Container, PullRequest, ShellWorktrees};
 use serde::{Deserialize, Serialize};
+use std::collections::HashSet;
 use std::time::Instant;
 use term::{Colors, TerminalView};
 
@@ -1003,32 +1004,27 @@ impl Workspace {
     }
 
     /// Tells browser pages whether they're on screen, and drops rendered
-    /// markdown that isn't; `shown` is whether the workspace is, and
-    /// `in_use` whether an agent, by its session, is using its page.
-    pub fn hide_pages(&mut self, shown: bool, in_use: impl Fn(&str) -> bool, cx: &mut App) {
+    /// markdown that isn't; `shown` is whether the workspace is, and `awake`
+    /// the pages an agent is using, told they're on screen while it does.
+    pub fn hide_pages(&mut self, shown: bool, awake: &HashSet<gpui::EntityId>, cx: &mut App) {
         let active = self.active_run;
         for (r, run) in self.runs.iter_mut().enumerate() {
             let files_on = shown && r == active && run.showing_changes;
             run.changes
                 .update(cx, |v, cx| v.discard_pages(files_on, cx));
             let on = shown && r == active && !run.showing_changes;
-            let agent_awake = in_use(&run.agent.session);
             for (i, tab) in run.tabs.iter_mut().enumerate() {
                 let hidden = !(on && i == run.active_tab);
                 match tab {
-                    // A page stays loaded, told whether it's on screen.
-                    Tab::Page { view: Some(v), .. } => {
+                    // A page stays loaded, told whether it's on screen, or
+                    // told it is while an agent uses it: WebDriver's
+                    // screenshot never comes back from a hidden page, nor
+                    // its first load, and a hidden page draws no frames for
+                    // a handed page's screenshot.
+                    Tab::Page { view: Some(v), .. } | Tab::Agent { view: Some(v), .. } => {
+                        let awake = awake.contains(&v.entity_id());
                         v.update(cx, |v, cx| {
-                            v.set_visible(!hidden);
-                            v.set_on_screen(!hidden, cx);
-                        });
-                    }
-                    // The agent's page too, but told it's on screen while
-                    // the agent uses it: WebDriver's screenshot never comes
-                    // back from a hidden page, nor its first load.
-                    Tab::Agent { view: Some(v), .. } => {
-                        v.update(cx, |v, cx| {
-                            v.set_visible(!hidden || agent_awake);
+                            v.set_visible(!hidden || awake);
                             v.set_on_screen(!hidden, cx);
                         });
                     }
