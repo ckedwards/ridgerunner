@@ -581,8 +581,13 @@ mod tests {
 
     /// Runs `script` with a `uname` that answers `-sm` with `system`.
     fn with_uname(system: &str, script: &str) -> std::process::Output {
+        // Tests run in parallel in one process, and two may ask for the same
+        // system: each call gets a folder of its own, so one deleting its
+        // folder can't take another's `uname` away.
+        static CALLS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        let call = CALLS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let dir = std::env::temp_dir().join(format!(
-            "ridge-uname-{}-{}",
+            "ridge-uname-{}-{call}-{}",
             std::process::id(),
             system.replace(' ', "-")
         ));
