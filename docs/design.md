@@ -75,25 +75,34 @@ checkpoints, and notes.
 ```
 
 - **Workspace tabs** in the title bar, one per workspace, as macOS draws a window's native
-  tabs. A number counts the runs that need you; a green dot means one finished since you last
-  looked; a blue dot means one is working. The overview's tab shows them for every workspace.
-  Nothing else, to keep it quiet. A workspace's × sits at its tab's right edge, away from its
-  name, so it isn't clicked by mistake.
+  tabs: equal widths across it, down to 140 pixels each. A number counts the runs that need
+  you; a green dot means one finished since you last looked; a blue dot means one is working.
+  The overview's tab shows them for every workspace. Nothing else, to keep it quiet. A
+  workspace's × sits at its tab's right edge, away from its name, so it isn't clicked by
+  mistake. They scroll and move as the run's tabs do; the overview's tab stays first and in
+  place, as does the "+".
 - **The overview** is the first tab: every run in every workspace, sorted into needs you,
   done, working and idle.
 - **The run strip** under the workspace tabs: each run's state and branch. A workspace with one
-  run has no strip.
+  run has no strip. Its runs scroll and move as the run's tabs do; the "+" stays put after them.
 - **The run's tabs:** the files tab, first, then terminals, browser pages, and files opened in
   a tab of their own. Each but the files tab closes from its ×, shown on the selected tab and the one under the mouse, from a
   middle click, or from its menu, which a right click opens. Any of them renames from a double
   click or its menu; Enter keeps the name, Esc drops it, and an empty name goes back to the
   tab's own title. The name is edited in a field within the tab's width, where a long name
-  scrolls rather than being cut short. Any of them moves by dragging it onto another, whose place it takes; the
-  files tab stays first. Tabs that don't fit scroll sideways, each keeping its title (cut short
-  past 220 pixels), and the one shown is scrolled into view; the "+" and the run's controls
+  scrolls rather than being cut short. Any of them moves by dragging, as in Chrome: it follows
+  the mouse along the row only, at the row's height, and the others slide aside, in about
+  150 ms and easing out, as it passes their middles; let go, it settles into its place. A press
+  that moves less than 4 pixels is a click. The files tab stays first. Tabs that don't fit
+  scroll sideways, each keeping its title (cut short past 220 pixels), and the one shown is scrolled into view; the "+" and the run's controls
   stay put. A thin scrollbar along the row's bottom, as in VS Code, shows while the mouse is
   over the tabs and some are out of sight, and its thumb drags; a tab dragged to an end scrolls
   the row that way.
+- **Every row of tabs works alike:** the workspace tabs, the run strip and the run's tabs all
+  scroll sideways when they don't fit, by the wheel, a touchpad or the thin scrollbar's thumb;
+  keep the one shown in view; keep their fixed items in place (the overview's tab, the files
+  tab, the "+" and the run's controls); and move by dragging, as above. The order of
+  workspaces, runs and tabs is kept across a restart.
 - **The agent sidebar** on the right of every tab, collapsible, and resized by dragging its
   edge. Its ⇤ widens it to fill the run, the tabs hidden until its ⇥ or a tab's keys bring them
   back. The agent is not a tab.
@@ -1570,6 +1579,8 @@ one 908-byte version from January 2021, a library only, with no command and no r
 | 2026-12-20 | No signing for now: the macOS release is `Ridgerunner.app` signed ad hoc, in a tarball, installed with `curl` from Terminal, as a work Mac blocks an unsigned app downloaded in a browser. Developer ID signing and notarization may come later. The user's decision |
 | 2026-12-21 | Opening the run's chip panel looks up its pull request at once, beside the once-a-minute look, so the panel's checks and review are current; asked for by the user |
 | 2026-12-21 | `ridged` answers a git or gh read once at a time for each connection: the same read asked again while it's being answered runs once more after it, however often it was asked meanwhile, rather than a thread a request. In place of each request getting a thread of its own, which piled up until `ridged` ran out of files. The user's decision |
+| 2026-12-21 | Every row of tabs scrolls and reorders as a run's tab row does: the workspace tabs and the run strip scroll sideways, with the thin scrollbar, keep the one shown in view, keep their fixed items in place (the overview's tab first, the "+") and move by dragging. The order of workspaces and runs is kept across a restart, as a run's tabs' is. The run strip couldn't be scrolled, and neither it nor the workspace tabs could be reordered |
+| 2026-12-21 | A dragged tab moves only along its row, at the row's height, the others sliding aside with a short animation as it passes their middles, and it settles into its place when let go, as in Chrome. In place of dragging a preview under the mouse onto another tab, whose place it took |
 
 ## References
 
