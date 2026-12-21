@@ -250,19 +250,33 @@ impl Root {
         wanted: &Wanted,
         cx: &mut Context<Self>,
     ) {
-        let removing = Removing {
-            worktree: wanted.remove_worktree,
-            branch: (wanted.delete_branch)
-                .then(|| closing.branch.clone().map(|b| (b, wanted.force)))
-                .flatten(),
-        };
+        let stack = (wanted.delete_branch)
+            .then(|| {
+                let host = self
+                    .workspaces
+                    .iter()
+                    .find(|w| w.id == closing.ws)?
+                    .host
+                    .read(cx);
+                Some(close_plan::run_branches(None, host.stack(&closing.path)))
+            })
+            .flatten()
+            .unwrap_or_default();
+        let removing = removing_for_agent(&closing, wanted, stack);
         if closing.own {
             let mut text = format!("Closing your run, in {}", closing.path);
             if removing.worktree {
                 text.push_str(", and removing its worktree");
             }
-            if let Some((branch, _)) = &removing.branch {
-                text.push_str(&format!(" and deleting its branch {branch}"));
+            if let Some((own, others)) = removing.branches.split_first() {
+                text.push_str(&format!(" and deleting its branch {}", own.name));
+                if !others.is_empty() {
+                    let names: Vec<&str> = others.iter().map(|d| d.name.as_str()).collect();
+                    text.push_str(&format!(
+                        ", and its stack's other branches that are merged, of {}",
+                        names.join(", ")
+                    ));
+                }
             }
             text.push_str(
                 ". Your session ends with it, so this is your last answer: \
@@ -307,7 +321,7 @@ impl Root {
             ws.pending.retain(|p| p.id != closing.id);
             let (host, checkout) = (ws.host.clone(), ws.path.clone());
             match removing.worktree {
-                true => self.remove_worktree(&host, &checkout, closing.path, None, done, cx),
+                true => self.clear_away(&host, &checkout, Some(closing.path), vec![], done, cx),
                 false => {
                     if let Some(done) = done {
                         cx.defer(|cx| done(Ok("Closed the run.".into()), cx));
@@ -317,6 +331,35 @@ impl Root {
         }
         self.save(cx);
         cx.notify();
+    }
+}
+
+/// What goes with the run `close_run` closes: its worktree if asked, and
+/// with `delete_branch` its branch, refused unless merged or forced, then
+/// the other branches of its stack (`stack`, any order), each only if it's
+/// merged, without a word in the notice when it's kept.
+fn removing_for_agent(closing: &ToClose, wanted: &Wanted, stack: Vec<String>) -> Removing {
+    let mut branches = Vec::new();
+    if let (true, Some(own)) = (wanted.delete_branch, &closing.branch) {
+        branches.push(close_plan::Deleting {
+            name: own.clone(),
+            force: wanted.force,
+            tell: true,
+        });
+        branches.extend(
+            stack
+                .into_iter()
+                .filter(|b| b != own)
+                .map(|name| close_plan::Deleting {
+                    name,
+                    force: false,
+                    tell: false,
+                }),
+        );
+    }
+    Removing {
+        worktree: wanted.remove_worktree,
+        branches,
     }
 }
 
@@ -473,6 +516,43 @@ mod tests {
         assert_eq!(find("feat/x"), Some(1));
         assert_eq!(find("fix/b"), Some(0));
         assert_eq!(find("main"), None);
+    }
+
+    #[test]
+    fn delete_branch_takes_the_stack_s_merged_branches_but_forces_only_the_run_s_own() {
+        let closing = ToClose {
+            ws: 1,
+            id: 2,
+            path: "/w/b".into(),
+            open: true,
+            own: false,
+            branch: Some("b".into()),
+        };
+        let wanted = Wanted {
+            run: None,
+            remove_worktree: true,
+            delete_branch: true,
+            force: true,
+        };
+        let stack = vec!["c".to_string(), "b".into(), "a".into()];
+        let removing = removing_for_agent(&closing, &wanted, stack.clone());
+        assert!(removing.worktree);
+        let got: Vec<(&str, bool, bool)> = (removing.branches.iter())
+            .map(|d| (d.name.as_str(), d.force, d.tell))
+            .collect();
+        assert_eq!(
+            got,
+            [("b", true, true), ("c", false, false), ("a", false, false)]
+        );
+        let only_worktree = Wanted {
+            delete_branch: false,
+            ..wanted
+        };
+        assert!(
+            removing_for_agent(&closing, &only_worktree, stack)
+                .branches
+                .is_empty()
+        );
     }
 
     #[test]

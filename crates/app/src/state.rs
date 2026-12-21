@@ -20,9 +20,10 @@ pub struct State {
     /// Places added before, most recent first, as typed in the field.
     #[serde(default)]
     pub recent: Vec<String>,
-    /// What closing a run does with its worktree, when remembered.
+    /// Close a run without asking when everything that can go is safe to:
+    /// its worktree clean, its branches merged.
     #[serde(default)]
-    pub close_worktree: Option<WorktreeClose>,
+    pub close_quietly: bool,
     /// How far the agent's tools reach into the workspace's runs.
     #[serde(default)]
     pub agent_runs: AgentRuns,
@@ -54,17 +55,6 @@ pub struct State {
     pub default_agent: Option<crate::workspace::AgentKind>,
 }
 
-/// What closing a run does with its worktree, when the answer is
-/// remembered.
-#[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Debug)]
-#[serde(rename_all = "snake_case")]
-pub enum WorktreeClose {
-    Keep,
-    Remove,
-    /// Removes it, and deletes its branch when that's merged.
-    RemoveWithBranch,
-}
-
 /// What the agent may do to the workspace's runs, through `start_run` and
 /// `close_run`: Claude Code asks before each call either way.
 #[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Debug, Default)]
@@ -83,7 +73,7 @@ impl Default for State {
             workspaces: Vec::new(),
             active: 0,
             recent: Vec::new(),
-            close_worktree: None,
+            close_quietly: false,
             agent_runs: AgentRuns::default(),
             sounds: true,
             theme: Pair::House,
@@ -618,7 +608,7 @@ mod tests {
             assert_eq!(state.theme, Pair::House);
             assert_eq!(state.appearance, Appearance::System);
             assert_eq!(state.container, Credentials::default());
-            assert_eq!(state.close_worktree, None);
+            assert!(!state.close_quietly);
             assert_eq!(state.agent_runs, AgentRuns::StartAndClose);
             assert_eq!(state.agent, AgentPane::Sidebar);
         }

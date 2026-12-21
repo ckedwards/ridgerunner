@@ -227,7 +227,7 @@ General:
 - **Scrollback:** 5,000, 10,000, 50,000 or 100,000 lines, for terminals opened after.
 - **New containers get:** the shared Claude Code sign-in, the SSH agent, `gh`'s sign-in; the
   new-run dialog's second page starts from these.
-- **Closing a run's worktree:** Ask, Keep, Remove or Remove + branch.
+- **Closing a run:** "Don't ask when it's all merged and clean", a box, off to begin with.
 - **Runs by the agent:** Off, Start, or Start and close: what the agent may do to its
   workspace's runs through `start_run` and `close_run`. Start and close to begin with.
 
@@ -302,22 +302,36 @@ A run closes from the "×" on its place in the run strip, or, with one run and s
 
 - **What ends:** the run's agent and terminals, and its container, unless another run shares
   it, as the runs in a devcontainer workspace's checkout do.
-- **The worktree:** the app asks whether to keep it or remove it, showing how many uncommitted
-  changes it has. Keeping is the default; removing takes the changes with it. A container is
-  removed before its worktree, as it holds the folder.
-- **The branch:** with removing, a box deletes the worktree's local branch too, once the
-  worktree is gone. Each branch shows whether it's merged: into the trunk, its local copy or
-  the remote's, or by its pull request, merged on GitHub with the branch at the same commit,
-  as a squash merge leaves it. A merged branch is deleted; one that isn't is kept, with how
-  many of its commits are in no copy of the trunk, unless "Delete them anyway" is ticked too.
-  A branch already gone, deleted outside the app, counts as deleted.
+- **What can go, ticked when it's safe:** the dialog lists, top to bottom, the run's worktree
+  with how many uncommitted changes it has, then each of its branches from the top of its
+  stack down: every branch of the run's stack, not only the one checked out, as a run walks
+  its stack. Removing the worktree starts ticked when it has no uncommitted changes, and a
+  branch when it's merged into the default branch: into its local copy or the remote's, or
+  by its pull request, merged on GitHub with the branch at the same commit, as a squash merge
+  leaves it. What isn't safe starts unticked, with why beside it: the worktree's change
+  count, or how many of a branch's commits are in no copy of the trunk, or that it couldn't
+  be checked. Ticking it by hand deletes it anyway. Nothing is ticked while it's still being
+  counted or checked.
+- **What stays:** a branch checked out in another worktree is listed without a box, with
+  which; the branch checked out in the run's worktree goes only with the worktree. The run
+  in the workspace's checkout isn't a worktree, so nothing is removed: its stack's other
+  branches are offered, ticked when merged, and the branch it's on isn't listed. A branch
+  already gone, deleted outside the app, isn't listed, and one gone by the time the close
+  deletes it counts as deleted.
+- **Two buttons:** "Close and delete selected", which Enter presses, closes the run and
+  deletes what's ticked, the container before the worktree, as it holds the folder, and the
+  branches after; "Close, delete nothing" closes it and keeps the worktree and every branch.
+  Esc cancels. ↑ and ↓ move through the list and Space ticks.
+- **A whole workspace** lists each run's worktree and branches the same way, a branch once,
+  under the run that has it checked out.
 - **The notice:** a close that does what the user chose says nothing. The window's notice
   speaks only of what wasn't done: a branch kept, with why, and a container or worktree that
   couldn't be removed, with git's or the engine's error.
-- **Remember this decision:** a box in the same dialog, so later closes don't ask. A remembered
-  removal still asks when a worktree has uncommitted changes; a remembered Remove + branch
-  keeps a branch that isn't merged, and the notice says so, as it's not what was chosen. Settings show the answer as
-  "Closing a run's worktree: Ask, Keep, Remove or Remove + branch", and can change it.
+- **Don't ask when it's all merged and clean:** a box in the same dialog, and the setting
+  "Closing a run" in Settings. With it, a close where everything listed is safe (every
+  worktree clean, every branch merged, and no unsaved edits) closes and deletes it all
+  without asking; otherwise the dialog shows, as it does when the checks take more than a
+  few seconds. Nothing is drawn while they run.
 - **Closing the last workspace** opens the add-workspace dialog, as at a first launch.
 
 ### The agent
@@ -743,9 +757,10 @@ own agent.
 
 - **A tool, `close_run`,** in `ridged mcp`, which closes a run of the agent's workspace, any of
   them, its own among them, and never one in another workspace. It takes `run`, the run's
-  folder, name or branch, by default the agent's own; `remove_worktree`; `delete_branch`, which needs
-  `remove_worktree`, as git won't delete a branch checked out in a worktree that stays; and
-  `force`.
+  folder, name or branch, by default the agent's own; `remove_worktree`; `delete_branch`, which
+  needs `remove_worktree`, as git won't delete a branch checked out in a worktree that stays,
+  and deletes the run's branch and its stack's other branches that are merged, as the close
+  dialog starts with them ticked; and `force`.
 - **A tool, `runs`,** lists the workspace's runs for it: each one's folder, name, branch, whether
   it's a worktree or the checkout, what its agent is doing and its pull request, and what the
   setting lets the agent do.
@@ -1625,6 +1640,11 @@ one 908-byte version from January 2021, a library only, with no command and no r
 | 2026-12-21 | The app doesn't copy the frames of a page off screen, and copies the newest when the page is shown. A page the agent is using is drawn by Ladybird even off screen, and copying its frames cost the app 15% of a core for an animated page at 1920 × 1080. The user's decision |
 | 2026-12-21 | A run is named once, with the branch it started on, and keeps that name as its branch changes; the run strip, the overview and the agent's `runs` show it. In place of the label following the run's branch, which the user found confusing as it changed whenever the run walked its stack or the agent switched branches. The user's decision |
 | 2026-12-21 | The user can rename a run, from a double click on its place in the run strip, as a tab renames; an empty name goes back to the one it started with. The user's decision |
+| 2026-12-21 | The close dialog starts from what's safe: removing the worktree is ticked when it has no uncommitted changes, and each branch of the run's stack, every one and not only the one checked out, when it's merged into the default branch. What isn't safe starts unticked with why, its change count or its commits in no copy of the trunk, and ticking it deletes it anyway. In place of keeping the worktree being the default, one box deleting the worktree's one branch, and "Delete them anyway". The user's decision |
+| 2026-12-21 | The close dialog has two buttons, "Close and delete selected" and "Close, delete nothing", with Esc to cancel, in place of a Keep or Remove choice and a Close button. The user's decision |
+| 2026-12-21 | The only remembered answer is "Don't ask when it's all merged and clean", a box in the dialog and the setting "Closing a run": with it, a close where every worktree is clean, every branch merged and no edit unsaved deletes it all without asking, and anything else asks. In place of "Remember this decision" and the setting's Ask, Keep, Remove or Remove + branch; there's no remembered Keep or Remove. The user's decision |
+| 2026-12-21 | The run in the workspace's checkout, which has no worktree to remove, offers its stack's other branches in the close dialog, ticked when merged; the branch it's on stays and isn't listed. A close without asking that's still checking after a few seconds, as `gh` can be slow, asks after all |
+| 2026-12-21 | The agent's `close_run` with `delete_branch` deletes the run's stack's other branches that are merged too, as the dialog starts with them ticked; `force` still forces only the run's own branch. In place of `delete_branch` deleting only the branch checked out |
 
 ## References
 
