@@ -573,3 +573,15 @@ Built by `.github/workflows/release.yml`; tried only as far as CI builds them.
 - [ ] **A Linux tarball unpacked anywhere** runs as `./ridgerunner/bin/ridge`, finding its
       `ridged` and Ladybird beside it, on x86_64 and on aarch64.
 - [ ] **Ladybird built for a baseline CPU** runs on an older x86_64 machine without AVX-512.
+
+## The link to a big worktree on a Mac
+
+`ridged` now sets up a watch, writes to a terminal and lists folders off the loop that answers
+the app's pings, and adds a worktree's folders to the watch in one batch. Tests show a ping
+answered during a slow watch and a stuck terminal, on Linux; the Mac's FSEvents, where adding
+folders one at a time was slow, is untried.
+
+- [ ] **On a Mac, in the large work repository,** "Can't reach local, trying again" no longer
+      flashes under the workspace tabs, while the workspace opens or after.
+- [ ] **Changes still show there:** an edit, a new file in a new folder, and a commit reach
+      the files tab.
