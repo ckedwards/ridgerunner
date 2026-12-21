@@ -891,7 +891,8 @@ checks and, for a stack, its place in the stack.
 - **What the app adds:** it finds the pull request for the run's branch, shows its review
   and check state on the run, and opens it with one action. It looks when the run is shown, at
   most once a minute, through `gh pr view` on the run's host, and at once when the folder's
-  branch changes, as after a checkout, which moves `HEAD`; one branch's pull request isn't
+  branch changes, as after a checkout, which moves `HEAD`, or when the run's chip opens its
+  panel, unless a look is already waiting for its answer; one branch's pull request isn't
   shown on another. The run's chip, at the end of its tab row, shows the number, draft,
   merged or closed, the review decision, and the checks: ✓ all passed, ✗ how many failed, ●
   how many are still running. A pull request's number in the chip's panel opens its page in a
@@ -1563,6 +1564,7 @@ one 908-byte version from January 2021, a library only, with no command and no r
 | 2026-12-20 | An added file, untracked ones among them, is always shown as itself in the editor, in Changes as in All files, with no "Diff" switch, as a deleted one is always its diff: an added file's diff is all additions, and the file itself has syntax highlighting. The gutter marks its lines added. In place of an added file being its diff in Changes, as a modified one is |
 | 2026-12-20 | Releases are built for Linux x86_64, Linux aarch64 and macOS arm64; Windows stays maybe later. The user's decision |
 | 2026-12-20 | No signing for now: the macOS release is `Ridgerunner.app` signed ad hoc, in a tarball, installed with `curl` from Terminal, as a work Mac blocks an unsigned app downloaded in a browser. Developer ID signing and notarization may come later. The user's decision |
+| 2026-12-21 | Opening the run's chip panel looks up its pull request at once, beside the once-a-minute look, so the panel's checks and review are current; asked for by the user |
 
 ## References
 
