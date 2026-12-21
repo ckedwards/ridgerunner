@@ -1,7 +1,7 @@
 #!/bin/sh
 # Builds and runs this checkout's app apart from any other Ridgerunner on the
-# machine, such as the one scripts/install.sh put in ~/.local or another
-# worktree's: `scripts/dev.sh`, or `scripts/dev.sh ~/code/app`.
+# machine, such as the one scripts/install-from-source.sh put in ~/.local or
+# another worktree's: `scripts/dev.sh`, or `scripts/dev.sh ~/code/app`.
 #
 # Each checkout gets, in target/dev/:
 #   state/   its own state file, so its workspaces and settings aren't yours

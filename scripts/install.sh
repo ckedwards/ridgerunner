@@ -1,7 +1,7 @@
 #!/bin/sh
 # Installs or updates Ridgerunner from its latest GitHub release:
 #
-#   curl -fsSL https://raw.githubusercontent.com/ckedwards/ridgerunner/master/scripts/get.sh | sh
+#   curl -fsSL https://raw.githubusercontent.com/ckedwards/ridgerunner/master/scripts/install.sh | sh
 #
 # It downloads the release for this machine (macOS on Apple silicon, Linux
 # x86_64 or aarch64), checks it against the release's SHA256SUMS, and puts
