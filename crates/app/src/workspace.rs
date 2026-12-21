@@ -933,6 +933,12 @@ impl Workspace {
         self.runs.get(self.active_run)
     }
 
+    /// The run after the one shown, or before it, wrapping around: none
+    /// with only one run.
+    pub fn neighbor_run(&self, forward: bool) -> Option<usize> {
+        neighbor(self.active_run, self.runs.len(), forward)
+    }
+
     /// Points the run with `id` at the worktree at `worktree`, where its
     /// agent went: its files tab, with no files open, as they were the
     /// other worktree's, its branch and pull request. Not while a file it has open has
@@ -1661,6 +1667,20 @@ pub(crate) fn end_moves(index: usize, count: usize) -> (Option<usize>, Option<us
     (front, back)
 }
 
+/// The item after `current` of `len`, or before it, wrapping around: none
+/// when there's no other to go to.
+fn neighbor(current: usize, len: usize, forward: bool) -> Option<usize> {
+    if len < 2 {
+        return None;
+    }
+    let current = current.min(len - 1);
+    Some(if forward {
+        (current + 1) % len
+    } else {
+        (current + len - 1) % len
+    })
+}
+
 /// Where the item at `index` ends up when the one at `from` moves to `to`.
 pub(crate) fn moved(index: usize, from: usize, to: usize) -> usize {
     if index == from {
@@ -1791,6 +1811,19 @@ mod tests {
         assert!(!ask_pull_request(Some(&waiting), Some("a"), true, soon));
         assert!(!ask_pull_request(Some(&waiting), Some("a"), false, soon));
         assert!(ask_pull_request(Some(&waiting), Some("a"), false, later));
+    }
+
+    #[test]
+    fn the_run_keys_wrap_around_and_need_another_run() {
+        assert_eq!(neighbor(0, 3, true), Some(1));
+        assert_eq!(neighbor(2, 3, true), Some(0));
+        assert_eq!(neighbor(0, 3, false), Some(2));
+        assert_eq!(neighbor(1, 3, false), Some(0));
+        assert_eq!(neighbor(0, 2, true), Some(1));
+        assert_eq!(neighbor(1, 2, true), Some(0));
+        assert_eq!(neighbor(0, 1, true), None);
+        assert_eq!(neighbor(0, 1, false), None);
+        assert_eq!(neighbor(0, 0, true), None);
     }
 
     #[test]

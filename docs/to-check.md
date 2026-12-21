@@ -331,6 +331,17 @@ has no pointer, so a real mouse and touchpad are untried.
 - [ ] **The order after a restart:** reorder workspaces, a workspace's runs and a run's tabs,
       quit and start the app again; all three come back as left.
 
+## Moving between runs
+
+A test checked the wrapping; the keys themselves are untried.
+
+- [ ] **Ctrl+Shift+PageDown** goes to the workspace's next run and **Ctrl+Shift+PageUp** to the
+      one before, from the last back to the first and the other way, as a click in the run
+      strip does, with the run's tab focused.
+- [ ] **In a terminal running a full-screen program** (vim, less, htop, Claude Code), the keys
+      still change runs, and the program doesn't get them.
+- [ ] **With one run,** and **in the overview,** they do nothing.
+
 ## The files tab
 
 Built and type-checked, with tests for the gutter's marks and the state file; nothing of it was
