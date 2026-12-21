@@ -782,3 +782,17 @@ branch name breaks in the tooltip. The hovering itself is untried.
 - [ ] **Rows still work under it:** a click on a stack panel row moves along the stack, a click
       on its `#number` opens the pull request, the files tree's and open files' rows open and
       close as before, with their hover color, and tabs still show, drag and close.
+
+## Shells reaped when they exit
+
+`ridged` now reaps a terminal's shell as soon as it exits, rather than when the last process
+holding the terminal lets it go, as a job started with `&` does. A test shows it on Linux; a
+day of use, and the Mac, are untried.
+
+- [ ] **After a day of use,** the installed app's `ridged` has no zombie children:
+      `for p in $(pgrep -f 'ridged-[0-9a-f]+ serve$'); do ps --ppid $p -o stat= | grep -c Z; done`
+      prints only 0s. On a Mac, where `ps` has no `--ppid`, the same with
+      `ps -A -o ppid=,stat= | awk -v p=$p '$1 == p && $2 ~ /Z/' | wc -l`.
+- [ ] **Closing a terminal whose shell has exited** still ends what it left running: in a
+      terminal, `sleep 1000 &` then `exit`, close the tab, and `pgrep -f 'sleep 1000'` finds
+      nothing.
