@@ -1,12 +1,16 @@
 #!/usr/bin/env python3
 """Builds zgx's Ladybird host with Ladybird at its pinned release, unmodified, and installs them.
 
-  build.py [--print-install-dir] [--build] [--jobs N]
+  build.py [--print-install-dir] [--build | --skip-attestation] [--jobs N]
   build.py --print-install-name     the install's folder name, for a cache key; builds nothing
 
-CI publishes each install it builds to GitHub's container registry (.github/workflows/ladybird.yml), named by its
+CI publishes each install master builds to GitHub's container registry (.github/workflows/ladybird.yml), named by its
 platform and its name here, which changes with Ladybird's release and the host's source. When the one this checkout
-names is there, it's downloaded, checked against its digest, and unpacked rather than built; --build builds it anyway.
+names is there, it's downloaded, checked against its digest and against its attestation, and unpacked rather than
+built; --build builds it anyway. The attestation has to say master's run of ladybird.yml built this platform's
+archive, since a pull request's run could push one too; one that doesn't verify counts as missing, and is built.
+`gh attestation verify` checks it, with the attestation downloaded here, so gh needn't be signed in. Without gh it
+stops before downloading: install gh, or pass --build, or --skip-attestation to trust the registry's digest alone.
 
 Everything goes under the cache (ZGX_LADYBIRD_CACHE, else ~/.cache/zgx-ladybird or ~/Library/Caches/zgx-ladybird):
 Ladybird's source at its commit, vcpkg at the baseline Ladybird's manifest names, the build, and the install, which a
@@ -43,9 +47,12 @@ RELEASE = "2026.51.1"
 COMMIT = "e73588885f7352287e4211c1596f8a8283cd9472"
 REPOSITORY = "https://github.com/LadybirdBrowser/ladybird.git"
 VCPKG_REPOSITORY = "https://github.com/microsoft/vcpkg.git"
-# where CI publishes the installs it builds
+# where CI publishes the installs it builds, and what has to have attested one
 REGISTRY = "https://ghcr.io"
 REGISTRY_REPOSITORY = "ckedwards/ridgerunner-ladybird"
+SOURCE_REPOSITORY = "ckedwards/ridgerunner"
+SIGNER_WORKFLOW = f"{SOURCE_REPOSITORY}/.github/workflows/ladybird.yml"
+SIGNER_REF = "refs/heads/master"
 
 
 def log(message):
@@ -112,10 +119,54 @@ def release_platform():
     return f"{'macos' if platform.system() == 'Darwin' else 'linux'}-{arch}"
 
 
-def fetch(install: Path) -> bool:
-    """Puts the install CI built for this platform in place, if it published one; says whether it did."""
+def attested(archive: Path, digest: str, get) -> bool:
+    """Whether master's run of ladybird.yml attested the archive, under its name; logs why not."""
+    try:
+        # anonymous, as the repository is public: 60 an hour from one address
+        with get(f"https://api.github.com/repos/{SOURCE_REPOSITORY}/attestations/{digest}") as response:
+            bundles = [entry["bundle"] for entry in json.load(response).get("attestations", [])]
+    except urllib.error.HTTPError as error:
+        if error.code == 404:
+            bundles = []
+        else:
+            sys.exit(f"zgx-ladybird-sys: couldn't get {archive.name}'s attestation from GitHub ({error.code}); "
+                     "try again later, or pass --build to build it")
+    except (urllib.error.URLError, OSError, KeyError, ValueError) as error:
+        sys.exit(f"zgx-ladybird-sys: couldn't get {archive.name}'s attestation from GitHub ({error}); "
+                 "try again later, or pass --build to build it")
+    if not bundles:
+        log(f"{archive.name} has no attestation")
+        return False
+    bundle_file = archive.with_name("attestations.jsonl")
+    bundle_file.write_text("".join(json.dumps(bundle) + "\n" for bundle in bundles))
+    result = subprocess.run(
+        ["gh", "attestation", "verify", archive, "--bundle", bundle_file, "--repo", SOURCE_REPOSITORY,
+         "--signer-workflow", SIGNER_WORKFLOW, "--source-ref", SIGNER_REF, "--deny-self-hosted-runners",
+         "--format", "json"], capture_output=True, text=True)
+    if result.returncode != 0:
+        log(f"{archive.name} wasn't attested by {SIGNER_WORKFLOW} on {SIGNER_REF}: {result.stderr.strip()}")
+        return False
+    names = {
+        subject.get("name")
+        for verified in json.loads(result.stdout)
+        for subject in verified["verificationResult"]["statement"]["subject"]
+        if f"sha256:{subject.get('digest', {}).get('sha256')}" == digest
+    }
+    if archive.name not in names:
+        log(f"{archive.name} was attested as {', '.join(sorted(map(str, names)))}, not as itself")
+        return False
+    return True
+
+
+def fetch(install: Path, skip_attestation=False) -> bool:
+    """Puts the install CI built for this platform in place, if master published one; says whether it did."""
     name = f"{release_platform()}-{install.name}"
     archive_name = f"ladybird-{release_platform()}.tar.gz"
+    if not skip_attestation and not shutil.which("gh"):
+        sys.exit("zgx-ladybird-sys: checking CI's Ladybird install needs gh (https://cli.github.com), "
+                 "which isn't on PATH. Install it and run this again, or pass --build to build the install "
+                 "from source (an hour or two), or --skip-attestation to use CI's checked only against the "
+                 "registry's digest")
 
     def get(url, token=None, accept=None):
         request = urllib.request.Request(url)
@@ -160,6 +211,11 @@ def fetch(install: Path) -> bool:
                 out.write(chunk)
         if f"sha256:{sha256.hexdigest()}" != digest:
             sys.exit(f"zgx-ladybird-sys: {archive_name} from {REGISTRY} doesn't match its digest {digest}")
+        if skip_attestation:
+            log(f"not checking {archive_name}'s attestation (--skip-attestation)")
+        elif not attested(archive, digest, get):
+            log(f"not using the published install {name}: building it")
+            return False
         unpacked = Path(work) / "unpacked"
         with tarfile.open(archive) as tar:
             tar.extractall(unpacked, filter="data")
@@ -177,6 +233,8 @@ def main():
     parser.add_argument("--print-install-dir", action="store_true")
     parser.add_argument("--print-install-name", action="store_true")
     parser.add_argument("--build", action="store_true", help="build the install, even if CI published it")
+    parser.add_argument("--skip-attestation", action="store_true",
+                        help="use the install CI published without checking its attestation, only its digest")
     parser.add_argument("--jobs", type=int, default=int(os.environ.get("ZGX_LADYBIRD_JOBS", os.cpu_count() or 4)))
     arguments = parser.parse_args()
 
@@ -185,7 +243,7 @@ def main():
         return
     cache = cache_dir()
     install = cache / f"install-{RELEASE}-{host_hash()}"
-    if (install / ".complete").exists() or (not arguments.build and fetch(install)):
+    if (install / ".complete").exists() or (not arguments.build and fetch(install, arguments.skip_attestation)):
         if arguments.print_install_dir:
             print(install)
         return
