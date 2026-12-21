@@ -1096,8 +1096,9 @@ agents, so the rules target those:
 
 ## Releases
 
-A tag `v*` builds the releases on GitHub's runners and publishes them with their checksums:
-Linux x86_64 and aarch64, and macOS on Apple silicon.
+A tag `v*` builds the releases on GitHub's runners and publishes them with their checksums,
+each attested as built by `release.yml` from its tag: Linux x86_64 and aarch64, and macOS on
+Apple silicon. The install script checks the attestation when gh is installed.
 
 - **What one holds:** the app, `ridged` for all three platforms, so any of them reaches a host
   of any other, and the Ladybird install, built for a baseline CPU rather than the runner's.

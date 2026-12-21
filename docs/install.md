@@ -16,6 +16,10 @@ It downloads the release for the machine it runs on, checks it against the relea
 version. To read it before running it, it's
 [`scripts/install.sh`](../scripts/install.sh).
 
+When [gh](https://cli.github.com) is installed, the script also checks the release's
+attestation, and won't install one that doesn't verify; see
+[Checking a release](#checking-a-release).
+
 ## macOS
 
 Ridgerunner needs macOS 14 or later on Apple silicon (M1 or later). Intel Macs have no release.
@@ -127,6 +131,26 @@ rm -rf ~/.local/opt/ridgerunner ~/.local/bin/ridge \
 
 The state is apart, in `~/.local/state/ridgerunner`, with the browser profile in
 `~/.local/share/ridgerunner` and copies of `ridged` in `~/.cache/ridgerunner`.
+
+## Checking a release
+
+`SHA256SUMS` comes from the same release as the tarballs, so it shows only that a download
+arrived whole. Each tarball is also attested: GitHub signs a record that the repository's
+`release.yml` built it, from which tag and commit, on GitHub's own runners. The install script
+checks it when gh is installed; gh needn't be signed in, though signed out the script needs
+`jq` (macOS 15 and later have it). To check a tarball yourself:
+
+```sh
+gh attestation verify ridgerunner-linux-x86_64.tar.gz --repo ckedwards/ridgerunner \
+  --cert-identity-regex '^https://github\.com/ckedwards/ridgerunner/\.github/workflows/release\.yml@refs/tags/v' \
+  --deny-self-hosted-runners
+```
+
+Add `--source-ref refs/tags/v0.1.0` to require that release's tag. gh says which run built it;
+`--format json` gives the whole record.
+
+This shows the tarball came from the repository's release workflow, not that the repository
+can be trusted: anyone who can push a tag to it could make a release.
 
 ## From the repository
 
