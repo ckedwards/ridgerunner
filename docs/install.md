@@ -8,13 +8,13 @@ browser tabs.
 The quickest install, on either system, is the install script, from Terminal:
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/ckedwards/ridgerunner/master/scripts/get.sh | sh
+curl -fsSL https://raw.githubusercontent.com/ckedwards/ridgerunner/master/scripts/install.sh | sh
 ```
 
 It downloads the release for the machine it runs on, checks it against the release's
 `SHA256SUMS`, and puts it in place. Run it again to update; restart the app to use the new
 version. To read it before running it, it's
-[`scripts/get.sh`](../scripts/get.sh).
+[`scripts/install.sh`](../scripts/install.sh).
 
 ## macOS
 
@@ -26,7 +26,7 @@ Ridgerunner needs macOS 14 or later on Apple silicon (M1 or later). Intel Macs h
 2. Run:
 
    ```sh
-   curl -fsSL https://raw.githubusercontent.com/ckedwards/ridgerunner/master/scripts/get.sh | sh
+   curl -fsSL https://raw.githubusercontent.com/ckedwards/ridgerunner/master/scripts/install.sh | sh
    ```
 
 3. Open Ridgerunner from Finder (in your home folder's Applications) or Spotlight, or run
@@ -100,7 +100,7 @@ static, so the hosts and containers the app reaches need nothing installed.
 ### Install
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/ckedwards/ridgerunner/master/scripts/get.sh | sh
+curl -fsSL https://raw.githubusercontent.com/ckedwards/ridgerunner/master/scripts/install.sh | sh
 ```
 
 The script puts the release in `~/.local/opt/ridgerunner`, links `~/.local/bin/ridge` to it,
@@ -130,5 +130,6 @@ The state is apart, in `~/.local/state/ridgerunner`, with the browser profile in
 
 ## From the repository
 
-To run the repository's own build day to day, `scripts/install.sh` builds it and installs it
-in the same place on Linux; see [AGENTS.md](../AGENTS.md) for building and running it.
+To run the repository's own build day to day, `scripts/install-from-source.sh` builds it and
+installs it in the same place on Linux; see [AGENTS.md](../AGENTS.md) for building and running
+it.
