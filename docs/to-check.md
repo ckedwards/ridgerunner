@@ -201,6 +201,23 @@ the tabs weren't seen.
       the name scrolling in it; a click in it moves the cursor without selecting or dragging
       the tab.
 
+## A run's name
+
+Built, with tests for naming once, renaming, the state file and the agent's tools finding a
+run by name; the strip wasn't seen, and the clicks and keys are untried.
+
+- [ ] **Walking a stack leaves the run's label as it was:** in a run of a stack, move up or
+      down it from the chip's panel, or have the agent `git checkout` another branch; the
+      run strip and the overview keep the branch the run started on, and the chip shows the
+      new one.
+- [ ] **Renaming from the strip:** a double click on a run's place opens its name for editing:
+      Enter keeps it, Esc drops it, a click elsewhere keeps it, and an emptied name goes back
+      to the branch the run started on, not the one it's on. A drag doesn't also rename it.
+- [ ] **The name kept after a restart:** a renamed run, and one whose branch changed since it
+      started, show the same names after quitting and starting the app again.
+- [ ] **A run from before names** shows the branch it's on at the first launch with this, and
+      keeps it after.
+
 ## Every row of tabs
 
 The workspace tabs, the run strip and a run's tabs share one implementation. Tests drove a
