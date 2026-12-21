@@ -16,11 +16,18 @@ beside it the shim it starts as its browser (`bin/ladybird`, from `host/shim.cpp
 python3 crates/browser/engine/ladybird/build.py --print-install-dir
 ```
 
-CI builds the install for each release platform and publishes it to GitHub's container
-registry, as `ghcr.io/ckedwards/ridgerunner-ladybird:<platform>-<install name>`
-(`.github/workflows/ladybird.yml`). The name changes with the release and the host's source, so
-when `build.py` finds the one its checkout names there, it downloads that, checks its digest,
-and builds nothing; `--build` builds anyway.
+CI builds the install for each release platform, and a push to master publishes it to GitHub's
+container registry, as `ghcr.io/ckedwards/ridgerunner-ladybird:<platform>-<install name>`
+(`.github/workflows/ladybird.yml`), and attests it. The name changes with the release and the
+host's source, so when `build.py` finds the one its checkout names there, it downloads that,
+checks its digest and its attestation, and builds nothing; `--build` builds anyway.
+
+The attestation has to say master's run of `ladybird.yml` built that platform's archive: a pull
+request's run could push to the registry too, as it runs the workflow its branch has. One that
+doesn't verify counts as missing, and `build.py` builds the install. `gh attestation verify`
+checks it, so `build.py` needs [gh](https://cli.github.com), though not signed in, and stops
+before downloading without it. `--skip-attestation` uses the download checked only against the
+registry's digest.
 
 ## Changes from zgx
 
@@ -29,7 +36,8 @@ In `ladybird/build.py`:
 - **The release:** Ladybird's latest, 2026.51.1, where zgx pins 2026.47.8. To move to a newer
   one, change `RELEASE` and `COMMIT` (the commit the release's tag points to).
 - **The cache:** in `~/.cache/ridgerunner-ladybird` rather than `~/.cache/zgx-ladybird`.
-- **CI's install:** it downloads the install CI published for its name before building one.
+- **CI's install:** it downloads the install CI published for its name before building one,
+  if its attestation says master built it.
 - **A baseline CPU:** it passes `-DLADYBIRD_BASELINE_CPU_TARGET=ON`, so an install built on one
   machine runs on another of its architecture, not only on CPUs like the builder's.
 - **No cpptrace:** it passes `-DCMAKE_DISABLE_FIND_PACKAGE_cpptrace=ON`. Ladybird looks for

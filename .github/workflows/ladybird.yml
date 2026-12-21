@@ -6,19 +6,24 @@
 #   ghcr.io/<owner>/ridgerunner-ladybird:<platform>-<install name>
 #
 # named, as build.py names the install, by Ladybird's release and a hash of
-# the host's source. Any branch, tag or checkout pulls it, and it doesn't
-# expire, so a run whose install is there pulls it and builds nothing; a fork's
-# pull request pulls but can't push. When there's none to pull, two caches
-# speed the build, each kept by platform:
+# the host's source. Only a push to master publishes one, and attests it, so
+# `gh attestation verify ladybird-<platform>.tar.gz -R <owner>/ridgerunner`
+# says which run built it. A run whose install is there pulls it and builds
+# nothing, but only if its attestation says master's run of this workflow
+# built it: a pull request runs this file as its branch has it, with a token
+# that can write packages, so it could push anything under any tag. What
+# doesn't verify counts as missing. A pull request, or a release's tag, that
+# finds none builds its own and keeps it as the artifact, without publishing
+# it: a release then ships what it built from its own tag, and the next push
+# to master that changes the engine publishes it. When there's none to pull,
+# two caches speed the build, each kept by platform:
 #
 #   vcpkg's ports by Ladybird's release: a change to the host rebuilds none
 #   ccache        Ladybird's C++ (it uses ccache when it's there), so a change
 #                 to the host recompiles only what it touches
 #
 # They're saved even when the build fails, and restored from the newest entry
-# when there's no exact one. Each pushed install is attested, so
-# `gh attestation verify ladybird-<platform>.tar.gz -R <owner>/ridgerunner`
-# says which run built it.
+# when there's no exact one.
 name: Ladybird
 
 on:
@@ -79,19 +84,40 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: echo "$GH_TOKEN" | oras login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
+      # accepted only as master's run of this workflow attested it, for this
+      # platform's archive, holding this install
       - name: Pull the install
         id: cached
         env:
           REF: ${{ steps.install.outputs.ref }}
+          NAME: ${{ steps.install.outputs.name }}
+          ARCHIVE: ladybird-${{ matrix.platform }}.tar.gz
+          GH_TOKEN: ${{ github.token }}
         run: |
-          if oras manifest fetch "$REF" >/dev/null 2>&1; then
-            oras pull --output . "$REF"
-            test -f "ladybird-${{ matrix.platform }}.tar.gz"
-            echo "cache-hit=true" >>"$GITHUB_OUTPUT"
-          else
+          if ! oras manifest fetch "$REF" >/dev/null 2>&1; then
             echo "$REF isn't there yet: building it"
+            exit 0
           fi
-
+          if ! oras pull --output . "$REF" || [ ! -f "$ARCHIVE" ]; then
+            echo "::warning::$REF holds no $ARCHIVE: building it"
+            rm -f "$ARCHIVE"
+            exit 0
+          fi
+          digest=$(shasum -a 256 "$ARCHIVE" | cut -d' ' -f1)
+          if ! attested=$(gh attestation verify "$ARCHIVE" --repo "$GITHUB_REPOSITORY" \
+            --signer-workflow "$GITHUB_REPOSITORY/.github/workflows/ladybird.yml" \
+            --source-ref refs/heads/master --deny-self-hosted-runners --format json \
+            --jq ".[].verificationResult.statement.subject[] | select(.digest.sha256 == \"$digest\") | .name"); then
+            echo "::warning::$REF wasn't attested by a push to master: building it"
+          elif ! grep -qxF "$ARCHIVE" <<<"$attested"; then
+            echo "::warning::$REF was attested as $attested, not $ARCHIVE: building it"
+          elif ! tar -tzf "$ARCHIVE" "$NAME/.complete" >/dev/null 2>&1; then
+            echo "::warning::$REF holds no finished $NAME: building it"
+          else
+            echo "cache-hit=true" >>"$GITHUB_OUTPUT"
+            exit 0
+          fi
+          rm -f "$ARCHIVE"
       # Ladybird's build needs room the Linux runners don't leave free
       - name: Make room
         if: steps.cached.outputs.cache-hit != 'true' && runner.os == 'Linux'
@@ -140,7 +166,7 @@ jobs:
         run: |
           mkdir -p "$VCPKG_DEFAULT_BINARY_CACHE"
           ccache --zero-stats
-          python3 crates/browser/engine/ladybird/build.py
+          python3 crates/browser/engine/ladybird/build.py --build
       - name: ccache's hits
         if: always() && steps.cached.outputs.cache-hit != 'true'
         run: ccache --show-stats
@@ -164,11 +190,11 @@ jobs:
       - name: Pack the install
         if: steps.cached.outputs.cache-hit != 'true'
         run: tar -C "$ZGX_LADYBIRD_CACHE" -czf "ladybird-${{ matrix.platform }}.tar.gz" "${{ steps.install.outputs.name }}"
-      # not from a fork's pull request, whose token can't write packages
+      # only from master: what's pulled is checked for this
       - name: Push the install
         if: >-
           steps.cached.outputs.cache-hit != 'true' &&
-          (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
+          github.event_name == 'push' && github.ref == 'refs/heads/master'
         env:
           REF: ${{ steps.install.outputs.ref }}
         run: |
@@ -181,7 +207,7 @@ jobs:
       - name: Attest the install
         if: >-
           steps.cached.outputs.cache-hit != 'true' &&
-          (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
+          github.event_name == 'push' && github.ref == 'refs/heads/master'
         uses: actions/attest-build-provenance@v4.2.2
         with:
           subject-path: ladybird-${{ matrix.platform }}.tar.gz

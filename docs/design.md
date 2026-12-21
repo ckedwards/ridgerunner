@@ -1107,6 +1107,13 @@ Linux x86_64 and aarch64, and macOS on Apple silicon.
   notarized. A browser marks what it downloads as quarantined, and Gatekeeper then refuses an
   app signed so; curl marks nothing, so the Mac's install is from Terminal. A company's binary
   allowlisting (Santa, or Jamf or CrowdStrike rules) can still block it.
+- **Ladybird's install:** a push to master that changes the engine builds it for each platform,
+  publishes it to GitHub's container registry and attests it. A release, CI's other runs and
+  `build.py` use a published install only if its attestation says master's run of
+  `ladybird.yml` built it, and otherwise build their own: a pull request runs the workflow as
+  its branch has it, with a token that can push to the registry, so pull requests never
+  publish. A tag that finds none verified builds its own from the tag and ships it, rather than
+  failing, as the release is built from the tag anyway; only master publishes.
 
 ## Risks, and the order of work
 
@@ -1134,6 +1141,15 @@ view, files and markdown; then getting your attention, and restoring after a res
 editing and settings, the browser comes into the app in slices: page tabs and the run's pull
 request; then markdown through Ladybird; then the agent's browser tools, which complete the
 browser.
+
+Beyond the spikes:
+
+- **Ladybird gets no security updates by itself.** The install is pinned to one release,
+  2026.51.1, a pre-alpha engine, and moves only when someone changes `RELEASE` and `COMMIT` in
+  `build.py`, which costs a build of an hour or two and fixes for LibWebView's changes. The
+  browser tabs sign in to GitHub and load whatever pages a run opens, so a hole fixed upstream
+  stays open in Ridgerunner until the next move, and a release ships whichever engine was
+  pinned when it was tagged.
 
 After 1.0:
 
