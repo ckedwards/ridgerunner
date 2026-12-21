@@ -79,18 +79,18 @@ impl Mapping {
 #[cfg(test)]
 impl Mapping {
     /// A store of `width` × `height` pixels, each `pixel` in Ladybird's
-    /// BGRA with alpha, in memory of its own rather than the host's.
+    /// BGRA with alpha, in a file of its own rather than the host's shared
+    /// memory: a temporary one, deleted once open, as macOS has no memfd.
     pub fn filled(width: u32, height: u32, pixel: [u8; 4]) -> Self {
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let path = std::env::temp_dir().join(format!("store-{}-{n}", std::process::id()));
+        let mut file = std::fs::File::create_new(&path).unwrap();
+        std::fs::remove_file(&path).unwrap();
         let size = (width * height * 4) as usize;
-        // SAFETY: a new descriptor, owned from here on.
-        let fd = unsafe { libc::memfd_create(c"store".as_ptr(), 0) };
-        assert!(fd >= 0, "memfd_create");
-        let fd = unsafe { OwnedFd::from_raw_fd(fd) };
         let bytes: Vec<u8> = pixel.iter().copied().cycle().take(size).collect();
-        std::fs::File::from(fd.try_clone().unwrap())
-            .write_all(&bytes)
-            .unwrap();
-        Self::new(fd, size, width, height, width * 4, 2).unwrap()
+        file.write_all(&bytes).unwrap();
+        Self::new(file.into(), size, width, height, width * 4, 2).unwrap()
     }
 }
 
