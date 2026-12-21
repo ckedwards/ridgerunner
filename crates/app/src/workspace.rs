@@ -1344,15 +1344,24 @@ impl Run {
         if session.exited.is_some() {
             return (RunState::Idle, None);
         }
-        match session.agent {
-            Some((AgentState::Working, at)) => (RunState::Working, Some(at)),
-            Some((AgentState::NeedsYou, at)) => (RunState::NeedsYou, Some(at)),
-            Some((AgentState::Done, at)) if self.seen.is_none_or(|seen| seen < at) => {
-                (RunState::Done, Some(at))
-            }
-            Some((AgentState::Done, at)) => (RunState::Idle, Some(at)),
-            None => (RunState::Idle, None),
+        run_state(session.agent, self.seen)
+    }
+}
+
+/// A run's state from its agent's, and since when, with the run last on
+/// screen at `seen`: done until it's looked at after it finished.
+fn run_state(
+    agent: Option<(AgentState, Instant)>,
+    seen: Option<Instant>,
+) -> (RunState, Option<Instant>) {
+    match agent {
+        Some((AgentState::Working, at)) => (RunState::Working, Some(at)),
+        Some((AgentState::NeedsYou, at)) => (RunState::NeedsYou, Some(at)),
+        Some((AgentState::Done, at)) if seen.is_none_or(|seen| seen < at) => {
+            (RunState::Done, Some(at))
         }
+        Some((AgentState::Done, at)) => (RunState::Idle, Some(at)),
+        None => (RunState::Idle, None),
     }
 }
 
@@ -1421,6 +1430,23 @@ pub(crate) fn moved(index: usize, from: usize, to: usize) -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::time::Duration;
+
+    #[test]
+    fn a_finished_run_once_seen_stays_seen_through_a_repeated_done() {
+        let start = Instant::now();
+        let mut agent = None;
+        AgentState::Done.report(&mut agent, start);
+        assert_eq!(run_state(agent, None).0, RunState::Done);
+        // Looked at, then the agent reports done again.
+        let seen = Some(start + Duration::from_secs(5));
+        AgentState::Done.report(&mut agent, start + Duration::from_secs(10));
+        assert_eq!(run_state(agent, seen), (RunState::Idle, Some(start)));
+        // A new turn that finishes is done again, until looked at.
+        AgentState::Working.report(&mut agent, start + Duration::from_secs(20));
+        AgentState::Done.report(&mut agent, start + Duration::from_secs(30));
+        assert_eq!(run_state(agent, seen).0, RunState::Done);
+    }
 
     #[test]
     fn a_pull_request_is_asked_for_once_a_minute_or_at_once() {

@@ -17,6 +17,11 @@ was wrong, if anything.
       trigger stood in for the key.
 - [ ] **Clicking "N need you ›"** does the same.
 
+## The overview
+
+- [ ] **The Working list holds its order** with several agents working: a run moves only when
+      its state changes, and its time counts from when it started working.
+
 ## Settings
 
 Opened by a test hack; the keys and clicks are untried.

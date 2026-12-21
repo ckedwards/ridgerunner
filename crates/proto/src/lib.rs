@@ -6,6 +6,7 @@
 
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use std::io::{self, Read, Write};
+use std::time::Instant;
 
 /// From the app to `ridged`.
 #[derive(Serialize, Deserialize, Debug, Clone)]
@@ -767,6 +768,20 @@ impl AgentState {
             .into_iter()
             .find(|s| s.word() == word)
     }
+
+    /// Makes it a session's state, `agent`, as reported at `now`, and says
+    /// whether the state changed. The time is when the session entered the
+    /// state: a repeated report of the same state keeps it, as an agent
+    /// reports working at every tool call.
+    pub fn report(self, agent: &mut Option<(Self, Instant)>, now: Instant) -> bool {
+        match agent {
+            Some((state, _)) if *state == self => false,
+            _ => {
+                *agent = Some((self, now));
+                true
+            }
+        }
+    }
 }
 
 /// A folder's entries, folders first, each sorted by name.
@@ -855,6 +870,30 @@ pub fn read_frame<T: DeserializeOwned>(reader: &mut impl Read) -> io::Result<Opt
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::time::Duration;
+
+    #[test]
+    fn a_repeated_state_keeps_when_it_was_entered() {
+        let start = Instant::now();
+        let later = start + Duration::from_secs(30);
+        let mut agent = None;
+        assert!(AgentState::Working.report(&mut agent, start));
+        assert!(!AgentState::Working.report(&mut agent, later));
+        assert_eq!(agent, Some((AgentState::Working, start)));
+    }
+
+    #[test]
+    fn a_change_of_state_starts_its_time_again() {
+        let start = Instant::now();
+        let later = start + Duration::from_secs(30);
+        let mut agent = None;
+        AgentState::Working.report(&mut agent, start);
+        assert!(AgentState::Done.report(&mut agent, later));
+        assert_eq!(agent, Some((AgentState::Done, later)));
+        let again = later + Duration::from_secs(30);
+        assert!(AgentState::Working.report(&mut agent, again));
+        assert_eq!(agent, Some((AgentState::Working, again)));
+    }
 
     #[test]
     fn frames_round_trip() {

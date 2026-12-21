@@ -314,7 +314,7 @@ struct Session {
 #[derive(Default)]
 struct SessionState {
     replay: VecDeque<u8>,
-    /// The agent's last reported state, and when.
+    /// The agent's last reported state, and when it entered it.
     agent: Option<(AgentState, Instant)>,
     /// The agent's conversation, as last reported.
     conversation: Option<String>,
@@ -824,7 +824,7 @@ fn handle(
             if let Some(s) = server.sessions.lock().unwrap().get(&session).cloned() {
                 let mut s = s.state.lock().unwrap();
                 if let Some(state) = state {
-                    s.agent = Some((state, Instant::now()));
+                    state.report(&mut s.agent, Instant::now());
                 }
                 if conversation.is_some() {
                     s.conversation = conversation;

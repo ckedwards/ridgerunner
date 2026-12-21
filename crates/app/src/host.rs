@@ -61,7 +61,8 @@ pub struct Session {
     env: Vec<(String, String)>,
     /// The program ended, with its exit code if it had one.
     pub exited: Option<Option<u32>>,
-    /// The agent's last reported state, and when it was reported.
+    /// The agent's last reported state, and when it entered it: a repeated
+    /// report keeps the time.
     pub agent: Option<(AgentState, Instant)>,
     /// Only attach to it, starting nothing, until it is woken.
     attach_only: bool,
@@ -1092,12 +1093,10 @@ impl Host {
                         self.send(Request::GhStatus { path });
                     }
                 }
-                if let Some(s) = self.sessions.get_mut(&session) {
-                    let before = s.agent.map(|(state, _)| state);
-                    s.agent = Some((state, Instant::now()));
-                    if before != Some(state) {
-                        cx.emit(AgentChanged { session, state });
-                    }
+                if let Some(s) = self.sessions.get_mut(&session)
+                    && state.report(&mut s.agent, Instant::now())
+                {
+                    cx.emit(AgentChanged { session, state });
                 }
             }
             Event::Branches {

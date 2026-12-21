@@ -3050,7 +3050,7 @@ impl Root {
             if group.is_empty() {
                 continue;
             }
-            group.sort_by_key(|row| row.1);
+            overview_order(&mut group);
             let mut list = div()
                 .flex()
                 .flex_col()
@@ -4489,6 +4489,13 @@ fn badges(t: &Theme, attention: Attention) -> Vec<AnyElement> {
 }
 
 /// How long ago, shortly: "now", "4m", "2h", "3d".
+/// An overview group's order: by when each run entered its state, then by
+/// workspace and place in the run strip, so a run stays put while it's in
+/// the state and runs that entered it together never swap.
+fn overview_order(group: &mut [&(RunState, Option<Instant>, usize, usize)]) {
+    group.sort_by_key(|&&(_, since, w, r)| (since, w, r));
+}
+
 fn ago(at: Instant) -> String {
     let secs = at.elapsed().as_secs();
     match secs {
@@ -4615,5 +4622,34 @@ fn follow_link(
                 })
             });
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::Duration;
+
+    #[test]
+    fn an_overview_group_is_by_when_its_runs_entered_the_state() {
+        let start = Instant::now();
+        let at = |secs| Some(start + Duration::from_secs(secs));
+        let w = RunState::Working;
+        // (state, since, workspace, run), in no order, some entered together.
+        let rows = [
+            (w, at(30), 0, 0),
+            (w, at(10), 1, 2),
+            (w, at(10), 1, 0),
+            (w, at(10), 0, 3),
+            (w, at(20), 0, 1),
+        ];
+        let mut group: Vec<_> = rows.iter().collect();
+        overview_order(&mut group);
+        let order: Vec<_> = group.iter().map(|row| (row.2, row.3)).collect();
+        assert_eq!(order, [(0, 3), (1, 0), (1, 2), (0, 1), (0, 0)]);
+        // Whatever order they come in, they come out the same.
+        let mut reversed: Vec<_> = rows.iter().rev().collect();
+        overview_order(&mut reversed);
+        assert_eq!(reversed, group);
     }
 }

@@ -82,7 +82,9 @@ checkpoints, and notes.
   mistake. They scroll and move as the run's tabs do; the overview's tab stays first and in
   place, as does the "+".
 - **The overview** is the first tab: every run in every workspace, sorted into needs you,
-  done, working and idle.
+  done, working and idle. Each group is ordered by when its runs entered that state, then by
+  workspace and run strip, so a run stays put while it's in the state and moves only when its
+  state changes. Its time counts from then too, not from the agent's last report.
 - **The run strip** under the workspace tabs: each run's state and branch. A workspace with one
   run has no strip. Its runs scroll and move as the run's tabs do; the "+" stays put after them.
 - **The run's tabs:** the files tab, first, then terminals, browser pages, and files opened in
@@ -117,7 +119,8 @@ checkpoints, and notes.
   starts Claude Code with hooks of its own (`--settings`, added to the user's hooks), which run
   `ridged hook <state>`: a prompt or a tool means working; a permission prompt, a question
   (`AskUserQuestion`) or a plan to approve means needs you; the end of a turn means done.
-  `ridged` keeps each session's state and its age, so an app that attaches later has them.
+  `ridged` keeps each session's state and when it entered it, so an app that attaches later
+  has them; a repeated report of the same state keeps that time.
 
 ### Getting your attention
 
@@ -1588,6 +1591,7 @@ one 908-byte version from January 2021, a library only, with no command and no r
 | 2026-12-21 | A tab, a workspace's, a run's or a run's own, is shown as the mouse goes down on it, as in Chrome, so the tab dragged is the one shown. In place of showing it on a click, when a drag left the one shown as it was |
 | 2026-12-21 | A press on a tab's × is the ×'s own: it neither shows nor drags the tab |
 | 2026-12-21 | Ctrl+Alt+PageUp and Ctrl+Alt+PageDown move the run's tab shown one place along its row. Not Ctrl+Shift+PageUp and PageDown, as in Chrome, which the shortcuts' pull request (#25) gives to moving between runs. The user's decision |
+| 2026-12-21 | The overview orders each group by when its runs entered the state, ties by workspace and run strip, in place of each run's last report: the user found the Working list jumping, as an agent reports working at every tool call. A repeated report keeps the time, in the app and in `ridged`, so the times shown and done-until-you-look go by it too |
 
 ## References
 
