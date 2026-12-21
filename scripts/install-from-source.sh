@@ -15,7 +15,7 @@
 # resume their conversations in it, and their shells start afresh.
 set -eu
 
-[ "$(uname -s)" = Linux ] || { echo "install.sh: Linux only for now" >&2; exit 1; }
+[ "$(uname -s)" = Linux ] || { echo "install-from-source.sh: Linux only for now" >&2; exit 1; }
 cd "$(git rev-parse --show-toplevel)"
 
 dest=${RIDGERUNNER_HOME:-$HOME/.local/opt/ridgerunner}
@@ -29,7 +29,7 @@ run() { if command -v mise >/dev/null; then mise exec -- "$@"; else "$@"; fi; }
 echo "Building $version…"
 run cargo build --release -p ridgerunner
 ladybird=$(python3 crates/browser/engine/ladybird/build.py --print-install-dir | tail -n 1)
-[ -f "$ladybird/.complete" ] || { echo "install.sh: no Ladybird install at $ladybird" >&2; exit 1; }
+[ -f "$ladybird/.complete" ] || { echo "install-from-source.sh: no Ladybird install at $ladybird" >&2; exit 1; }
 
 # Each file is copied beside its place and moved over it, so an app already
 # running keeps the build it started with.
@@ -58,7 +58,7 @@ ls -dt "$dest"/install-* | tail -n +3 | while read -r old; do rm -rf "$old"; don
 
 cat >"$bin/ridge.new" <<EOF
 #!/bin/sh
-# Ridgerunner $version, installed by scripts/install.sh from $(pwd).
+# Ridgerunner $version, installed by scripts/install-from-source.sh from $(pwd).
 export RIDGED_DIR="$dest/ridged"
 export LADYBIRD_DIR="$dest/$name"
 exec "$dest/ridge" "\$@"
