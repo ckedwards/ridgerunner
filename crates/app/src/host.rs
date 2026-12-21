@@ -97,6 +97,14 @@ pub struct AgentMoved {
 
 impl gpui::EventEmitter<AgentMoved> for Host {}
 
+/// A folder watched with [`Host::watch`] is gone, as when its worktree was
+/// removed; its watchers are dropped.
+pub struct FolderRemoved {
+    pub path: String,
+}
+
+impl gpui::EventEmitter<FolderRemoved> for Host {}
+
 /// An agent's tool, from `ridged mcp` in its session, for the app to
 /// run and answer with [`Host::answer_tool`].
 pub struct ToolCall {
@@ -1281,6 +1289,11 @@ impl Host {
                     }
                 }
                 self.tell_watchers(&root, cx)
+            }
+            Event::Removed { root } => {
+                // Watched again from the start if it's ever asked for again.
+                self.watched.remove(&root);
+                cx.emit(FolderRemoved { path: root });
             }
             event @ (Event::Changes { .. }
             | Event::Children { .. }

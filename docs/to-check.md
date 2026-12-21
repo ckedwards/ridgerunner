@@ -402,6 +402,15 @@ worktree and back, also across a restart. The rest needs clicks, GitHub or a rea
       in a real Claude Code session; a subagent working in another worktree doesn't.
 - [ ] **An unsaved edit** in the run when its agent moves: the run stays, and a notice says
       the agent moved.
+- [ ] **A worktree outside `<repo>.worktrees/`:** in a real Claude Code session, have the
+      agent make one elsewhere (`git worktree add /tmp/… <commit>`) and `cd` into it: the run
+      stays where it is, its tab's branch and files unchanged.
+- [ ] **Back where it began:** with the run moved to another worktree, close that worktree
+      (close the run it belongs to, removing it, or `git worktree remove` it): the run goes
+      back to the worktree it began in, its tab showing that branch and its files, within a
+      second or two, and stays there after a restart.
+- [ ] **Removed while the app was closed:** move the run, close the app, remove the worktree
+      it moved to, and open the app again: the run comes back where it began.
 - [x] **A new shell after the run moved** starts in the run's new worktree, and where the run
       began when that worktree has been removed since, rather than in `/`.
 - [ ] **The agent after a restart,** once its run has moved: its terminal still resumes where

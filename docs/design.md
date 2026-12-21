@@ -1044,8 +1044,18 @@ many worktrees don't move it.
 - **From Claude Code's hooks:** the app's hooks include `CwdChanged`, which fires when a
   command in the main conversation changes its folder, never for a subagent's, and gives the
   new one. `ridged hook` passes it on, and the app moves the run when the new folder is in
-  another worktree of the repository, at that worktree's top. A folder outside every worktree
-  of the repository doesn't move it.
+  another of the workspace's own worktrees, at that worktree's top.
+- **Only into the workspace's own places:** its checkout, and the worktrees in the
+  `<repo>.worktrees/` folder beside it, where the app makes them. A worktree of the repository
+  anywhere else, such as a scratch one an agent makes in `/tmp` to run tests on an old commit,
+  doesn't move the run, nor does a folder outside every worktree. The worktree the run began
+  in counts too, wherever it is, so the run follows its agent back there.
+- **Back where it began when its worktree goes:** when the worktree the run has moved to is
+  removed, by its agent or by closing another run, the run goes back to the worktree it began
+  in, with its files tab, watch and pull request, rather than pointing at a folder that's
+  gone. `ridged` says so when a folder the files tab watches is removed, or isn't there when
+  the watch is asked for, as after a restart. A run that began in the worktree removed is left
+  as it is; one with unsaved edits stays, as when its agent moves, and a notice says so.
 - **Kept with the layout,** so a restart reopens the run on the worktree it had moved to.
 - **The agent's terminal starts where the run began:** Claude Code keeps a conversation by the
   folder it began in, and the agent is resumed there.
@@ -1065,7 +1075,9 @@ many worktrees don't move it.
 - **Not with unsaved edits:** a file the run has open with unsaved edits belongs to the
   worktree it was opened in, so the run stays, and a notice says the agent moved.
 - **Isn't designed yet:** which worktree closing the run asks about once it has moved, the one
-  it was started in or the one it's in, and whether the app's own new worktree is kept.
+  it was started in or the one it's in, and whether the app's own new worktree is kept; and
+  whether a run that began in a worktree outside the workspace's own places, one that existed
+  when it started, follows its agent back there, as it does for now.
 
 ## Editing
 
@@ -1647,6 +1659,7 @@ one 908-byte version from January 2021, a library only, with no command and no r
 | 2026-12-21 | The run in the workspace's checkout, which has no worktree to remove, offers its stack's other branches in the close dialog, ticked when merged; the branch it's on stays and isn't listed. A close without asking that's still checking after a few seconds, as `gh` can be slow, asks after all |
 | 2026-12-21 | The agent's `close_run` with `delete_branch` deletes the run's stack's other branches that are merged too, as the dialog starts with them ticked; `force` still forces only the run's own branch. In place of `delete_branch` deleting only the branch checked out |
 | 2026-12-21 | The close dialog's buttons are "Close and delete", which Enter presses, and "Close only", in place of "Close and delete selected" and "Close, delete nothing", which ran past the dialog's edge: the title asks "Close …?" already, so the labels say only what happens to the worktree and branches. The box is "Don't ask again", in the dialog and in Settings, in place of "Don't ask when it's all merged and clean", and works as before; Settings says beside it that it still asks when something isn't merged or clean. The user's decision: shorter labels and "Don't ask again"; the pair of labels picked from the user's examples |
+| 2026-12-21 | A run follows its agent only into the workspace's own places: its checkout and the worktrees in `<repo>.worktrees/` beside it. A worktree of the repository anywhere else doesn't move it. When the worktree a run has moved to is removed, the run goes back to the worktree it began in, through the same move, so its files tab, watch and pull request follow. Both the user's decisions, after an agent's scratch worktree in `/tmp` took its run along and was then removed, leaving the run on a folder that was gone. Reverses: the run following its agent into any worktree of the repository |
 
 ## References
 

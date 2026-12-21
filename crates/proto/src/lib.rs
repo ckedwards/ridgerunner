@@ -368,6 +368,13 @@ pub enum Event {
         root: String,
         paths: Vec<String>,
     },
+    /// The folder a watch was asked for is gone: removed since, as when its
+    /// worktree is, or not there when asked. Nothing more comes of the
+    /// watch.
+    Removed {
+        /// The folder watched, as asked.
+        root: String,
+    },
     PtyOpened {
         session: String,
         /// It existed already.
