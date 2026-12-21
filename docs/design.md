@@ -1569,6 +1569,7 @@ one 908-byte version from January 2021, a library only, with no command and no r
 | 2026-12-20 | Releases are built for Linux x86_64, Linux aarch64 and macOS arm64; Windows stays maybe later. The user's decision |
 | 2026-12-20 | No signing for now: the macOS release is `Ridgerunner.app` signed ad hoc, in a tarball, installed with `curl` from Terminal, as a work Mac blocks an unsigned app downloaded in a browser. Developer ID signing and notarization may come later. The user's decision |
 | 2026-12-21 | Opening the run's chip panel looks up its pull request at once, beside the once-a-minute look, so the panel's checks and review are current; asked for by the user |
+| 2026-12-21 | `ridged` answers a git or gh read once at a time for each connection: the same read asked again while it's being answered runs once more after it, however often it was asked meanwhile, rather than a thread a request. In place of each request getting a thread of its own, which piled up until `ridged` ran out of files. The user's decision |
 
 ## References
 
