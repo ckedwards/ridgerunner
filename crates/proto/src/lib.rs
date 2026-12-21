@@ -242,6 +242,13 @@ pub enum Request {
         path: String,
         branches: Vec<String>,
     },
+    /// Whether pull request `number`, of `branch` in the repository holding
+    /// `path`, is in a stack on GitHub. Read only: nothing changes here.
+    RemoteStack {
+        path: String,
+        branch: String,
+        number: u64,
+    },
 }
 
 /// `gh` on a host, for a repository: what [`Request::GhStatus`] found.
@@ -267,6 +274,11 @@ pub enum StackMove {
     /// `gh stack init`. Its trunk is `base` if given and there, else the
     /// branch Branch mode compares with.
     Start { base: Option<String>, name: String },
+    /// The stack on GitHub holding the branch checked out, made elsewhere and
+    /// not yet tracked here: its other branches fetched and the stack
+    /// recorded, the worktree left on its branch: `gh stack checkout
+    /// <branch>`.
+    Pull,
 }
 
 /// A shell's worktrees and its run's, by their tops, all of one repository.
@@ -527,6 +539,14 @@ pub enum Event {
     StackPullRequests {
         path: String,
         result: Result<Vec<(String, Option<PullRequest>)>, String>,
+    },
+    /// What [`Request::RemoteStack`] found: the stack's branches from the
+    /// bottom, or none when the pull request is in no stack on GitHub with
+    /// a pull request still to merge.
+    RemoteStack {
+        path: String,
+        branch: String,
+        result: Result<Option<Vec<String>>, String>,
     },
     PtyOutput {
         session: String,

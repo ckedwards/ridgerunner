@@ -271,7 +271,8 @@ It opens a dialog of two pages. The agent can start one too, as in
      a remote's.
    - **A branch that exists:** a new worktree on a local branch in no worktree, or on a
      remote's branch, which gets a local branch of its name tracking it. The remotes are
-     fetched when this is first picked, so a branch just pushed is there.
+     fetched when this is first picked, so a branch just pushed is there. A branch of a
+     stack on GitHub brings the whole stack, as in [Stacks](#stacks).
    - **A worktree that exists:** one of the repository's worktrees that no run has open.
    - **The checkout as it is.**
 
@@ -683,7 +684,8 @@ into a run they started from the "+".
   takes one of three, as the "+" dialog's first page has them: `branch`, a new branch's name,
   with `from`, the branch to start it from, by default the branch of the agent's run;
   `existing_branch`, a branch that exists and is in no worktree, a local one or a remote's as
-  fetched, which gets a local branch tracking it; or `worktree`, the full path of a worktree of
+  fetched, which gets a local branch tracking it, and its whole stack if it's in one on
+  GitHub, as in [Stacks](#stacks); or `worktree`, the full path of a worktree of
   the workspace's repository that no run has open. And `prompt`, the new agent's first message.
   No title: the run strip shows a run's branch.
 - **What it starts:** in the agent's workspace, a run in that worktree, as the "+" dialog makes
@@ -944,6 +946,19 @@ top branch down to the trunk.
   (`gh stack init --base <trunk> <branch> <name>`); its trunk is the one Branch mode compares
   with, and on the trunk itself the new branch is the stack. The agent runs `gh stack` in its
   terminal as it likes, and the app follows wherever it leaves the worktree.
+- **A stack made elsewhere comes whole:** a run on one branch of a stack made on another
+  machine, or by someone else, gets the stack's other branches too, so it can move along
+  it. A new run on a branch that exists, from the "+" dialog or `start_run`, runs
+  `gh stack checkout <branch>` in its worktree once it's made, which asks GitHub for the
+  branch's stack, fetches its branches and records it in `gh stack`'s file, and leaves the
+  worktree on its branch. A branch in no stack, a host without `gh` or `gh stack`, or
+  GitHub out of reach leave the run as it was, without a notice. For a run already open
+  on such a branch, opening the chip's panel asks GitHub whether the branch's pull request
+  is in a stack, read only (`gh api repos/{owner}/{repo}/stacks?pull_request=<n>`); if it
+  is, the panel offers Get the whole stack, the same command, in place of Create stack.
+  Neither runs for a branch `gh stack` already tracks, as a stack's trunk among others,
+  nor for one named by digits alone, which it reads as a number: both would move the
+  worktree to another branch.
 - **One chip for where the run is,** at the end of its tab row: the branch, its place in the
   stack counted from the bottom as GitHub counts it ("2/3"), and its pull request, with an
   amber ⚠ when the branch needs a rebase or gh has a problem. The tab row holds only the
@@ -1592,6 +1607,8 @@ one 908-byte version from January 2021, a library only, with no command and no r
 | 2026-12-21 | A press on a tab's × is the ×'s own: it neither shows nor drags the tab |
 | 2026-12-21 | Ctrl+Alt+PageUp and Ctrl+Alt+PageDown move the run's tab shown one place along its row. Not Ctrl+Shift+PageUp and PageDown, as in Chrome, which the shortcuts' pull request (#25) gives to moving between runs. The user's decision |
 | 2026-12-21 | The overview orders each group by when its runs entered the state, ties by workspace and run strip, in place of each run's last report: the user found the Working list jumping, as an agent reports working at every tool call. A repeated report keeps the time, in the app and in `ridged`, so the times shown and done-until-you-look go by it too |
+| 2026-12-21 | A run on a branch of a stack made elsewhere gets the whole stack: a new run on a branch that exists, from the "+" dialog or `start_run`, runs `gh stack checkout <branch>` in its new worktree, which fetches the stack's other branches and records it locally. A branch in no stack, or no `gh stack`, leaves the run as it was, without a notice. A run is one stack, and a run opened on a stacked pull request had only its one branch. The user's decision |
+| 2026-12-21 | For a run already open on a branch of a stack on GitHub that isn't tracked here, the chip's panel offers Get the whole stack, which runs the same `gh stack checkout`, once a read-only look at GitHub finds the stack. Follows from the user's request above, for runs opened before it, rather than asked for in so many words |
 
 ## References
 

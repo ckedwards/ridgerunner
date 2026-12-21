@@ -121,6 +121,9 @@ pub struct Host {
     /// The `gh stack` stack of each of those folders' branch; `None` for a
     /// branch in no stack.
     stacks: HashMap<String, Option<proto::Stack>>,
+    /// The stack on GitHub of a folder's branch that's in none here, as last
+    /// asked: the branch, and the stack's branches from the bottom.
+    remote_stacks: HashMap<String, (String, Vec<String>)>,
     /// Moves along a stack waiting on their answers, by folder.
     wanted_moves: HashMap<String, Then<Result<(), String>>>,
     /// `gh` on this host, for each folder's repository, as last asked.
@@ -205,6 +208,7 @@ impl Host {
             sessions: HashMap::new(),
             branches: HashMap::new(),
             stacks: HashMap::new(),
+            remote_stacks: HashMap::new(),
             wanted_moves: HashMap::new(),
             gh: HashMap::new(),
             wanted_branches: HashMap::new(),
@@ -400,11 +404,34 @@ impl Host {
             cx.defer(move |cx| then(Err("not connected".into()), cx));
             return;
         }
+        let pull = stack_pull_after(base.as_deref());
         self.send(Request::WorktreeAdd {
             path: path.clone(),
             branch: branch.clone(),
             base,
         });
+        let host = cx.weak_entity();
+        let then = move |result: Result<String, String>, cx: &mut App| {
+            // A branch that exists may be in a stack made elsewhere: its
+            // other branches come with it, or nothing is said.
+            if let (Some(to), Ok(folder)) = (pull, &result) {
+                let folder = folder.clone();
+                let _ = host.update(cx, |host, cx| {
+                    let log = folder.clone();
+                    host.move_in_stack(
+                        folder,
+                        to,
+                        move |result, _| {
+                            if let Err(e) = result {
+                                eprintln!("ridge: {log}: no stack from GitHub: {e}");
+                            }
+                        },
+                        cx,
+                    )
+                });
+            }
+            then(result, cx)
+        };
         self.wanted_worktrees.insert((path, branch), Box::new(then));
     }
 
@@ -496,6 +523,28 @@ impl Host {
                 }
             },
         );
+    }
+
+    /// Asks whether the branch checked out at `path`, whose pull request is
+    /// `number`, is in a stack on GitHub; [`Host::remote_stack`] has the
+    /// answer when it comes. Read only.
+    pub fn ask_remote_stack(&mut self, path: String, branch: String, number: u64) {
+        self.send(Request::RemoteStack {
+            path,
+            branch,
+            number,
+        });
+    }
+
+    /// The branches, from the bottom, of the stack on GitHub holding the
+    /// branch checked out at `path`, as last asked, while that branch is in
+    /// no stack here.
+    pub fn remote_stack(&self, path: &str) -> Option<&[String]> {
+        if self.stack(path).is_some() {
+            return None;
+        }
+        let (branch, branches) = self.remote_stacks.get(path)?;
+        (self.branch(path) == Some(branch.as_str())).then_some(branches.as_slice())
     }
 
     /// Asks again whether `gh` and `gh stack` are ready for the folder at
@@ -1188,10 +1237,30 @@ impl Host {
                 self.gh.insert(path, status);
             }
             Event::StackMoved { path, result } => {
+                // Its stack again, in case the file changed before the
+                // folder's watch began, as in a worktree just made.
+                if self.branches.contains_key(&path) {
+                    self.send(Request::Stack { path: path.clone() });
+                }
                 if let Some(then) = self.wanted_moves.remove(&path) {
                     cx.defer(move |cx| then(result, cx));
                 }
             }
+            Event::RemoteStack {
+                path,
+                branch,
+                result,
+            } => match result {
+                Ok(Some(branches)) => {
+                    self.remote_stacks.insert(path, (branch, branches));
+                    cx.notify();
+                }
+                Ok(None) => {
+                    self.remote_stacks.remove(&path);
+                    cx.notify();
+                }
+                Err(e) => eprintln!("ridge: {path}: stack on GitHub: {e}"),
+            },
             Event::AgentMoved { session, worktree } => {
                 cx.emit(AgentMoved { session, worktree });
             }
@@ -1312,4 +1381,22 @@ fn now_micros() -> u64 {
         .duration_since(UNIX_EPOCH)
         .unwrap()
         .as_micros() as u64
+}
+
+/// What a new worktree asks for once made: on a branch that exists, made
+/// with no base, the stack on GitHub holding it, if any; a new branch is in
+/// none yet.
+fn stack_pull_after(base: Option<&str>) -> Option<proto::StackMove> {
+    base.is_none().then_some(proto::StackMove::Pull)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_worktree_on_a_branch_that_exists_brings_its_stack() {
+        assert_eq!(stack_pull_after(None), Some(proto::StackMove::Pull));
+        assert_eq!(stack_pull_after(Some("origin/main")), None);
+    }
 }

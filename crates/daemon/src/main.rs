@@ -884,6 +884,21 @@ fn handle(
                 let _ = tx.send(Event::StackPullRequests { path, result });
             });
         }
+        Request::RemoteStack {
+            path,
+            branch,
+            number,
+        } => {
+            let tx = tx.clone();
+            std::thread::spawn(move || {
+                let result = remote_stack(&path, &branch, number);
+                let _ = tx.send(Event::RemoteStack {
+                    path,
+                    branch,
+                    result,
+                });
+            });
+        }
     }
 }
 
@@ -1065,6 +1080,7 @@ fn stack_pull_requests(
 /// Moves the worktree at `path` along its stack with `gh stack`: a checkout,
 /// a new branch on top, or a new stack. Never a rebase.
 fn stack_move(path: &str, to: &proto::StackMove) -> Result<(), String> {
+    let mut quiet_git = false;
     let args = match to {
         proto::StackMove::To(branch) => vec!["stack".into(), "checkout".into(), branch.clone()],
         proto::StackMove::Add(name) => vec!["stack".into(), "add".into(), name.clone()],
@@ -1075,11 +1091,30 @@ fn stack_move(path: &str, to: &proto::StackMove) -> Result<(), String> {
                 .map_err(|_| "no branch checked out".to_string())?;
             start_args(&trunk, &branch, name)
         }
+        proto::StackMove::Pull => {
+            if !has_gh_stack() {
+                return Err("gh stack isn't installed".into());
+            }
+            let branch = git(path, &["symbolic-ref", "--short", "-q", "HEAD"])
+                .map_err(|_| "no branch checked out".to_string())?;
+            let common = git(
+                path,
+                &["rev-parse", "--path-format=absolute", "--git-common-dir"],
+            )?;
+            let file = std::fs::read_to_string(Path::new(&common).join("gh-stack")).ok();
+            quiet_git = true;
+            pull_args(file.as_deref(), &branch)?
+        }
     };
-    let output = in_login_shell("gh", &args)
-        .current_dir(path)
-        .output()
-        .map_err(|e| format!("gh: {e}"))?;
+    let mut command = in_login_shell("gh", &args);
+    command.current_dir(path);
+    if quiet_git {
+        // It fetches: never asking for a password, which nobody could type.
+        command
+            .env("GIT_TERMINAL_PROMPT", "0")
+            .env("GIT_SSH_COMMAND", ssh_without_prompts(path));
+    }
+    let output = command.output().map_err(|e| format!("gh: {e}"))?;
     if output.status.success() {
         Ok(())
     } else {
@@ -1091,6 +1126,73 @@ fn stack_move(path: &str, to: &proto::StackMove) -> Result<(), String> {
             error.to_string()
         })
     }
+}
+
+/// `gh stack checkout`'s arguments to bring `branch`'s stack from GitHub,
+/// given `gh stack`'s file as it is here. Refused where `gh stack` would
+/// move the worktree off `branch`: a branch it tracks already, as the trunk
+/// of a stack, which it reads as that stack's bottom branch, and a branch
+/// named by digits alone, which it reads as a stack's or a pull request's
+/// number. A branch of a stack tracked here has its stack already.
+fn pull_args(file: Option<&str>, branch: &str) -> Result<Vec<String>, String> {
+    if !branch.is_empty() && branch.chars().all(|c| c.is_ascii_digit()) {
+        return Err(format!(
+            "gh stack would read {branch} as a number: run `gh stack checkout <pr-number>`"
+        ));
+    }
+    if file.is_some_and(|f| tracks(f, branch)) {
+        return Err(format!("{branch} is in a stack tracked here already"));
+    }
+    Ok(["stack", "checkout", branch].map(String::from).into())
+}
+
+/// Whether `gh stack`'s file names `branch`, as a stack's branch or trunk.
+fn tracks(file: &str, branch: &str) -> bool {
+    let Ok(v) = serde_json::from_str::<serde_json::Value>(file) else {
+        return false;
+    };
+    let stacks = v.get("stacks").and_then(|s| s.as_array());
+    stacks.into_iter().flatten().any(|stack| {
+        let named =
+            |b: &serde_json::Value| b.get("branch").and_then(|b| b.as_str()) == Some(branch);
+        stack.get("trunk").is_some_and(named)
+            || (stack.get("branches").and_then(|b| b.as_array()))
+                .is_some_and(|bs| bs.iter().any(named))
+    })
+}
+
+/// The stack on GitHub holding pull request `number`, of `branch`: its
+/// branches from the bottom. Through `gh api`, which only reads.
+fn remote_stack(path: &str, branch: &str, number: u64) -> Result<Option<Vec<String>>, String> {
+    let endpoint = format!("repos/{{owner}}/{{repo}}/stacks?pull_request={number}");
+    let output = in_login_shell("gh", &["api".into(), endpoint])
+        .current_dir(path)
+        .output()
+        .map_err(|e| format!("gh: {e}"))?;
+    if !output.status.success() {
+        let error = String::from_utf8_lossy(&output.stderr);
+        // Stacked pull requests aren't turned on for the repository.
+        if error.contains("HTTP 404") {
+            return Ok(None);
+        }
+        return Err(error.trim().to_string());
+    }
+    parse_remote_stack(&String::from_utf8_lossy(&output.stdout), branch)
+}
+
+/// The branches, from the bottom, of the stack in the Stacks API's answer
+/// that holds `branch` and has a pull request still to merge, as
+/// `gh stack checkout` takes only those.
+fn parse_remote_stack(json: &str, branch: &str) -> Result<Option<Vec<String>>, String> {
+    let v: serde_json::Value = serde_json::from_str(json).map_err(|e| e.to_string())?;
+    let stacks = v.as_array().ok_or("not a list of stacks")?;
+    Ok(stacks.iter().find_map(|stack| {
+        let pulls = stack.get("pull_requests")?.as_array()?;
+        let head = |p: &serde_json::Value| p["head"]["ref"].as_str().map(String::from);
+        let branches: Vec<String> = pulls.iter().filter_map(head).collect();
+        let open = pulls.iter().any(|p| p["merged_at"].as_str().is_none());
+        (open && branches.iter().any(|b| b == branch)).then_some(branches)
+    }))
 }
 
 /// `gh stack init`'s arguments for a stack going into `trunk`, from the
@@ -2665,6 +2767,53 @@ mod tests {
             "stack init --base main feat/scroll top"
         );
         assert_eq!(args("main"), "stack init --base main top");
+    }
+
+    #[test]
+    fn a_stack_is_pulled_by_its_branch_unless_gh_stack_would_move_off_it() {
+        let file = r#"{"schemaVersion":1,"stacks":[
+            {"trunk":{"branch":"develop","head":"x"},"branches":[{"branch":"feat/a"}]}]}"#;
+        let args = |file, branch| pull_args(file, branch).map(|a| a.join(" "));
+        assert_eq!(
+            args(None, "pr-x").as_deref(),
+            Ok("stack checkout pr-x"),
+            "no file yet"
+        );
+        assert_eq!(
+            args(Some(file), "fix/b").as_deref(),
+            Ok("stack checkout fix/b")
+        );
+        // Tracked already: as a branch it has its stack; as a trunk, gh stack
+        // would check out the stack's bottom branch.
+        assert!(args(Some(file), "feat/a").unwrap_err().contains("already"));
+        assert!(args(Some(file), "develop").unwrap_err().contains("already"));
+        // A number is a stack's or a pull request's to gh stack.
+        assert!(args(None, "123").unwrap_err().contains("as a number"));
+        assert!(args(Some("not json"), "fix/b").is_ok());
+    }
+
+    #[test]
+    fn a_stack_on_github_is_found_by_its_branch_while_any_is_unmerged() {
+        let stack = |merged: &str| {
+            format!(
+                r#"[{{"number":4,"open":true,"base":{{"ref":"main"}},"pull_requests":[
+                {{"number":1,"merged_at":{merged},"head":{{"ref":"api"}}}},
+                {{"number":3,"merged_at":null,"head":{{"ref":"ui"}}}}]}}]"#
+            )
+        };
+        assert_eq!(
+            parse_remote_stack(&stack("null"), "ui"),
+            Ok(Some(vec!["api".into(), "ui".into()]))
+        );
+        assert_eq!(
+            parse_remote_stack(&stack(r#""2026-12-21T01:29:13Z""#), "api"),
+            Ok(Some(vec!["api".into(), "ui".into()]))
+        );
+        assert_eq!(parse_remote_stack(&stack("null"), "other"), Ok(None));
+        assert_eq!(parse_remote_stack("[]", "ui"), Ok(None), "in no stack");
+        let merged = r#"[{"pull_requests":[{"merged_at":"t","head":{"ref":"ui"}}]}]"#;
+        assert_eq!(parse_remote_stack(merged, "ui"), Ok(None), "all merged");
+        assert!(parse_remote_stack("{}", "ui").is_err());
     }
 
     #[test]
