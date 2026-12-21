@@ -1336,7 +1336,10 @@ git 2.56.1, in a worktree of a Linux clone of 97,401 files, left as an agent lea
    since it is the only way to make a page a tab in a GPUI window under Wayland. On macOS the
    system webview can also be a tab, with less risk but a second engine to support. The browser
    spike decides: Ladybird on both if its macOS path works, the system webview on macOS if not.
-   The spike skipped macOS, to be tried later on a Mac.
+   The spike skipped macOS, to be tried later on a Mac. The user chose to try Ladybird there
+   first. It now builds for macOS on Apple silicon in CI, host included, and the
+   release carries it; whether it runs, draws a page and signs in to GitHub is to be checked on
+   a Mac (`docs/to-check.md`).
 
 GitHub sign-in, once an open question here, works in the embedded view, with an authenticator
 code or a passkey: see [the third spike](#the-third-spike).
