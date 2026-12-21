@@ -317,6 +317,9 @@ worktree and back, also across a restart. The rest needs clicks, GitHub or a rea
 - [ ] **The ⋯ menu,** with one run: New run opens the new-run dialog, Close run asks to close
       it. With two runs or more it isn't there, as the run strip has both.
 - [ ] **A pull request's number** in the panel opens its page in a tab, or shows its tab.
+- [ ] **The panel's pull request is current:** with the panel closed, let a check finish or a
+      review land on GitHub; clicking the chip shows it in the panel and the chip within a few
+      seconds, without waiting out the minute.
 - [ ] **gh's problems,** on a repository on GitHub: with gh off the PATH the chip says "no
       gh" and the panel has Open, for cli.github.com, and Fix with AI; signed out, "gh signed
       out" and `gh auth login` to copy, with no Fix with AI; without gh stack on a branch in a

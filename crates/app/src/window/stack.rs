@@ -244,7 +244,8 @@ impl Root {
     }
 
     /// Opens the run's chip panel, or closes it if it's open: asks again
-    /// about `gh`, and for the stack's pull requests.
+    /// about `gh`, for the run's pull request, without waiting out the
+    /// minute, and for the stack's other pull requests.
     fn toggle_chip_panel(&mut self, ws: u64, run: u32, at: Point<Pixels>, cx: &mut Context<Self>) {
         self.run_menu = None;
         // A click outside the panel closes it before the chip hears the
@@ -270,6 +271,10 @@ impl Root {
             return;
         };
         let branches = (workspace.host.read(cx).stack(&path)).map(|s| s.branches.clone());
+        self.look_up_pull_request(ws, path.clone(), true, cx);
+        let Some(workspace) = self.workspace_by_id(ws) else {
+            return;
+        };
         let this = cx.entity().downgrade();
         workspace.host.update(cx, |h, _| {
             h.ask_gh(path.clone());
