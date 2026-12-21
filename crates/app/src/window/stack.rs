@@ -2,11 +2,12 @@
 //! place in its `gh stack` stack and its pull request, opening a panel drawn
 //! after GitHub's stack panel, where a click moves the run along the stack
 //! and Add to stack makes a branch on top, or Create stack, for a branch in
-//! none, starts one with it. Missing or signed-out `gh`, and a
-//! missing `gh stack`, are said on the chip and in the panel, with Fix with
-//! AI for what the agent can install. Also Branch mode's base before there's
-//! a pull request, the pull request's tab following the run, and the run's
-//! ⋯ menu. The page never moves the run.
+//! none, starts one with it; or, for a branch of a stack made elsewhere and
+//! not yet here, Get the whole stack brings it. Missing or signed-out `gh`,
+//! and a missing `gh stack`, are said on the chip and in the panel, with Fix
+//! with AI for what the agent can install. Also Branch mode's base before
+//! there's a pull request, the pull request's tab following the run, and the
+//! run's ⋯ menu. The page never moves the run.
 
 use super::*;
 use gpui::{Anchor, ClipboardItem, point};
@@ -95,11 +96,11 @@ impl GhProblem {
 
 /// What's wrong with `gh` for the run at `path`, only where it matters: a
 /// missing or signed-out `gh` for a repository on GitHub, a missing
-/// `gh stack` for a branch in a stack.
+/// `gh stack` for a branch in a stack, here or on GitHub.
 pub(super) fn gh_problem(ws: &Workspace, path: &str, cx: &App) -> Option<GhProblem> {
     let host = ws.host.read(cx);
     let gh = host.gh(path)?;
-    let in_stack = host.stack(path).is_some();
+    let in_stack = host.stack(path).is_some() || host.remote_stack(path).is_some();
     if !gh.installed {
         (gh.on_github || in_stack).then_some(GhProblem::NotInstalled)
     } else if !gh.signed_in && gh.on_github {
@@ -245,7 +246,8 @@ impl Root {
 
     /// Opens the run's chip panel, or closes it if it's open: asks again
     /// about `gh`, for the run's pull request, without waiting out the
-    /// minute, and for the stack's other pull requests.
+    /// minute, and for the stack's other pull requests; or, for a branch in
+    /// no stack here, whether its pull request is in one on GitHub.
     fn toggle_chip_panel(&mut self, ws: u64, run: u32, at: Point<Pixels>, cx: &mut Context<Self>) {
         self.run_menu = None;
         // A click outside the panel closes it before the chip hears the
@@ -275,9 +277,18 @@ impl Root {
         let Some(workspace) = self.workspace_by_id(ws) else {
             return;
         };
+        // The pull request as last known, kept while it's asked again.
+        let on_github = match (&branches, shown_pull_request(workspace, &path, cx)) {
+            (None, Some(pr)) => (workspace.host.read(cx).branch(&path))
+                .map(|branch| (branch.to_string(), pr.number)),
+            _ => None,
+        };
         let this = cx.entity().downgrade();
         workspace.host.update(cx, |h, _| {
             h.ask_gh(path.clone());
+            if let Some((branch, number)) = on_github {
+                h.ask_remote_stack(path.clone(), branch, number);
+            }
             if let Some(branches) = branches {
                 h.stack_pull_requests(path.clone(), branches, move |result, cx| {
                     let _ = this.update(cx, |root, cx| {
@@ -541,8 +552,8 @@ impl Root {
 
     /// The chip's panel, open: gh's problem and the rebase note, then the
     /// stack from the top branch down to the trunk, each with its pull
-    /// request, and Add to stack; or, in no stack, Create stack and the
-    /// pull request.
+    /// request, and Add to stack; or, in no stack, Create stack, or Get the
+    /// whole stack for a branch of one on GitHub, and the pull request.
     pub(super) fn chip_panel_card(&self, t: &Theme, cx: &mut Context<Self>) -> Option<AnyElement> {
         let Opened {
             ws: ws_id,
@@ -644,11 +655,17 @@ impl Root {
                     d.bg(t.hover).border_l_2().border_color(t.accent)
                 })
         };
+        let has_gh_stack = host.gh(&run.path).is_some_and(|g| g.stack);
+        // A branch of a stack on GitHub that isn't here: the stack's size,
+        // to get it rather than start another.
+        let remote = (stack.is_none())
+            .then(|| host.remote_stack(&run.path).map(<[String]>::len))
+            .flatten();
         // A new branch: on top of the stack, or starting one. Either needs
         // gh stack.
         let can_make = match &stack {
             Some(s) => s.can_move,
-            None => host.gh(&run.path).is_some_and(|g| g.stack),
+            None => has_gh_stack && remote.is_none(),
         };
         let naming = (self.naming_branch.as_ref()).filter(|n| n.ws == ws_id && n.run == run_id);
         let make = if let Some(naming) = naming {
@@ -715,6 +732,31 @@ impl Root {
                 }
             }
             None => {
+                if let Some(n) = remote.filter(|_| has_gh_stack) {
+                    panel = panel.child(
+                        row("stack-pull".into(), false)
+                            .cursor_pointer()
+                            .hover(|d| d.bg(t.hover))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.close_chip_panel(cx);
+                                this.move_in_stack(ws_id, run_id, StackMove::Pull, cx)
+                            }))
+                            .child(div().text_color(t.muted).child("⇣"))
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_col()
+                                    .min_w_0()
+                                    .child(div().text_color(t.bright).child("Get the whole stack"))
+                                    .child(div().text_size(px(12.)).text_color(t.muted).child(
+                                        format!(
+                                            "This branch is one of {n} in a stack on GitHub. \
+                                             Its other branches aren't here yet."
+                                        ),
+                                    )),
+                            ),
+                    );
+                }
                 panel = panel.children(make);
                 panel = match shown {
                     Some(pr) => panel.child(
