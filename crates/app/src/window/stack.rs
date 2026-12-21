@@ -20,12 +20,12 @@ pub(super) struct NamingBranch {
     name: Entity<InputState>,
 }
 
-/// An open chip panel or ⋯ menu: its run, and where it was opened from.
+/// An open chip panel or ⋯ menu: its run. It hangs from the chip or the ⋯,
+/// wherever on them it was clicked.
 #[derive(Clone, Copy)]
 pub(super) struct Opened {
     ws: u64,
     run: u32,
-    at: Point<Pixels>,
 }
 
 /// What's wrong with `gh` on the run's host, where it matters.
@@ -248,11 +248,17 @@ impl Root {
     /// about `gh`, for the run's pull request, without waiting out the
     /// minute, and for the stack's other pull requests; or, for a branch in
     /// no stack here, whether its pull request is in one on GitHub.
-    fn toggle_chip_panel(&mut self, ws: u64, run: u32, at: Point<Pixels>, cx: &mut Context<Self>) {
+    fn toggle_chip_panel(
+        &mut self,
+        ws: u64,
+        run: u32,
+        clicked: Point<Pixels>,
+        cx: &mut Context<Self>,
+    ) {
         self.run_menu = None;
         // A click outside the panel closes it before the chip hears the
         // click: on the chip, that click is the closing.
-        if self.closed_at.take() == Some(at) {
+        if self.closed_at.take() == Some(clicked) {
             return;
         }
         if self
@@ -264,7 +270,7 @@ impl Root {
             cx.notify();
             return;
         }
-        self.chip_panel = Some(Opened { ws, run, at });
+        self.chip_panel = Some(Opened { ws, run });
         let Some(workspace) = self.workspace_by_id(ws) else {
             return;
         };
@@ -472,7 +478,8 @@ impl Root {
                         .children(pull_request_marks(&pr, t))
                 }))
                 .children(problem.map(|p| div().flex_none().text_color(t.input).child(p.word())))
-                .child(div().flex_none().text_color(t.faint).child("▾")),
+                .child(div().flex_none().text_color(t.faint).child("▾"))
+                .when(open, |d| d.children(self.chip_panel_card(t, cx))),
         )
     }
 
@@ -486,6 +493,7 @@ impl Root {
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
         let (ws_id, run_id) = (ws.id, run.id);
+        let open = (self.run_menu).is_some_and(|o| o.ws == ws_id && o.run == run_id);
         div()
             .id("run-menu")
             .flex_none()
@@ -507,18 +515,18 @@ impl Root {
                         this.run_menu = Some(Opened {
                             ws: ws_id,
                             run: run_id,
-                            at: ev.position,
                         });
                     }
                     cx.notify();
                 }),
             )
             .child("⋯")
+            .when(open, |d| d.children(self.run_menu_card(t, cx)))
     }
 
-    /// The ⋯ menu, open.
-    pub(super) fn run_menu_card(&self, t: &Theme, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let Opened { ws, run, at } = self.run_menu?;
+    /// The ⋯ menu, open, hung from the ⋯.
+    fn run_menu_card(&self, t: &Theme, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let Opened { ws, run } = self.run_menu?;
         let item = |id: &'static str, label: &'static str| {
             div()
                 .id(id)
@@ -549,18 +557,18 @@ impl Root {
                     this.ask_close(ws, Some(run), window, cx)
                 },
             )));
-        Some(deferred(below_the_row(at).child(menu)).into_any_element())
+        Some(hung_below(BELOW_MENU, menu))
     }
 
     /// The chip's panel, open: gh's problem and the rebase note, then the
     /// stack from the top branch down to the trunk, each with its pull
     /// request, and Add to stack; or, in no stack, Create stack, or Get the
     /// whole stack for a branch of one on GitHub, and the pull request.
-    pub(super) fn chip_panel_card(&self, t: &Theme, cx: &mut Context<Self>) -> Option<AnyElement> {
+    /// Hung from the chip.
+    fn chip_panel_card(&self, t: &Theme, cx: &mut Context<Self>) -> Option<AnyElement> {
         let Opened {
             ws: ws_id,
             run: run_id,
-            at,
         } = self.chip_panel?;
         let ws = self.workspaces.iter().find(|w| w.id == ws_id)?;
         let run = ws.runs.iter().find(|r| r.id == run_id)?;
@@ -778,17 +786,36 @@ impl Root {
                 };
             }
         }
-        Some(deferred(below_the_row(at).child(panel)).into_any_element())
+        Some(hung_below(BELOW_CHIP, panel))
     }
 }
 
-/// Anchored under the row, its right edge where it was opened from.
-fn below_the_row(at: Point<Pixels>) -> gpui::Anchored {
-    anchored()
-        .anchor(Anchor::TopRight)
-        .position(at)
-        .offset(point(px(0.), px(14.)))
-        .snap_to_window_with_margin(px(8.))
+/// Where the chip's panel and the ⋯ menu hang from what opens them: past
+/// its border, which an absolute child's insets don't count, and a gap
+/// below. The ⋯ is the row's full height and the chip isn't, so both clear
+/// the row's foot by 2 px.
+const BELOW_CHIP: (f32, f32) = (1., 8.);
+const BELOW_MENU: (f32, f32) = (0., 3.);
+
+/// `card` hung below the element it's a child of, its right edge on the
+/// element's, and kept in the window. The element's own layout places it,
+/// in the frame it's drawn, so it lines up wherever the element was
+/// clicked and follows it as the window resizes.
+fn hung_below((border, gap): (f32, f32), card: Div) -> AnyElement {
+    // A point at the element's outer bottom right, which the card's top
+    // right anchors on.
+    div()
+        .absolute()
+        .right(px(-border))
+        .bottom(px(-border))
+        .child(deferred(
+            anchored()
+                .anchor(Anchor::TopRight)
+                .offset(point(px(0.), px(gap)))
+                .snap_to_window_with_margin(px(8.))
+                .child(card),
+        ))
+        .into_any_element()
 }
 
 /// A floating card: the chip's panel or the ⋯ menu.
@@ -944,6 +971,7 @@ fn on_page(url: &str, page: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use gpui::{Bounds, size};
 
     #[test]
     fn a_pull_request_page_includes_its_tabs() {
@@ -952,6 +980,58 @@ mod tests {
         assert!(on_page(&format!("{page}/files"), page));
         assert!(on_page(&format!("{page}#discussion"), page));
         assert!(!on_page("https://github.com/o/r/pull/123", page));
+    }
+
+    /// A row like the tab row: a chip pushed to its right end, with its
+    /// panel hung from it.
+    struct Row;
+
+    impl Render for Row {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let panel = div()
+                .debug_selector(|| "panel".into())
+                .w(px(380.))
+                .h(px(200.));
+            div().size_full().child(
+                div().h(px(32.)).flex().child(div().flex_1()).child(
+                    div()
+                        .debug_selector(|| "chip".into())
+                        .my(px(6.))
+                        .mx(px(4.))
+                        .px(px(10.))
+                        .border_1()
+                        .child("master ▾")
+                        .child(hung_below(BELOW_CHIP, panel)),
+                ),
+            )
+        }
+    }
+
+    fn placed(cx: &mut gpui::VisualTestContext) -> (Bounds<Pixels>, Bounds<Pixels>) {
+        cx.run_until_parked();
+        (
+            cx.debug_bounds("chip").unwrap(),
+            cx.debug_bounds("panel").unwrap(),
+        )
+    }
+
+    #[gpui::test]
+    fn the_panel_hangs_from_the_chips_right_edge(cx: &mut gpui::TestAppContext) {
+        let (_, cx) = cx.add_window_view(|_, _| Row);
+        let (chip, panel) = placed(cx);
+        assert_eq!(panel.right(), chip.right());
+        assert_eq!(panel.top(), chip.bottom() + px(BELOW_CHIP.1));
+
+        // It follows the chip as the window resizes, in the same frame.
+        cx.simulate_resize(size(px(700.), px(500.)));
+        let (chip, panel) = placed(cx);
+        assert_eq!(chip.right(), px(700. - 4.));
+        assert_eq!(panel.right(), chip.right());
+
+        // And stays in a window too narrow to hang it from the chip.
+        cx.simulate_resize(size(px(300.), px(500.)));
+        let (_, panel) = placed(cx);
+        assert_eq!(panel.left(), px(8.));
     }
 
     #[test]

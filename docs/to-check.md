@@ -396,6 +396,11 @@ worktree and back, also across a restart. The rest needs clicks, GitHub or a rea
 - [ ] **The chip's panel:** a click on the chip opens it under the chip; the stack runs
       from the top branch down to the trunk, the run's branch marked; Esc, a click outside or
       the chip again closes it.
+- [ ] **The panel lines up with the chip:** clicked at the chip's left end, its middle and
+      its right end, the panel's right edge is on the chip's every time, just below the tab
+      row; and the ⋯ menu's right edge is on the ⋯'s. Resizing the window with the panel
+      open, it stays on the chip, and in a window narrower than the panel it stays in the
+      window. A test checks the placement; real clicks and the look are untried.
 - [ ] **A branch in the panel** moves the run there through `gh stack checkout`; the run's own
       branch doesn't take a click.
 - [ ] **Add to stack** opens a field in the panel: Enter adds the branch on top through
