@@ -29,6 +29,40 @@ pub fn bind_keys(cx: &mut App) {
     ]);
 }
 
+/// What a key does to the clipboard in a terminal.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Clipboard {
+    Copy,
+    Paste,
+}
+
+/// Which keys copy and paste in a terminal, as the app's shortcuts say; Ctrl+Shift+C
+/// and Ctrl+Shift+V, as Linux terminals bind them, until it says.
+#[derive(Clone)]
+pub struct ClipboardKeys(pub std::rc::Rc<ClipboardFind>);
+
+/// What tells a keystroke's clipboard action, if any.
+pub type ClipboardFind = dyn Fn(&gpui::Keystroke) -> Option<Clipboard>;
+
+impl gpui::Global for ClipboardKeys {}
+
+impl ClipboardKeys {
+    pub(crate) fn find(cx: &App, k: &gpui::Keystroke) -> Option<Clipboard> {
+        if let Some(keys) = cx.try_global::<ClipboardKeys>() {
+            return (keys.0)(k);
+        }
+        let m = k.modifiers;
+        if !(m.control && m.shift && !m.alt && !m.platform) {
+            return None;
+        }
+        match k.key.as_str() {
+            "c" => Some(Clipboard::Copy),
+            "v" => Some(Clipboard::Paste),
+            _ => None,
+        }
+    }
+}
+
 /// Where a terminal's input goes, and the size it was last given.
 pub trait Pty: Send + Sync + 'static {
     /// Bytes for the program: typing, pastes, and the terminal's answers to

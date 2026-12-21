@@ -2,12 +2,16 @@
 //! strip under them when a workspace has more than one run, the run's tabs,
 //! and the agent sidebar on the right of every tab.
 //!
-//! The app's own keys are all Ctrl+Shift, so they never take a key a program
-//! in a terminal needs: Ctrl+Shift+T opens a shell tab, Ctrl+Shift+W closes
-//! it, Ctrl+Shift+Tab and Ctrl+Tab move between the run's tabs, Ctrl+PageUp
-//! and Ctrl+PageDown between workspaces, and Ctrl+Shift+A shows, hides and
-//! focuses the agent. Ctrl+Shift+N starts a new run in the workspace, and
-//! Ctrl+Shift+O adds a workspace. Ctrl+, opens the settings.
+//! The app's own keys, caught here before any tab's, are the everywhere
+//! shortcuts of `crate::shortcuts`. Their defaults are all Ctrl+Shift,
+//! Ctrl+Alt, or Ctrl with a key no program reads, so they never take a key a
+//! program in a terminal needs: Ctrl+Shift+T opens a shell tab, Ctrl+Shift+W
+//! closes it, Ctrl+Shift+Tab and Ctrl+Tab move between the run's tabs,
+//! Ctrl+PageUp and Ctrl+PageDown between workspaces, Ctrl+Shift+PageUp and
+//! Ctrl+Shift+PageDown between its runs, Ctrl+Alt+PageUp and
+//! Ctrl+Alt+PageDown move the tab shown along its row, and Ctrl+Shift+A
+//! shows, hides and focuses the agent. Ctrl+Shift+N starts a new run in the
+//! workspace, and Ctrl+Shift+O adds a workspace. Ctrl+, opens the settings.
 //!
 //! A run's tab closes from its ×, a middle click or its menu, and renames
 //! from a double click or its menu, which a right click opens.
@@ -39,6 +43,7 @@ use crate::{
     },
     link::{Daemon, Target, parse_place},
     look,
+    shortcuts::{Id, Keys, Place as KeyPlace},
     split::{self, AgentEdge, Sizes},
     state::{self, AgentPane, Appearance, SavedRun, SavedWorkspace, State},
     terminal_link,
@@ -1552,7 +1557,8 @@ impl Root {
     /// The "+" menu: a shell or a page.
     fn new_menu(&self, t: &Theme, cx: &mut Context<Self>) -> Option<AnyElement> {
         let at = self.new_menu?;
-        let item = |id: &'static str, label: &'static str, key: &'static str| {
+        let keys = cx.global::<Keys>().clone();
+        let item = |id: &'static str, label: &'static str, key: String| {
             div()
                 .id(id)
                 .flex()
@@ -1584,7 +1590,7 @@ impl Root {
                 cx.notify();
             }))
             .child(
-                item("new-menu-shell", "Shell", "Ctrl+Shift+T").on_click(cx.listener(
+                item("new-menu-shell", "Shell", keys.label(Id::NewShell)).on_click(cx.listener(
                     |this, _, window, cx| {
                         this.new_menu = None;
                         this.new_shell(window, cx);
@@ -1592,7 +1598,7 @@ impl Root {
                 )),
             )
             .child(
-                item("new-menu-page", "Page", "Ctrl+Shift+B")
+                item("new-menu-page", "Page", keys.label(Id::NewPage))
                     .on_click(cx.listener(|this, _, _, cx| this.new_page(cx))),
             );
         Some(deferred(anchored().position(at).child(menu)).into_any_element())
@@ -2306,8 +2312,10 @@ impl Root {
             cx.stop_propagation();
             return;
         }
-        let m = ev.keystroke.modifiers;
-        if m.control && !m.shift && !m.alt && ev.keystroke.key == "," {
+        let found = cx
+            .global::<Keys>()
+            .find(KeyPlace::Everywhere, &ev.keystroke);
+        if found == Some(Id::Settings) {
             self.open_settings(cx);
             cx.stop_propagation();
             return;
@@ -2384,27 +2392,25 @@ impl Root {
             }
             return;
         }
-        let m = ev.keystroke.modifiers;
-        if m.control && m.shift && !m.alt && ev.keystroke.key == "o" {
-            self.open_add_workspace(window, cx);
-            cx.stop_propagation();
-            return;
-        }
-        if m.control && m.shift && !m.alt && ev.keystroke.key == "j" {
-            self.next_needing(window, cx);
-            cx.stop_propagation();
-            return;
-        }
-        let m = ev.keystroke.modifiers;
-        let key = ev.keystroke.key.as_str();
-        // Ctrl+Alt+PageUp and PageDown move the tab shown along its row.
-        if m.control && m.alt && !m.shift && !m.platform && matches!(key, "pageup" | "pagedown") {
-            self.nudge_tab(key == "pagedown", window, cx);
-            cx.stop_propagation();
-            return;
-        }
-        if !m.control || m.alt || m.platform {
-            return;
+        let Some(id) = found else { return };
+        match id {
+            Id::AddWorkspace => {
+                self.open_add_workspace(window, cx);
+                cx.stop_propagation();
+                return;
+            }
+            Id::NextNeedingYou => {
+                self.next_needing(window, cx);
+                cx.stop_propagation();
+                return;
+            }
+            // Move the tab shown along its row.
+            Id::MoveTabLeft | Id::MoveTabRight => {
+                self.nudge_tab(id == Id::MoveTabRight, window, cx);
+                cx.stop_propagation();
+                return;
+            }
+            _ => {}
         }
         let Some(ws) = self.workspace() else { return };
         let (tabs, current, changes) = ws
@@ -2412,30 +2418,30 @@ impl Root {
             .map(|run| (run.tabs.len(), run.active_tab, run.showing_changes))
             .unwrap_or((0, 0, false));
         let has_run = ws.run().is_some();
-        // Ctrl+Tab goes through the files tab, then the others.
+        // The next tab goes through the files tab, then the others.
         let positions = tabs + 1;
         let at = if changes { 0 } else { current + 1 };
-        match (m.shift, key) {
-            (true, "t") => self.new_shell(window, cx),
-            (true, "b") => self.new_page(cx),
-            (true, "w") if tabs > 0 && !changes => self.close_tab(current, window, cx),
-            (true, "a") => self.toggle_agent(window, cx),
-            (true, "n") => self.open_new_run(window, cx),
-            (false, "tab") if has_run => self.select_position((at + 1) % positions, window, cx),
-            (true, "tab") if has_run => {
+        match id {
+            Id::NewShell => self.new_shell(window, cx),
+            Id::NewPage => self.new_page(cx),
+            Id::CloseTab if tabs > 0 && !changes => self.close_tab(current, window, cx),
+            Id::ToggleAgent => self.toggle_agent(window, cx),
+            Id::NewRun => self.open_new_run(window, cx),
+            Id::NextTab if has_run => self.select_position((at + 1) % positions, window, cx),
+            Id::PreviousTab if has_run => {
                 self.select_position((at + positions - 1) % positions, window, cx)
             }
             // The workspace's runs, as a click in the run strip.
-            (true, "pagedown" | "pageup") if !self.overview => {
-                if let Some(run) = ws.neighbor_run(key == "pagedown") {
+            Id::NextRun | Id::PreviousRun if !self.overview => {
+                if let Some(run) = ws.neighbor_run(id == Id::NextRun) {
                     self.select_run(run, window, cx)
                 }
             }
-            (false, "pagedown") => {
+            Id::NextWorkspace => {
                 let next = (self.active + 1) % self.workspaces.len();
                 self.select_workspace(next, window, cx)
             }
-            (false, "pageup") => {
+            Id::PreviousWorkspace => {
                 let n = self.workspaces.len();
                 self.select_workspace((self.active + n - 1) % n, window, cx)
             }
@@ -3254,7 +3260,10 @@ impl Root {
                 .items_center()
                 .justify_center()
                 .text_color(t.muted)
-                .child("No tabs. Ctrl+Shift+T opens a shell."),
+                .child(format!(
+                    "No tabs. {} opens a shell.",
+                    cx.global::<Keys>().label(Id::NewShell)
+                )),
         };
         root.children(self.countdown_bar(ws, run, &t, cx)).child(
             div()
@@ -4326,6 +4335,7 @@ impl Root {
             .and_then(|run| run.tabs.get(index))
             .and_then(|tab| tab.sound(cx))
             .map(|(muted, _)| muted);
+        let close_keys = cx.global::<Keys>().label(Id::CloseTab);
         let menu = context_menu(t)
             .on_mouse_down_out(cx.listener(|this, _, _, cx| {
                 this.tab_menu = None;
@@ -4345,17 +4355,12 @@ impl Root {
                     .on_click(cx.listener(move |this, _, _, cx| this.toggle_mute(index, cx)))
             }))
             .child(
-                context_item(
-                    t,
-                    "tab-menu-close",
-                    icon::CLOSE,
-                    "Close",
-                    Some("Ctrl+Shift+W"),
-                )
-                .on_click(cx.listener(move |this, _, window, cx| {
-                    this.tab_menu = None;
-                    this.close_tab(index, window, cx);
-                })),
+                context_item(t, "tab-menu-close", icon::CLOSE, "Close", Some(close_keys)).on_click(
+                    cx.listener(move |this, _, window, cx| {
+                        this.tab_menu = None;
+                        this.close_tab(index, window, cx);
+                    }),
+                ),
             );
         Some(deferred(anchored().position(at).child(menu)).into_any_element())
     }
