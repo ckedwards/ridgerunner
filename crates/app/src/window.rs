@@ -15,6 +15,7 @@
 mod add_workspace;
 mod agent_browser;
 mod agents;
+mod close_plan;
 mod close_run;
 mod handed_page;
 mod new_run;
@@ -66,6 +67,9 @@ const AGENT_SHARE: f32 = 0.4;
 const AGENT_MAX: f32 = 560.;
 const AGENT_MIN: f32 = 260.;
 const TABS_MIN: f32 = 360.;
+/// How long a close without asking waits to find everything safe before it
+/// asks after all.
+const QUIET_CLOSE_WAIT: Duration = Duration::from_secs(4);
 
 pub struct Root {
     workspaces: Vec<Workspace>,
@@ -89,8 +93,9 @@ pub struct Root {
     /// Places added before, most recent first.
     recent: Vec<String>,
     closing: Option<Closing>,
-    /// What closing a run does with its worktree, when remembered.
-    close_worktree: Option<state::WorktreeClose>,
+    /// Close a run without asking when everything that can go is safe to:
+    /// its worktree clean, its branches merged.
+    close_quietly: bool,
     /// What the agent may do to the workspace's runs.
     agent_runs: state::AgentRuns,
     /// Sounds for runs off screen that need you or finish.
@@ -190,27 +195,19 @@ struct Closing {
     ws: u64,
     /// The run, by id; None for the whole workspace.
     run: Option<u32>,
-    /// The worktrees that would go.
-    worktrees: Vec<Going>,
-    remove: bool,
-    /// Delete the branch of each worktree removed: when it's merged, or
-    /// anyway with `force_branches`.
-    delete_branches: bool,
-    force_branches: bool,
-    remember: bool,
-    /// Removal was remembered: close without asking, unless a worktree has
-    /// changes. Nothing is drawn while they are counted.
+    /// The worktrees and branches that can go, and which are ticked.
+    plan: close_plan::Plan,
+    /// The box "Don't ask when it's all merged and clean", as ticked here:
+    /// the setting, once the dialog closes with either button.
+    quietly: bool,
+    /// Closing without asking unless something turns out not to be safe:
+    /// nothing is drawn while it's counted and checked.
     quiet: bool,
-}
-
-/// A worktree a close would remove, and what's known of what it holds.
-struct Going {
-    path: String,
-    /// Its uncommitted changes, once counted.
-    changes: Option<Result<usize, String>>,
-    /// The branch checked out in it, when known, and whether it's merged,
-    /// once asked.
-    branch: Option<(String, Option<Result<proto::BranchMerge, String>>)>,
+    /// What the keys are on, among the plan's toggles and then the box;
+    /// None until they move.
+    at: Option<usize>,
+    /// Tells this close from a later one, for its wait without asking.
+    serial: u64,
 }
 
 /// What goes with a run that closes, besides its agent, terminals and a
@@ -218,9 +215,9 @@ struct Going {
 #[derive(Clone, Default)]
 pub(super) struct Removing {
     pub worktree: bool,
-    /// Its branch, deleted once the worktree's gone: only if it's merged,
-    /// unless forced.
-    pub branch: Option<(String, bool)>,
+    /// Branches deleted once the worktree's gone, or at once when it stays:
+    /// each only if it's merged, unless forced.
+    pub branches: Vec<close_plan::Deleting>,
 }
 
 /// Hears how closing a run went: what was removed, or what failed.
@@ -349,7 +346,7 @@ impl Root {
             daemon,
             recent: state.recent,
             closing: None,
-            close_worktree: state.close_worktree,
+            close_quietly: state.close_quietly,
             agent_runs: state.agent_runs,
             sounds: state.sounds,
             theme_pair: state.theme,
@@ -615,7 +612,7 @@ impl Root {
             workspaces,
             active: self.active,
             recent: self.recent.clone(),
-            close_worktree: self.close_worktree,
+            close_quietly: self.close_quietly,
             agent_runs: self.agent_runs,
             sounds: self.sounds,
             theme: self.theme_pair,
@@ -3539,10 +3536,10 @@ impl Root {
 
 impl Root {
     /// Asks before closing a run, or a whole workspace with `run` None:
-    /// whether its worktrees go too, and their branches, with their
-    /// uncommitted changes counted and whether the branches are merged. A
-    /// remembered answer skips the question, but removal still asks when a
-    /// worktree has changes.
+    /// which of its worktrees and branches go too, with only what's safe to
+    /// delete ticked to start, a clean worktree and a merged branch. With
+    /// "Don't ask when it's all merged and clean" set, it closes without
+    /// asking once that's found, and asks when anything isn't.
     fn ask_close(
         &mut self,
         ws: u64,
@@ -3550,140 +3547,143 @@ impl Root {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        use state::WorktreeClose;
+        static SERIAL: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let serial = SERIAL.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let Some(workspace) = self.workspaces.iter().find(|w| w.id == ws) else {
             return;
         };
         let host = workspace.host.clone();
         let repo = workspace.path.clone();
-        let going: Vec<Going> = (workspace.runs.iter().map(|r| (r.id, &r.path)))
-            .chain(workspace.pending.iter().map(|p| (p.id, &p.path)))
-            .filter(|(id, path)| run.is_none_or(|r| r == *id) && **path != workspace.path)
-            .map(|(_, path)| Going {
-                path: path.clone(),
-                changes: None,
-                branch: host.read(cx).branch(path).map(|b| (b.to_string(), None)),
-            })
-            .collect();
-        let remembered = self.close_worktree;
-        let quiet = !going.is_empty()
-            && matches!(
-                remembered,
-                Some(WorktreeClose::Remove | WorktreeClose::RemoveWithBranch)
-            );
-        if workspace.runs.is_empty() && workspace.pending.is_empty()
-            || (!going.is_empty() && remembered == Some(WorktreeClose::Keep))
-        {
-            // Nothing to lose, or keeping was remembered.
-            self.closing = Some(Closing {
-                ws,
-                run,
-                worktrees: Vec::new(),
-                remove: false,
-                delete_branches: false,
-                force_branches: false,
-                remember: false,
-                quiet: true,
-            });
-            return self.finish_close(window, cx);
-        }
-        let asking: Vec<(String, Option<String>)> = (going.iter())
-            .map(|g| (g.path.clone(), g.branch.as_ref().map(|(b, _)| b.clone())))
-            .collect();
+        let groups: Vec<close_plan::Group> = {
+            let h = host.read(cx);
+            (workspace.runs.iter().map(|r| (r.id, &r.path)))
+                .chain(workspace.pending.iter().map(|p| (p.id, &p.path)))
+                .filter(|(id, _)| run.is_none_or(|r| r == *id))
+                .map(|(_, path)| {
+                    let checked_out = h.branch(path);
+                    let branches = close_plan::run_branches(checked_out, h.stack(path));
+                    let worktree = *path != workspace.path;
+                    close_plan::Group::new(path.clone(), worktree, checked_out, branches)
+                })
+                .collect()
+        };
+        let nothing = groups.is_empty();
+        let unsaved = !unsaved_edits(workspace, run, cx).is_empty();
+        let plan = close_plan::Plan::new(groups);
+        let (trees, branches) = (plan.tree_paths(), plan.branch_names());
         self.closing = Some(Closing {
             ws,
             run,
-            worktrees: going,
-            remove: quiet,
-            delete_branches: remembered == Some(WorktreeClose::RemoveWithBranch),
-            force_branches: false,
-            remember: false,
-            quiet,
+            plan,
+            quietly: self.close_quietly,
+            quiet: nothing || self.close_quietly && !unsaved,
+            at: None,
+            serial,
         });
+        if nothing {
+            // No run, so nothing to lose.
+            return self.finish_close(true, window, cx);
+        }
         let this = cx.entity().downgrade();
-        for (path, branch) in asking {
-            let this = this.clone();
-            let that = this.clone();
-            let counted_path = path.clone();
-            host.update(cx, |h, cx| {
+        host.update(cx, |h, cx| {
+            for path in trees {
+                let this = this.clone();
+                let counted = path.clone();
                 h.dirty(
                     path,
                     move |result, cx| {
-                        let _ = this.update(cx, |root, cx| root.counted(counted_path, result, cx));
+                        let _ = this.update(cx, |root, cx| {
+                            if let Some(c) = root.closing.as_mut().filter(|c| c.serial == serial) {
+                                c.plan.counted(&counted, result);
+                            }
+                            root.close_checked(cx);
+                        });
                     },
                     cx,
                 );
-                if let Some(branch) = branch {
-                    let name = branch.clone();
-                    h.branch_state(repo.clone(), branch, move |result, cx| {
-                        let _ = that.update(cx, |root, cx| root.merged(name, result, cx));
-                    });
-                }
+            }
+            if branches.is_empty() {
+                return;
+            }
+            let that = this.clone();
+            h.list_branches(repo.clone(), move |result, cx| {
+                let repo = result.map(|b| close_plan::Repo {
+                    worktrees: (b.worktrees.into_iter())
+                        .map(|w| (w.path, w.branch))
+                        .collect(),
+                    local: b.list,
+                });
+                let _ = that.update(cx, |root, cx| {
+                    if let Some(c) = root.closing.as_mut().filter(|c| c.serial == serial) {
+                        c.plan.listed(repo);
+                    }
+                    root.close_checked(cx);
+                });
             });
+            for branch in branches {
+                let this = this.clone();
+                let name = branch.clone();
+                h.branch_state(repo.clone(), branch, move |result, cx| {
+                    let _ = this.update(cx, |root, cx| {
+                        if let Some(c) = root.closing.as_mut().filter(|c| c.serial == serial) {
+                            c.plan.merged(&name, result);
+                        }
+                        root.close_checked(cx);
+                    });
+                });
+            }
+        });
+        if self.closing.as_ref().is_some_and(|c| c.quiet) {
+            // Asked after all if it's taking long, as gh can.
+            let timer = cx.background_executor().timer(QUIET_CLOSE_WAIT);
+            cx.spawn(async move |this, cx| {
+                timer.await;
+                let _ = this.update(cx, |root, cx| {
+                    let closing = root.closing.as_mut();
+                    if let Some(c) = closing.filter(|c| c.serial == serial && c.quiet) {
+                        c.quiet = false;
+                        cx.notify();
+                    }
+                });
+            })
+            .detach();
         }
+        self.close_checked(cx);
         window.focus(&self.focus, cx);
         cx.notify();
     }
 
-    /// A worktree's changes, counted.
-    fn counted(&mut self, path: String, result: Result<usize, String>, cx: &mut Context<Self>) {
+    /// Something the close dialog waits on has come: a close without asking
+    /// goes ahead once it's all safe, and asks once anything isn't.
+    fn close_checked(&mut self, cx: &mut Context<Self>) {
         let Some(closing) = self.closing.as_mut() else {
             return;
         };
-        for going in closing.worktrees.iter_mut().filter(|g| g.path == path) {
-            going.changes = Some(result.clone());
-        }
-        if closing.quiet && closing.worktrees.iter().all(|g| g.changes.is_some()) {
-            if (closing.worktrees.iter()).all(|g| matches!(g.changes, Some(Ok(0)))) {
-                // A branch that isn't merged is kept, and the notice says so.
-                self.refocus = true;
-                self.finish_close_now(cx);
-            } else {
-                // Changes would be lost: ask after all, keeping them.
-                closing.quiet = false;
-                closing.remove = false;
+        if closing.quiet {
+            match closing.plan.settled() {
+                close_plan::Settled::Safe => {
+                    self.refocus = true;
+                    self.finish_close_now(true, cx);
+                }
+                close_plan::Settled::Unsafe => closing.quiet = false,
+                close_plan::Settled::Waiting => {}
             }
         }
         cx.notify();
     }
 
-    /// Whether a worktree's branch is merged, found.
-    fn merged(
-        &mut self,
-        branch: String,
-        result: Result<proto::BranchMerge, String>,
-        cx: &mut Context<Self>,
-    ) {
-        let Some(closing) = self.closing.as_mut() else {
-            return;
-        };
-        for (_, merged) in (closing.worktrees.iter_mut())
-            .filter_map(|g| g.branch.as_mut())
-            .filter(|(b, _)| *b == branch)
-        {
-            *merged = Some(result.clone());
-        }
-        cx.notify();
-    }
-
-    fn finish_close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.finish_close_now(cx);
+    fn finish_close(&mut self, delete: bool, window: &mut Window, cx: &mut Context<Self>) {
+        self.finish_close_now(delete, cx);
         self.focus_active(window, cx);
     }
 
-    /// Closes what the close dialog was for, as answered.
-    fn finish_close_now(&mut self, cx: &mut Context<Self>) {
-        use state::WorktreeClose;
+    /// Closes what the close dialog was for, deleting what's ticked, or
+    /// nothing unless `delete`.
+    fn finish_close_now(&mut self, delete: bool, cx: &mut Context<Self>) {
         let Some(closing) = self.closing.take() else {
             return;
         };
-        if closing.remember && !closing.worktrees.is_empty() {
-            self.close_worktree = Some(match (closing.remove, closing.delete_branches) {
-                (false, _) => WorktreeClose::Keep,
-                (true, false) => WorktreeClose::Remove,
-                (true, true) => WorktreeClose::RemoveWithBranch,
-            });
-        }
+        self.close_quietly = closing.quietly;
         let Some(index) = self.workspaces.iter().position(|w| w.id == closing.ws) else {
             return;
         };
@@ -3691,13 +3691,12 @@ impl Root {
             Some(id) => vec![id],
             None => self.workspaces[index].runs.iter().map(|r| r.id).collect(),
         };
-        let removing = |path: &str| Removing {
-            worktree: closing.remove,
-            branch: (closing.remove && closing.delete_branches)
-                .then(|| closing.worktrees.iter().find(|g| g.path == path))
-                .flatten()
-                .and_then(|g| g.branch.as_ref())
-                .map(|(b, _)| (b.clone(), closing.force_branches)),
+        let removing = |path: &str| match delete {
+            true => {
+                let (worktree, branches) = closing.plan.going(path);
+                Removing { worktree, branches }
+            }
+            false => Removing::default(),
         };
         for id in ids {
             let ws = &self.workspaces[index];
@@ -3712,11 +3711,12 @@ impl Root {
             None => ws.pending.drain(..).collect(),
         };
         // A run whose container never came up: only its worktree is left.
-        if closing.remove {
-            let (host, checkout) = (ws.host.clone(), ws.path.clone());
-            for p in dropped.into_iter().filter(|p| p.path != checkout) {
-                let removing = removing(&p.path);
-                self.remove_worktree(&host, &checkout, p.path, removing.branch, None, cx);
+        let (host, checkout) = (ws.host.clone(), ws.path.clone());
+        for p in dropped {
+            let Removing { worktree, branches } = removing(&p.path);
+            let worktree = (worktree && p.path != checkout).then_some(p.path);
+            if worktree.is_some() || !branches.is_empty() {
+                self.clear_away(&host, &checkout, worktree, branches, None, cx);
             }
         }
         if closing.run.is_none() {
@@ -3795,9 +3795,9 @@ impl Root {
             state::forget_unsaved(&state::unsaved_key(&target, &file));
         }
         let worktree = (removing.worktree && run.path != checkout).then(|| run.path.clone());
-        let branch = removing.branch;
-        match (container, worktree) {
-            (Some(container), worktree) => {
+        let branches = removing.branches;
+        match container {
+            Some(container) => {
                 run.place.host.update(cx, |h, _| h.stop());
                 let this = cx.entity().downgrade();
                 let host2 = host.clone();
@@ -3811,15 +3811,7 @@ impl Root {
                                 }
                                 // Its folder is free once nothing in the
                                 // container holds it.
-                                match worktree {
-                                    Some(path) => root
-                                        .remove_worktree(&host2, &checkout, path, branch, done, cx),
-                                    None => {
-                                        if let Some(done) = done {
-                                            done(Ok("Closed the run.".into()), cx);
-                                        }
-                                    }
-                                }
+                                root.clear_away(&host2, &checkout, worktree, branches, done, cx);
                                 cx.notify();
                             });
                         },
@@ -3827,82 +3819,58 @@ impl Root {
                     )
                 });
             }
-            (None, Some(path)) => self.remove_worktree(&host, &checkout, path, branch, done, cx),
-            (None, None) => {
-                if let Some(done) = done {
-                    cx.defer(|cx| done(Ok("Closed the run.".into()), cx));
-                }
-            }
+            None => self.clear_away(&host, &checkout, worktree, branches, done, cx),
         }
         self.drop_unused_hosts(cx);
     }
 
-    /// Removes the worktree at `path`, then deletes `branch` from the
-    /// repository at `repo` if asked: only if merged, unless forced. Only
-    /// what wasn't done, a branch kept or a failure, shows in the notice;
-    /// `done` hears all of it, a deleted branch's commit too.
-    fn remove_worktree(
+    /// Removes the worktree at `worktree` if given, then deletes `branches`
+    /// from the repository at `repo`: each only if merged, unless forced.
+    /// Only what wasn't done, a branch kept or a failure, shows in the
+    /// notice; `done` hears all of it, a deleted branch's commit too.
+    fn clear_away(
         &mut self,
         host: &Entity<Host>,
         repo: &str,
-        path: String,
-        branch: Option<(String, bool)>,
+        worktree: Option<String>,
+        branches: Vec<close_plan::Deleting>,
         done: Option<Done>,
         cx: &mut Context<Self>,
     ) {
         let this = cx.entity().downgrade();
         let (host2, repo) = (host.clone(), repo.to_string());
+        let Some(path) = worktree else {
+            cx.defer(move |cx| {
+                delete_branches(
+                    this,
+                    host2,
+                    repo,
+                    branches,
+                    "Closed the run.".into(),
+                    done,
+                    cx,
+                )
+            });
+            return;
+        };
         let name = path.clone();
         host.update(cx, |h, cx| {
             h.remove_worktree(
                 path,
                 move |result, cx| {
-                    let removed = format!("Removed the worktree {name}.");
                     if let Err(e) = result {
-                        let e = format!("{name} wasn't removed: {e}");
+                        let mut e = format!("{name} wasn't removed: {e}");
+                        if !branches.is_empty() {
+                            e.push_str(" Its branches were kept.");
+                        }
                         let _ = this.update(cx, |root, cx| {
                             root.tell(e.clone());
                             cx.notify();
                         });
                         return done.map_or((), |done| done(Err(e), cx));
                     }
-                    let Some((branch, force)) = branch else {
-                        return done.map_or((), |done| done(Ok(removed), cx));
-                    };
-                    host2.update(cx, |h, cx| {
-                        let b = branch.clone();
-                        h.delete_branch(
-                            repo,
-                            branch,
-                            force,
-                            move |result, cx| {
-                                // The notice speaks only of a branch kept: one
-                                // deleted, or gone already, is what was asked.
-                                let answer = match result {
-                                    Ok(Some(tip)) => format!(
-                                        "{removed} Deleted the branch {b}, which was at {tip}: \
-                                         `git branch {b} {tip}` brings it back."
-                                    ),
-                                    Ok(None) => format!(
-                                        "{removed} The branch {b} was gone already, deleted \
-                                         outside Ridgerunner."
-                                    ),
-                                    Err(e) => {
-                                        let told = format!("Kept the branch {b}: {e}.");
-                                        let _ = this.update(cx, |root, cx| {
-                                            root.tell(told);
-                                            cx.notify();
-                                        });
-                                        format!("{removed} Kept the branch {b}: {e}.")
-                                    }
-                                };
-                                if let Some(done) = done {
-                                    done(Ok(answer), cx);
-                                }
-                            },
-                            cx,
-                        )
-                    });
+                    let removed = format!("Removed the worktree {name}.");
+                    delete_branches(this, host2, repo, branches, removed, done, cx)
                 },
                 cx,
             )
@@ -3937,21 +3905,31 @@ impl Root {
         let Some(closing) = self.closing.as_mut() else {
             return;
         };
+        let key = ev.keystroke.key.as_str();
+        if key == "escape" {
+            self.closing = None;
+            self.focus_active(window, cx);
+            cx.notify();
+            return;
+        }
         if closing.quiet {
             return;
         }
-        let ask = !closing.worktrees.is_empty();
-        match ev.keystroke.key.as_str() {
-            "escape" => {
-                self.closing = None;
-                self.focus_active(window, cx);
-            }
-            "enter" => return self.finish_close(window, cx),
-            "up" | "down" | "tab" if ask => closing.remove = !closing.remove,
-            "space" if ask => closing.remember = !closing.remember,
-            "b" if ask && closing.remove && has_branches(closing) => {
-                closing.delete_branches = !closing.delete_branches
-            }
+        let toggles = closing.plan.toggles();
+        // The toggles, then the box; none of either with nothing offered.
+        let n = match closing.plan.is_empty() {
+            true => 0,
+            false => toggles.len() + 1,
+        };
+        match key {
+            "enter" => return self.finish_close(true, window, cx),
+            "up" if n > 0 => closing.at = Some(closing.at.map_or(n - 1, |at| (at + n - 1) % n)),
+            "down" | "tab" if n > 0 => closing.at = Some(closing.at.map_or(0, |at| (at + 1) % n)),
+            "space" => match closing.at {
+                Some(at) if at < toggles.len() => closing.plan.toggle(toggles[at]),
+                Some(at) if at == toggles.len() && n > 0 => closing.quietly = !closing.quietly,
+                _ => {}
+            },
             _ => {}
         }
         cx.notify();
@@ -4076,15 +4054,8 @@ impl Root {
                 "Every run in it ends: agents, terminals and containers.",
             ),
         };
-        let unsaved: Vec<String> = (ws.runs.iter())
-            .filter(|r| closing.run.is_none_or(|id| r.id == id))
-            .flat_map(|r| {
-                (r.tabs.iter())
-                    .filter(|t| ws.tab_dirty(r, t, cx))
-                    .map(|t| t.title(cx))
-                    .chain(r.changes.read(cx).unsaved(cx))
-            })
-            .collect();
+        let unsaved = unsaved_edits(ws, closing.run, cx);
+        let offers = !closing.plan.is_empty();
         let mut card = dialog_card(t, 560.)
             .child(dialog_title(t, &title))
             .child(div().text_color(t.muted).child(what))
@@ -4095,202 +4066,271 @@ impl Root {
                         .child(format!("Unsaved edits are lost: {}.", unsaved.join(", "))),
                 )
             });
-        if !closing.worktrees.is_empty() {
-            let pick = |remove: bool| {
-                cx.listener(move |this: &mut Self, _: &gpui::ClickEvent, _, cx| {
-                    if let Some(c) = this.closing.as_mut() {
-                        c.remove = remove;
-                    }
-                    cx.notify();
-                })
-            };
-            let changes: Vec<String> = (closing.worktrees.iter())
-                .map(|g| {
-                    let name = g.path.rsplit('/').next().unwrap_or(&g.path);
-                    match &g.changes {
-                        None => format!("{name}: counting changes…"),
-                        Some(Ok(0)) => format!("{name}: no uncommitted changes"),
-                        Some(Ok(1)) => format!("{name}: 1 uncommitted change"),
-                        Some(Ok(n)) => format!("{name}: {n} uncommitted changes"),
-                        Some(Err(e)) => format!("{name}: changes unknown ({e})"),
-                    }
-                })
-                .collect();
-            let losing = (closing.worktrees.iter()).any(|g| !matches!(g.changes, Some(Ok(0))));
-            let several = closing.worktrees.len() > 1;
-            card = card
-                .child(
-                    option_card(
-                        t,
-                        "keep-worktree",
-                        !closing.remove,
-                        false,
-                        if several {
-                            "Keep the worktrees"
-                        } else {
-                            "Keep the worktree"
-                        },
-                        "The folder and its branch stay, changes and all.",
-                    )
-                    .on_click(pick(false)),
+        if offers {
+            let picked = closing.plan.toggles().len();
+            card = card.child(self.close_list(t, closing, cx)).child(
+                checkbox(
+                    t,
+                    "close-quietly",
+                    closing.quietly,
+                    close_plan::QUIETLY,
+                    cx.listener(|this, _, _, cx| {
+                        if let Some(c) = this.closing.as_mut() {
+                            c.quietly = !c.quietly;
+                        }
+                        cx.notify();
+                    }),
                 )
-                .child(
-                    option_card(
-                        t,
-                        "remove-worktree",
-                        closing.remove,
-                        false,
-                        if several {
-                            "Remove the worktrees"
-                        } else {
-                            "Remove the worktree"
-                        },
-                        "The folder goes, with any uncommitted changes.",
-                    )
-                    .on_click(pick(true)),
-                )
-                .child(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .text_size(px(12.))
-                        .text_color(if closing.remove && losing {
-                            t.error
-                        } else {
-                            t.muted
-                        })
-                        .children(changes.into_iter().map(|c| div().child(c))),
-                );
-            if closing.remove && has_branches(closing) {
-                card = card.child(self.branches_part(t, closing, cx));
-            }
-            card = card.child(checkbox(
-                t,
-                "remember",
-                closing.remember,
-                "Remember this decision",
-                cx.listener(|this, _, _, cx| {
-                    if let Some(c) = this.closing.as_mut() {
-                        c.remember = !c.remember;
-                    }
-                    cx.notify();
-                }),
-            ));
+                .px(px(6.))
+                .py(px(3.))
+                .rounded(px(4.))
+                .when(closing.at == Some(picked), |d| d.bg(t.hover)),
+            );
         }
-        card = card.child(
-            div()
-                .flex()
-                .items_center()
-                .gap(px(8.))
-                .child(div().text_color(t.faint).text_size(px(12.)).child(
-                    if closing.worktrees.is_empty() {
-                        "Enter closes · Esc cancels"
-                    } else {
-                        "Enter closes · ↑↓ switches · B branches · Space remembers · Esc cancels"
-                    },
-                ))
-                .child(div().flex_1())
+        let close = |delete: bool| {
+            cx.listener(move |this: &mut Self, _: &gpui::ClickEvent, window, cx| {
+                this.finish_close(delete, window, cx)
+            })
+        };
+        let mut footer = div()
+            .flex()
+            .items_center()
+            .gap(px(8.))
+            .child(
+                div()
+                    .text_color(t.faint)
+                    .text_size(px(12.))
+                    .child(match offers {
+                        true => "Enter closes and deletes · ↑↓ Space ticks · Esc cancels",
+                        false => "Enter closes · Esc cancels",
+                    }),
+            )
+            .child(div().flex_1());
+        footer = match offers {
+            true => footer
                 .child(
-                    button(t, "close-cancel", "Cancel", false).on_click(cx.listener(
-                        |this, _, window, cx| {
-                            this.closing = None;
-                            this.focus_active(window, cx);
-                            cx.notify();
-                        },
-                    )),
+                    button(t, "close-keep", "Close, delete nothing", false).on_click(close(false)),
                 )
                 .child(
-                    button(t, "close-confirm", "Close", true)
-                        .on_click(cx.listener(|this, _, window, cx| this.finish_close(window, cx))),
+                    button(t, "close-confirm", "Close and delete selected", true)
+                        .on_click(close(true)),
                 ),
-        );
-        Some(overlay(card))
+            false => footer.child(button(t, "close-confirm", "Close", true).on_click(close(true))),
+        };
+        Some(overlay(card.child(footer)))
     }
 }
 
 impl Root {
-    /// The close dialog's branches, for worktrees being removed: whether
-    /// they go too, each one's merged state, and whether those not merged
-    /// go anyway.
-    fn branches_part(&self, t: &Theme, closing: &Closing, cx: &mut Context<Self>) -> Div {
-        let branches: Vec<_> = (closing.worktrees.iter())
-            .filter_map(|g| g.branch.as_ref())
-            .collect();
-        let unmerged = |m: &Option<Result<proto::BranchMerge, String>>| matches!(m, Some(Ok(m)) if m.into.is_none());
-        let any_unmerged = branches.iter().any(|(_, m)| unmerged(m));
-        let label = match branches.as_slice() {
-            [(b, _)] => format!("Delete the local branch {b} too"),
-            _ => "Delete their local branches too".to_string(),
+    /// The close dialog's list, top to bottom: each run's worktree with its
+    /// changes, then its branches from the top of its stack down, each with
+    /// whether it's merged, and why it's kept when it's unticked.
+    fn close_list(&self, t: &Theme, closing: &Closing, cx: &mut Context<Self>) -> Div {
+        let plan = &closing.plan;
+        let toggles = plan.toggles();
+        let picked = |toggle| {
+            closing
+                .at
+                .is_some_and(|at| toggles.get(at) == Some(&toggle))
         };
-        let lines = branches.iter().map(|(b, m)| {
-            let (text, color) = match m {
-                None => (format!("{b}: checking whether it's merged…"), t.muted),
-                Some(Ok(m)) => match &m.into {
-                    Some(into) => (format!("{b}: merged into {into}"), t.muted),
-                    None if closing.force_branches => (
-                        format!("{b}: not merged, its {} commits lost", m.ahead),
-                        t.error,
-                    ),
-                    None => (
-                        format!("{b}: not merged ({} commits), so it's kept", m.ahead),
-                        t.input,
-                    ),
-                },
-                Some(Err(e)) => (
-                    format!("{b}: kept, as it couldn't be checked ({e})"),
-                    t.input,
-                ),
-            };
-            div().text_color(color).child(text)
-        });
-        let mut part = div()
+        let several = plan.groups.len() > 1;
+        let mut list = div()
             .flex()
             .flex_col()
-            .gap(px(6.))
-            .pl(px(20.))
-            .child(checkbox(
-                t,
-                "delete-branches",
-                closing.delete_branches,
-                &label,
-                cx.listener(|this, _, _, cx| {
-                    if let Some(c) = this.closing.as_mut() {
-                        c.delete_branches = !c.delete_branches;
-                    }
-                    cx.notify();
-                }),
-            ));
-        if closing.delete_branches {
-            part = part.child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .pl(px(18.))
-                    .text_size(px(12.))
-                    .children(lines),
-            );
-            if any_unmerged {
-                part = part.child(checkbox(
+            .gap(px(2.))
+            .p(px(8.))
+            .rounded(px(6.))
+            .border_1()
+            .border_color(t.border);
+        for (g, group) in plan.groups.iter().enumerate() {
+            let folder = folder_name(&group.path);
+            match &group.tree {
+                Some(tree) => {
+                    let (note, tone) = close_plan::tree_note(tree);
+                    let toggle = close_plan::Toggle::Tree(g);
+                    list = list.child(
+                        close_row(
+                            t,
+                            SharedString::from(format!("close-tree-{g}")),
+                            Some(tree.checked()),
+                            picked(toggle),
+                            format!("Remove the worktree {folder}"),
+                            note,
+                            tone,
+                        )
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            if let Some(c) = this.closing.as_mut() {
+                                c.plan.toggle(toggle);
+                            }
+                            cx.notify();
+                        })),
+                    );
+                }
+                None if several && !group.branches.is_empty() => {
+                    list = list.child(
+                        div()
+                            .px(px(6.))
+                            .py(px(3.))
+                            .text_size(px(12.))
+                            .text_color(t.muted)
+                            .child(format!("{folder}, the workspace's checkout, stays")),
+                    );
+                }
+                None => {}
+            }
+            for (b, branch) in group.branches.iter().enumerate() {
+                let state = plan.state(group, branch);
+                let deletable = state.deletable();
+                let checked = plan.checked(group, branch);
+                let (note, tone) = close_plan::branch_note(&state, checked);
+                let toggle = close_plan::Toggle::Branch(g, b);
+                let mut row = close_row(
                     t,
-                    "force-branches",
-                    closing.force_branches,
-                    "Delete them anyway, though not merged",
-                    cx.listener(|this, _, _, cx| {
+                    SharedString::from(format!("close-branch-{g}-{b}")),
+                    deletable.then_some(checked),
+                    picked(toggle),
+                    format!("Delete {}", branch.name),
+                    note,
+                    tone,
+                )
+                .when(group.tree.is_some(), |d| d.ml(px(18.)));
+                if deletable {
+                    row = row.on_click(cx.listener(move |this, _, _, cx| {
                         if let Some(c) = this.closing.as_mut() {
-                            c.force_branches = !c.force_branches;
+                            c.plan.toggle(toggle);
                         }
                         cx.notify();
-                    }),
-                ));
+                    }));
+                }
+                list = list.child(row);
             }
         }
-        part
+        list
     }
 }
 
-/// Some worktree the close dialog is for has a branch checked out.
-fn has_branches(closing: &Closing) -> bool {
-    closing.worktrees.iter().any(|g| g.branch.is_some())
+/// A line of the close dialog's list: a box to tick, or none for what
+/// can't go (`on` None), the label, and a note on the right in its tone.
+fn close_row(
+    t: &Theme,
+    id: SharedString,
+    on: Option<bool>,
+    picked: bool,
+    label: String,
+    note: String,
+    tone: close_plan::Tone,
+) -> Stateful<Div> {
+    let ticked = on == Some(true);
+    div()
+        .id(id)
+        .flex()
+        .items_center()
+        .gap(px(8.))
+        .px(px(6.))
+        .py(px(3.))
+        .rounded(px(4.))
+        .text_size(px(12.))
+        .when(on.is_some(), |d| {
+            d.cursor_pointer().hover(|s| s.bg(t.hover))
+        })
+        .when(picked, |d| d.bg(t.hover))
+        .child(
+            div()
+                .flex_none()
+                .size(px(10.))
+                .rounded(px(2.))
+                .border_1()
+                .border_color(match on {
+                    Some(true) => t.accent,
+                    Some(false) => t.muted,
+                    None => t.border,
+                })
+                .when(ticked, |d| d.bg(t.accent)),
+        )
+        .child(
+            div()
+                .flex_none()
+                .text_color(if on.is_some() { t.text } else { t.faint })
+                .child(label),
+        )
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .text_right()
+                .text_color(match tone {
+                    close_plan::Tone::Fine => t.muted,
+                    close_plan::Tone::Kept => t.input,
+                    close_plan::Tone::Lost => t.error,
+                })
+                .child(note),
+        )
+}
+
+/// The titles of the files with unsaved edits in the run `run` of `ws`, or
+/// in all its runs with `run` None.
+fn unsaved_edits(ws: &Workspace, run: Option<u32>, cx: &App) -> Vec<String> {
+    (ws.runs.iter())
+        .filter(|r| run.is_none_or(|id| r.id == id))
+        .flat_map(|r| {
+            (r.tabs.iter())
+                .filter(|t| ws.tab_dirty(r, t, cx))
+                .map(|t| t.title(cx))
+                .chain(r.changes.read(cx).unsaved(cx))
+        })
+        .collect()
+}
+
+/// Deletes `branches` from the repository at `repo`, one after another,
+/// then tells `done` all of it after `answer`. A branch kept shows in the
+/// notice unless it was deleted only if merged without asking; one
+/// deleted, or gone already, is what was asked and doesn't.
+fn delete_branches(
+    this: gpui::WeakEntity<Root>,
+    host: Entity<Host>,
+    repo: String,
+    mut branches: Vec<close_plan::Deleting>,
+    answer: String,
+    done: Option<Done>,
+    cx: &mut App,
+) {
+    if branches.is_empty() {
+        return done.map_or((), |done| done(Ok(answer), cx));
+    }
+    let deleting = branches.remove(0);
+    let (host2, repo2) = (host.clone(), repo.clone());
+    host.update(cx, |h, cx| {
+        let b = deleting.name.clone();
+        h.delete_branch(
+            repo,
+            deleting.name,
+            deleting.force,
+            move |result, cx| {
+                let said = match result {
+                    Ok(Some(tip)) => format!(
+                        "Deleted the branch {b}, which was at {tip}: \
+                         `git branch {b} {tip}` brings it back."
+                    ),
+                    Ok(None) => {
+                        format!("The branch {b} was gone already, deleted outside Ridgerunner.")
+                    }
+                    Err(e) => {
+                        let kept = format!("Kept the branch {b}: {e}.");
+                        if deleting.tell {
+                            let _ = this.update(cx, |root, cx| {
+                                root.tell(kept.clone());
+                                cx.notify();
+                            });
+                        }
+                        kept
+                    }
+                };
+                let answer = format!("{answer} {said}");
+                delete_branches(this, host2, repo2, branches, answer, done, cx)
+            },
+            cx,
+        )
+    });
 }
 
 /// A small box to tick, with its label, as the close dialog's.

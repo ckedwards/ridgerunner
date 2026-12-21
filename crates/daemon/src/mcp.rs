@@ -106,13 +106,13 @@ fn tools() -> Value {
         },
         {
             "name": "close_run",
-            "description": "Closes a run of your workspace, yours if `run` isn't given: its agent and terminals end, and its container if no other run shares it. With `remove_worktree`, its worktree's folder is removed too; with `delete_branch` as well, its local branch is deleted after. Use it once the run's work is merged and the user has agreed it's done. Unless `force`, nothing is closed when the worktree has uncommitted changes, the user has unsaved edits in the run, or the branch isn't merged (into the trunk, or by a merged pull request): the answer says which, to ask the user about. A deleted branch's last commit is in the answer, and in Ridgerunner's notice, to make it again. Closing your own run ends your session: the answer comes first.",
+            "description": "Closes a run of your workspace, yours if `run` isn't given: its agent and terminals end, and its container if no other run shares it. With `remove_worktree`, its worktree's folder is removed too; with `delete_branch` as well, its local branch is deleted after, and so is every other branch of its stack that's merged and checked out nowhere else; one of those that isn't merged is kept, and the answer says so. Use it once the run's work is merged and the user has agreed it's done. Unless `force`, nothing is closed when the worktree has uncommitted changes, the user has unsaved edits in the run, or the run's own branch isn't merged (into the trunk, or by a merged pull request): the answer says which, to ask the user about. `force` never deletes the stack's other branches unless they're merged. A deleted branch's last commit is in the answer, to make it again. Closing your own run ends your session: the answer comes first.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
                     "run": {"type": "string", "description": "The run's folder, name or branch, as `runs` lists them: your own run if not given."},
                     "remove_worktree": {"type": "boolean", "description": "Remove the run's worktree, its folder. Not for a run in the workspace's checkout."},
-                    "delete_branch": {"type": "boolean", "description": "Delete the run's local branch once its worktree is removed: needs `remove_worktree`."},
+                    "delete_branch": {"type": "boolean", "description": "Delete the run's local branch once its worktree is removed, and its stack's other branches that are merged: needs `remove_worktree`."},
                     "force": {"type": "boolean", "description": "Go ahead though uncommitted changes, unsaved edits or an unmerged branch would be lost. Only when the user said so."}
                 }
             }

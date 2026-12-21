@@ -8,7 +8,7 @@
 //! same size, so switching doesn't move the dialog.
 
 use super::*;
-use crate::state::{AgentRuns, Appearance, SCROLLBACKS, WorktreeClose};
+use crate::state::{AgentRuns, Appearance, SCROLLBACKS};
 use crate::theme::Pair;
 use gpui::ScrollHandle;
 use gpui_kit::component::scroll::{Scrollbar, ScrollbarMode};
@@ -19,24 +19,25 @@ const SCROLLBACK: usize = 1;
 const CLAUDE: usize = 2;
 const SSH_AGENT: usize = 3;
 const GH: usize = 4;
-const WORKTREE: usize = 5;
+const CLOSE_QUIETLY: usize = 5;
 const AGENT: usize = 6;
 const AGENT_RUNS: usize = 7;
 
 /// General's rows, in order, for the keys.
 const GENERAL: [usize; 8] = [
-    AGENT, SOUNDS, SCROLLBACK, CLAUDE, SSH_AGENT, GH, WORKTREE, AGENT_RUNS,
+    AGENT,
+    SOUNDS,
+    SCROLLBACK,
+    CLAUDE,
+    SSH_AGENT,
+    GH,
+    CLOSE_QUIETLY,
+    AGENT_RUNS,
 ];
 
 /// The grid's cells: a pair to a row, dark then light.
 const CELLS: usize = Pair::ALL.len() * 2;
 
-const WORKTREES: [Option<WorktreeClose>; 4] = [
-    None,
-    Some(WorktreeClose::Keep),
-    Some(WorktreeClose::Remove),
-    Some(WorktreeClose::RemoveWithBranch),
-];
 const AGENT_RUNS_ALL: [AgentRuns; 3] = [AgentRuns::Off, AgentRuns::Start, AgentRuns::StartAndClose];
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -181,7 +182,7 @@ impl Root {
             CLAUDE => self.container_defaults.claude = !self.container_defaults.claude,
             SSH_AGENT => self.container_defaults.ssh_agent = !self.container_defaults.ssh_agent,
             GH => self.container_defaults.gh = !self.container_defaults.gh,
-            WORKTREE => self.close_worktree = WORKTREES[index % WORKTREES.len()],
+            CLOSE_QUIETLY => self.close_quietly = !self.close_quietly,
             AGENT => self.default_agent = Some(AgentKind::ALL[index % AgentKind::ALL.len()]),
             AGENT_RUNS => self.agent_runs = AGENT_RUNS_ALL[index % AGENT_RUNS_ALL.len()],
             _ => {}
@@ -203,10 +204,6 @@ impl Root {
                     .position(|s| *s == self.scrollback)
                     .unwrap_or(1);
                 moved(at, SCROLLBACKS.len())
-            }
-            WORKTREE => {
-                let at = WORKTREES.iter().position(|w| *w == self.close_worktree);
-                moved(at.unwrap_or(0), WORKTREES.len())
             }
             AGENT_RUNS => {
                 let at = AGENT_RUNS_ALL.iter().position(|a| *a == self.agent_runs);
@@ -461,9 +458,6 @@ impl Root {
             .iter()
             .position(|s| *s == self.scrollback)
             .unwrap_or(1);
-        let tree_at = (WORKTREES.iter())
-            .position(|w| *w == self.close_worktree)
-            .unwrap_or(0);
         let runs_at = (AGENT_RUNS_ALL.iter())
             .position(|a| *a == self.agent_runs)
             .unwrap_or(2);
@@ -511,11 +505,12 @@ impl Root {
             )))
             .child(row(SSH_AGENT, "", cx).child(check(SSH_AGENT, c.ssh_agent, "The SSH agent", cx)))
             .child(row(GH, "", cx).child(check(GH, c.gh, "gh's sign-in", cx)))
-            .child({
-                let choices = ["Ask", "Keep", "Remove", "Remove + branch"];
-                let seg = self.segment(&t, WORKTREE, &choices, tree_at, cx);
-                row(WORKTREE, "Closing a run's worktree", cx).child(seg)
-            })
+            .child(row(CLOSE_QUIETLY, "Closing a run", cx).child(check(
+                CLOSE_QUIETLY,
+                self.close_quietly,
+                close_plan::QUIETLY,
+                cx,
+            )))
             .child({
                 let choices = ["Off", "Start", "Start and close"];
                 let seg = self.segment(&t, AGENT_RUNS, &choices, runs_at, cx);
