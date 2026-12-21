@@ -597,3 +597,13 @@ reads isn't heard as a change.
 - [ ] **No loop in a quiet folder:** with `u1-stuff` open in the installed app, after updating
       it, `ridged` stays near idle, and no `git diff` runs over and over in that folder
       (`pgrep -fa "git -C .*u1-stuff"` stays empty between looks).
+
+## ridged keeping its files over a day
+
+Tested: the same git or gh read asked hundreds of times at once runs one at a time, with one
+more run after it, so threads and open files stay flat rather than one each per request.
+
+- [ ] **A flat count over a day:** with the installed app updated and used as usual for a day,
+      its `ridged serve` holds about as many files at the end as an hour in
+      (`ls /proc/<pid>/fd | wc -l`, the pid from `pgrep -f "ridged-.* serve"`), and run tabs
+      keep their branch names rather than flickering to "worktree".

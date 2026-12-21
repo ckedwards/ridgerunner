@@ -456,6 +456,10 @@ One small static binary runs wherever a workspace lives. The app never touches a
   command that connects picks the build by `uname -sm` there, so choosing costs no round trip,
   and says which build is missing when it isn't there. Each build is named by a hash of its
   bytes, so the app only ever talks to its own builds.
+- **Answers a read once at a time:** a git or gh read asked again while the same one is being
+  answered, for the same connection, runs once more after it rather than alongside, however
+  often it was asked meanwhile, so the last asking still gets an answer from after it. Asked
+  faster than git answers, a thread a request piled up until `ridged` had no files left.
 - **Watches what git doesn't ignore:** each folder git doesn't ignore, without recursion, and
   the git directory. Watching a whole worktree takes an inotify watch per folder, and build
   output is most of them: 15,491 folders in this repository, against 29.
