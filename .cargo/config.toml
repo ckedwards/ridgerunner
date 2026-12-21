@@ -6,3 +6,14 @@ linker = "rust-lld"
 
 [target.aarch64-unknown-linux-musl]
 linker = "rust-lld"
+
+# libghostty-vt-sys builds Ghostty in its OUT_DIR, under target/, and
+# Ghostty's build asks git for the tags on HEAD. Git would walk up into this
+# repository and find ours, and Ghostty panics at any tag but its own
+# version's, so every build of a tagged commit failed. Git started under
+# target/ stops there and finds no repository, and Ghostty builds as a dev
+# version. The ceiling is target/, not the workspace root, because [env]
+# also reaches `cargo run` and `cargo test`, and a ceiling at the root would
+# stop git working in the checkout's folders for the app they start.
+[env]
+GIT_CEILING_DIRECTORIES = { value = "target", relative = true }
