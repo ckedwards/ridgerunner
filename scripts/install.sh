@@ -4,8 +4,8 @@
 #   curl -fsSL https://raw.githubusercontent.com/ckedwards/ridgerunner/master/scripts/install.sh | sh
 #
 # It downloads the release for this machine (macOS on Apple silicon, Linux
-# x86_64 or aarch64), checks it against the release's SHA256SUMS, and puts
-# it in place:
+# x86_64 or aarch64), checks it against the release's SHA256SUMS and, when gh
+# is installed, against its attestation, and puts it in place:
 #
 #   macOS   ~/Applications/Ridgerunner.app, and ~/.local/bin/ridge linked to it
 #   Linux   ~/.local/opt/ridgerunner, ~/.local/bin/ridge linked to it, and the
@@ -49,6 +49,38 @@ else
     actual=$(shasum -a 256 "$work/$archive" | cut -d' ' -f1)
 fi
 [ "$actual" = "$expected" ] || fail "$archive doesn't match its checksum: not installing it"
+
+# The checksum, from the same release, shows only that the download arrived
+# whole. The attestation shows this repository's release.yml built it from a
+# v* tag; gh checks it, signed in or not, and signed out reads it with jq.
+attestation() {
+    set -- "$work/$archive" --repo "$repository" --deny-self-hosted-runners \
+        --cert-identity-regex "^https://github\.com/$repository/\.github/workflows/release\.yml@refs/tags/v"
+    [ -z "${RIDGERUNNER_VERSION:-}" ] || set -- "$@" --source-ref "refs/tags/$RIDGERUNNER_VERSION"
+    if gh auth status >/dev/null 2>&1; then
+        gh attestation verify "$@" >/dev/null || return 1
+    elif command -v jq >/dev/null; then
+        curl -fsSL --retry 3 -o "$work/attestations.json" \
+            "https://api.github.com/repos/$repository/attestations/sha256:$actual" || return 3
+        jq -c '.attestations[].bundle' "$work/attestations.json" >"$work/attestations.jsonl" || return 3
+        gh attestation verify "$@" --bundle "$work/attestations.jsonl" >/dev/null || return 1
+    else
+        return 2
+    fi
+}
+by_hand="docs/install.md says how to check it by hand"
+if command -v gh >/dev/null; then
+    checked=0
+    attestation || checked=$?
+    case $checked in
+    0) say "checked $archive's attestation: release.yml built it from a tag" ;;
+    2) say "gh isn't signed in and jq isn't installed, so only the checksum was checked; $by_hand" ;;
+    3) fail "couldn't get $archive's attestation from GitHub; try again later, or $by_hand" ;;
+    *) fail "$archive's attestation doesn't verify: not installing it" ;;
+    esac
+else
+    say "gh isn't installed, so only the checksum was checked, not that release.yml built it; $by_hand"
+fi
 
 mkdir "$work/unpacked"
 tar -xzf "$work/$archive" -C "$work/unpacked"
