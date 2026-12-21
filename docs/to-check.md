@@ -585,3 +585,12 @@ folders one at a time was slow, is untried.
       flashes under the workspace tabs, while the workspace opens or after.
 - [ ] **Changes still show there:** an edit, a new file in a new folder, and a commit reach
       the files tab.
+
+## ridged looking at a folder without changing it
+
+Tested: a `git status` from `ridged` no longer rewrites the index, and a file git only opens or
+reads isn't heard as a change.
+
+- [ ] **No loop in a quiet folder:** with `u1-stuff` open in the installed app, after updating
+      it, `ridged` stays near idle, and no `git diff` runs over and over in that folder
+      (`pgrep -fa "git -C .*u1-stuff"` stays empty between looks).

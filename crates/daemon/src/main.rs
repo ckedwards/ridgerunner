@@ -1693,7 +1693,7 @@ fn worktree_remove(path: &str) -> Result<(), String> {
         &["rev-parse", "--path-format=absolute", "--git-common-dir"],
     )?;
     let in_repo = |args: &[&str]| {
-        let output = Command::new("git")
+        let output = git_command()
             .arg("--git-dir")
             .arg(&common)
             .args(args)
@@ -1710,8 +1710,38 @@ fn worktree_remove(path: &str) -> Result<(), String> {
 }
 
 /// Runs git in `path`, for its output, or what it said on failing.
+/// `git`, taking none of the locks it takes only when it can: a read such
+/// as `git status` or `git diff` otherwise refreshes the index under
+/// `index.lock`, and the watcher, hearing that, asks again, a loop that ran
+/// git several times a second in a folder where nothing changed.
+pub(crate) fn git_command() -> Command {
+    let mut command = Command::new("git");
+    command.env("GIT_OPTIONAL_LOCKS", "0");
+    command
+}
+
+/// A lock file git makes and removes inside a git directory, as around
+/// writing the index or a ref: its own change follows, so the lock is
+/// noise. A working file such as `Cargo.lock` isn't one.
+fn git_lock(path: &Path) -> bool {
+    path.extension().is_some_and(|e| e == "lock")
+        && path.components().any(|c| c.as_os_str() == ".git")
+}
+
+/// An event that changed something: made, written, removed or renamed. Not
+/// a file opened or read: inotify reports those too, and git reading a
+/// folder to look at it would otherwise be heard as a change to it.
+fn is_change(kind: &notify::EventKind) -> bool {
+    use notify::event::{AccessKind, AccessMode, EventKind};
+    match kind {
+        EventKind::Access(AccessKind::Close(AccessMode::Write)) => true,
+        EventKind::Access(_) => false,
+        _ => true,
+    }
+}
+
 fn git(path: &str, args: &[&str]) -> Result<String, String> {
-    let output = Command::new("git")
+    let output = git_command()
         .arg("-C")
         .arg(path)
         .args(args)
@@ -1798,7 +1828,7 @@ fn parse_worktrees(text: &str) -> Vec<proto::Worktree> {
 /// password, which nobody could type: a fetch that would, or that takes
 /// over a minute, fails.
 fn fetch(path: &str) -> Result<(), String> {
-    let mut child = Command::new("git")
+    let mut child = git_command()
         .arg("-C")
         .arg(path)
         .args(["fetch", "--all", "--prune", "--quiet"])
@@ -2008,7 +2038,7 @@ fn worktree_folder(branch: &str) -> String {
 
 fn git_status(path: &str) -> Event {
     let started = Instant::now();
-    let output = Command::new("git")
+    let output = git_command()
         .args(["-C", path, "status", "--porcelain=v2", "-z", "--branch"])
         .stdin(Stdio::null())
         .output();
@@ -2132,9 +2162,12 @@ fn watch(
             let mut paths = Vec::new();
             let mut made = Vec::new();
             let mut take = |event: notify::Result<notify::Event>| {
-                if let Ok(event) = event {
+                let Some(event) = event.ok().filter(|e| is_change(&e.kind)) else {
+                    return;
+                };
+                {
                     let created = matches!(event.kind, notify::EventKind::Create(_));
-                    for path in event.paths {
+                    for path in event.paths.into_iter().filter(|p| !git_lock(p)) {
                         if created && !all && path.is_dir() {
                             made.push(path.clone());
                         }
@@ -2202,7 +2235,7 @@ fn ignored_filter(root: &Path, dirs: Vec<PathBuf>) -> Vec<PathBuf> {
     if dirs.is_empty() {
         return dirs;
     }
-    let child = Command::new("git")
+    let child = git_command()
         .arg("-C")
         .arg(root)
         .args(["check-ignore", "-z", "--stdin"])
@@ -2247,7 +2280,7 @@ fn ignored_filter(root: &Path, dirs: Vec<PathBuf>) -> Vec<PathBuf> {
 /// below is often another worktree's, and Branch mode compares with it.
 fn git_dirs(root: &Path) -> Vec<(PathBuf, notify::RecursiveMode)> {
     use notify::RecursiveMode::{NonRecursive, Recursive};
-    let output = Command::new("git")
+    let output = git_command()
         .arg("-C")
         .arg(root)
         .args([
@@ -2498,6 +2531,60 @@ mod tests {
             });
         assert!(heard, "no change heard for refs/heads/feat/below");
         std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn looking_at_a_folder_changes_nothing_in_it() {
+        let repo = temp_dir().join(format!("ridged-look-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&repo);
+        std::fs::create_dir_all(&repo).unwrap();
+        let path = repo.to_str().unwrap();
+        git(path, &["init", "-q", "-b", "main"]).unwrap();
+        std::fs::write(repo.join("cart.txt"), "cart\n").unwrap();
+        git(path, &["add", "cart.txt"]).unwrap();
+        let commit = ["-c", "user.name=t", "-c", "user.email=t@example.com"];
+        git(path, &[&commit[..], &["commit", "-q", "-m", "x"]].concat()).unwrap();
+        // A newer time and the same text: a status refreshes the index for
+        // it, under index.lock, unless told not to.
+        let later = std::time::SystemTime::now() + Duration::from_secs(60);
+        let file = std::fs::File::options()
+            .write(true)
+            .open(repo.join("cart.txt"))
+            .unwrap();
+        file.set_modified(later).unwrap();
+
+        let (tx, rx) = mpsc::channel();
+        let _watcher = watch(path, false, tx).unwrap();
+        assert!(matches!(
+            rx.recv_timeout(Duration::from_secs(5)),
+            Ok(Event::Watching { .. })
+        ));
+        // FSEvents can deliver the setup's own changes after the watch has
+        // begun: they're let pass until a second goes by with none. The
+        // file's time stays ahead of now, so each read would bump its access
+        // time, and that mustn't be heard either.
+        while rx.recv_timeout(Duration::from_secs(1)).is_ok() {}
+        git_status(path);
+        let heard: Vec<_> = std::iter::from_fn(|| rx.recv_timeout(Duration::from_secs(1)).ok())
+            .filter_map(|event| match event {
+                Event::Changed { paths, .. } => Some(paths),
+                _ => None,
+            })
+            .flatten()
+            .collect();
+        assert_eq!(heard, Vec::<String>::new(), "a status changed the folder");
+        std::fs::remove_dir_all(&repo).unwrap();
+    }
+
+    #[test]
+    fn git_lock_files_are_noise_but_a_working_lock_file_is_not() {
+        let noise = |p: &str| git_lock(Path::new(p));
+        assert!(noise("/r/.git/index.lock"));
+        assert!(noise("/r/.git/refs/heads/feat/a.lock"));
+        assert!(noise("/r/.git/worktrees/a/index.lock"));
+        assert!(!noise("/r/.git/index"));
+        assert!(!noise("/r/Cargo.lock"));
+        assert!(!noise("/r/crates/app/yarn.lock"));
     }
 
     #[test]
