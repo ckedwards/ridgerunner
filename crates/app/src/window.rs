@@ -1479,6 +1479,26 @@ impl Root {
         }
     }
 
+    /// Moves the active run's tab shown one place along its row, toward
+    /// its end if `later`: not past either end, nor before the files tab,
+    /// which doesn't move.
+    fn nudge_tab(&mut self, later: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(run) = self.workspace().and_then(|ws| ws.run()) else {
+            return;
+        };
+        if self.overview || run.showing_changes || run.tabs.is_empty() {
+            return;
+        }
+        // In the row's places, the files tab first.
+        let from = run.active_tab + 1;
+        let to = match later {
+            true if from < run.tabs.len() => from + 1,
+            false if from > 1 => from - 1,
+            _ => return,
+        };
+        self.bar_nudge(Bar::Tabs, from, to, window, cx);
+    }
+
     /// Moves the active run's tab at `from` to `to`, dragged there.
     fn move_tab(&mut self, from: usize, to: usize, window: &mut Window, cx: &mut Context<Self>) {
         // Each names a tab by its place, which moving changes.
@@ -2149,6 +2169,12 @@ impl Root {
         }
         let m = ev.keystroke.modifiers;
         let key = ev.keystroke.key.as_str();
+        // Ctrl+Alt+PageUp and PageDown move the tab shown along its row.
+        if m.control && m.alt && !m.shift && !m.platform && matches!(key, "pageup" | "pagedown") {
+            self.nudge_tab(key == "pagedown", window, cx);
+            cx.stop_propagation();
+            return;
+        }
         if !m.control || m.alt || m.platform {
             return;
         }
@@ -2225,7 +2251,11 @@ impl Root {
             .border_r_1()
             .border_color(t.border)
             .cursor_pointer()
-            .on_click(cx.listener(|this, _, window, cx| this.show_overview(window, cx)))
+            // Shown as the mouse goes down, as the workspaces' tabs are.
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _, window, cx| this.show_overview(window, cx)),
+            )
             .child("Overview")
             .children(badges(t, all));
         overview = if self.overview {
@@ -2266,10 +2296,7 @@ impl Root {
                 .text_color(if selected { t.bright } else { t.muted })
                 .border_r_1()
                 .border_color(t.border)
-                .cursor_pointer()
-                .on_click(
-                    cx.listener(move |this, _, window, cx| this.select_workspace(i, window, cx)),
-                );
+                .cursor_pointer();
             if selected {
                 tab = tab.bg(t.bg);
             } else {
@@ -2297,12 +2324,11 @@ impl Root {
                     .flex()
                     .justify_end()
                     .child(
-                        close_x(t, SharedString::from(format!("ws-close-{i}"))).on_click(
-                            cx.listener(move |this, _, window, cx| {
+                        tab_bar::own_press(close_x(t, SharedString::from(format!("ws-close-{i}"))))
+                            .on_click(cx.listener(move |this, _, window, cx| {
                                 cx.stop_propagation();
                                 this.ask_close(ws_id, None, window, cx);
-                            }),
-                        ),
+                            })),
                     ),
             );
             row = row.child(self.bar_tab(Bar::Workspaces, i, count, tab, cx));
@@ -2407,7 +2433,6 @@ impl Root {
                 .id(SharedString::from(format!("run-{i}")))
                 .flex_none()
                 .cursor_pointer()
-                .on_click(cx.listener(move |this, _, window, cx| this.select_run(i, window, cx)))
                 .when(!selected, |d| d.hover(|s| s.bg(t.hover)))
                 .flex()
                 .items_center()
@@ -2428,13 +2453,14 @@ impl Root {
                 .child(state_dot(t, state))
                 .child(branch)
                 .child(
-                    close_x(t, SharedString::from(format!("run-close-{i}"))).on_click({
-                        let (ws_id, run_id) = (ws.id, run.id);
-                        cx.listener(move |this, _, window, cx| {
-                            cx.stop_propagation();
-                            this.ask_close(ws_id, Some(run_id), window, cx);
-                        })
-                    }),
+                    tab_bar::own_press(close_x(t, SharedString::from(format!("run-close-{i}"))))
+                        .on_click({
+                            let (ws_id, run_id) = (ws.id, run.id);
+                            cx.listener(move |this, _, window, cx| {
+                                cx.stop_propagation();
+                                this.ask_close(ws_id, Some(run_id), window, cx);
+                            })
+                        }),
                 );
             row = row.child(self.bar_tab(Bar::Runs, i, count, item, cx));
         }
@@ -2490,7 +2516,6 @@ impl Root {
                 tab_button("tab-changes".into(), t, run.showing_changes)
                     .flex_none()
                     .gap(px(6.))
-                    .on_click(cx.listener(|this, _, window, cx| this.select_changes(window, cx)))
                     .child(if unsaved { "files •" } else { "files" })
                     .children(count.filter(|n| *n > 0).map(|n| {
                         div()
@@ -2557,10 +2582,10 @@ impl Root {
                 .when(lifted == Some(i + 1), |d| lift(d, selected, t))
                 .gap(px(6.))
                 .pr(px(6.))
+                // Shown as the mouse went down; a double click renames it.
                 .on_click(cx.listener(move |this, ev: &ClickEvent, window, cx| {
-                    match ev.click_count() {
-                        1 => this.select_tab(i, window, cx),
-                        _ => this.start_rename(i, window, cx),
+                    if ev.click_count() > 1 {
+                        this.start_rename(i, window, cx)
                     }
                 }))
                 .on_mouse_up(
@@ -2582,7 +2607,7 @@ impl Root {
                 .child(
                     // Seen on the tab shown, and on the one under the
                     // mouse.
-                    close_x(t, SharedString::from(format!("tab-close-{i}")))
+                    tab_bar::own_press(close_x(t, SharedString::from(format!("tab-close-{i}"))))
                         .when(!selected, |x| {
                             let faint = t.faint;
                             x.text_color(gpui::transparent_black())

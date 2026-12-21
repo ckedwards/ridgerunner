@@ -182,8 +182,8 @@ the tabs weren't seen.
       elsewhere shuts it.
 - [ ] **Names come back** after quitting and starting the app again.
 - [ ] **The selected tab's accent** runs along its top, as in the identity's window.
-- [ ] **Dragging a tab** moves it, as the next section has it; the tab shown stays shown,
-      and a drag doesn't also select or rename the tab.
+- [ ] **Dragging a tab** moves it, as the next section has it, and shows it from the moment
+      the mouse goes down; a drag doesn't also rename it.
 - [ ] **More tabs than fit** scroll sideways by the wheel or touchpad; a thin scrollbar shows
       along the row's bottom while the mouse is over it, and dragging its thumb scrolls the
       row. A tab dragged to an end scrolls the row that way.
@@ -210,6 +210,12 @@ has no pointer, so a real mouse and touchpad are untried.
       height, however far the mouse wanders up or down; the others slide aside, smoothly at
       60 Hz, as it passes their middles; let go, it settles into place without a jump. A
       press that barely moves is still a click.
+- [ ] **A press shows a tab** on each row, the overview's tab too, before the mouse comes up;
+      a double click on a run's tab still renames it.
+- [ ] **A press on a ×** closes on release without showing or dragging its tab, on each row.
+- [ ] **Ctrl+Alt+PageUp and PageDown** move the run's tab shown one place, sliding, from a
+      terminal and a page as from the files tab; they stop at the ends and never pass the
+      files tab. A test call stood in for the keys.
 - [ ] **A dragged tab held near an end** scrolls the row that way, the others still making
       room as new ones pass under it.
 - [ ] **The order after a restart:** reorder workspaces, a workspace's runs and a run's tabs,
