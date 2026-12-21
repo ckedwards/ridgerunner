@@ -299,7 +299,10 @@ struct Server {
 }
 
 struct Session {
-    writer: Mutex<Box<dyn Write + Send>>,
+    /// What's typed into it, for a thread of its own to write, in order:
+    /// writing blocks while the program isn't reading and the terminal's
+    /// input buffer is full, and only that thread may wait on it.
+    input: Sender<Vec<u8>>,
     master: Mutex<Box<dyn MasterPty + Send>>,
     killer: Mutex<Box<dyn ChildKiller + Send + Sync>>,
     /// Its shell's, or the program's it became: the terminal's foreground
@@ -353,6 +356,12 @@ fn serve(build: &str) {
 }
 
 /// One connection, until it closes.
+///
+/// Its requests are read and handled here one at a time, and the app's
+/// pings among them: a Pong late by 3 s gets the link replaced. So nothing
+/// that can take a while runs here, only what's instant: anything that
+/// walks folders, runs a program, waits on a lock held across I/O or can
+/// block on a write goes to a thread of its own.
 fn client(server: &Arc<Server>, stream: UnixStream) {
     let id = server.next_client.fetch_add(1, Ordering::Relaxed);
     let (tx, rx) = mpsc::channel::<Event>();
@@ -365,11 +374,13 @@ fn client(server: &Arc<Server>, stream: UnixStream) {
         }
     });
     let mut reader = std::io::BufReader::new(stream);
-    let mut watchers = Vec::new();
+    let watchers: Watchers = Arc::new(Mutex::new(Some(Vec::new())));
     let looks = Looks::default();
     while let Ok(Some(request)) = read_frame::<Request>(&mut reader) {
-        handle(server, id, &tx, &mut watchers, &looks, request);
+        handle(server, id, &tx, &watchers, &looks, request);
     }
+    // Its watches end now, and those still being set up when they're ready.
+    watchers.lock().unwrap().take();
     // Gone: its sessions go on, detached.
     for session in server.sessions.lock().unwrap().values() {
         let mut state = session.state.lock().unwrap();
@@ -385,14 +396,19 @@ fn client(server: &Arc<Server>, stream: UnixStream) {
     let _ = writing.join();
 }
 
-/// The changes view's last look at each folder, for one client.
-type Looks = Arc<Mutex<HashMap<String, changes::Look>>>;
+/// The changes view's last look at each folder, for one client. Shared, so
+/// a diff runs git with a look of its own, not under the lock.
+type Looks = Arc<Mutex<HashMap<String, Arc<changes::Look>>>>;
+
+/// A client's watchers, kept while it's connected; `None` once it has gone,
+/// so a watch that's ready only then is dropped rather than kept.
+type Watchers = Arc<Mutex<Option<Vec<Arc<Mutex<notify::RecommendedWatcher>>>>>>;
 
 fn handle(
     server: &Arc<Server>,
     client: u64,
     tx: &Sender<Event>,
-    watchers: &mut Vec<Arc<Mutex<notify::RecommendedWatcher>>>,
+    watchers: &Watchers,
     looks: &Looks,
     request: Request,
 ) {
@@ -405,10 +421,13 @@ fn handle(
             server_pid: std::process::id(),
         }),
         Request::Ping { sent } => send(Event::Pong { sent }),
-        Request::ListDir { path } => send(Event::DirListing {
-            result: list_dir(&path),
-            path,
-        }),
+        Request::ListDir { path } => {
+            let tx = tx.clone();
+            std::thread::spawn(move || {
+                let result = list_dir(&path);
+                let _ = tx.send(Event::DirListing { path, result });
+            });
+        }
         Request::Containers => {
             let tx = tx.clone();
             std::thread::spawn(move || {
@@ -423,12 +442,22 @@ fn handle(
                 let _ = tx.send(git_status(&path));
             });
         }
-        Request::Watch { path, all } => match watch(&path, all, tx.clone()) {
-            Ok(watcher) => watchers.push(watcher),
-            Err(e) => send(Event::Error {
-                message: format!("can't watch {path}: {e}"),
-            }),
-        },
+        // Walking a big worktree takes seconds, and more on macOS.
+        Request::Watch { path, all } => {
+            let (tx, watchers) = (tx.clone(), watchers.clone());
+            std::thread::spawn(move || match watch(&path, all, tx.clone()) {
+                Ok(watcher) => {
+                    if let Some(watchers) = watchers.lock().unwrap().as_mut() {
+                        watchers.push(watcher);
+                    }
+                }
+                Err(e) => {
+                    let _ = tx.send(Event::Error {
+                        message: format!("can't watch {path}: {e}"),
+                    });
+                }
+            });
+        }
         Request::PtyOpen {
             session,
             cwd,
@@ -457,8 +486,9 @@ fn handle(
             }
         }
         Request::PtyInput { session, bytes } => {
-            if let Some(s) = server.sessions.lock().unwrap().get(&session).cloned() {
-                let _ = s.writer.lock().unwrap().write_all(&bytes);
+            let s = server.sessions.lock().unwrap().get(&session).cloned();
+            if let Some(s) = s {
+                let _ = s.input.send(bytes);
             }
         }
         Request::PtyResize {
@@ -536,7 +566,7 @@ fn handle(
             let (tx, looks) = (tx.clone(), looks.clone());
             std::thread::spawn(move || {
                 let result = changes::look(&path, mode, base.as_deref()).map(|(set, look)| {
-                    looks.lock().unwrap().insert(path.clone(), look);
+                    looks.lock().unwrap().insert(path.clone(), Arc::new(look));
                     set
                 });
                 let _ = tx.send(Event::Changes { path, mode, result });
@@ -556,8 +586,9 @@ fn handle(
         Request::FileDiff { path, file } => {
             let (tx, looks) = (tx.clone(), looks.clone());
             std::thread::spawn(move || {
-                // git runs outside the lock: the look only names the base.
-                let result = match looks.lock().unwrap().get(&path) {
+                // git runs outside the lock, which `Children` takes inline.
+                let look = looks.lock().unwrap().get(&path).cloned();
+                let result = match look {
                     Some(look) => look.diff(&path, &file),
                     None => Err(format!("{path} hasn't been looked at")),
                 };
@@ -596,12 +627,16 @@ fn handle(
                 });
             });
         }
-        Request::FindFile { path } => send(Event::FileFound {
-            found: full_path(&path)
-                .ok()
-                .filter(|full| std::path::Path::new(full).is_file()),
-            path,
-        }),
+        // A stat can hang on a network mount.
+        Request::FindFile { path } => {
+            let tx = tx.clone();
+            std::thread::spawn(move || {
+                let found = full_path(&path)
+                    .ok()
+                    .filter(|full| std::path::Path::new(full).is_file());
+                let _ = tx.send(Event::FileFound { found, path });
+            });
+        }
         Request::Dirty { path } => {
             let tx = tx.clone();
             std::thread::spawn(move || {
@@ -1137,8 +1172,18 @@ fn pty_open(
     let mut child = pty.slave.spawn_command(command)?;
     drop(pty.slave);
     let mut reader = pty.master.try_clone_reader()?;
+    let mut writer = pty.master.take_writer()?;
+    let (input, typed) = mpsc::channel::<Vec<u8>>();
+    // Until the session is gone and its sender with it, or the terminal is.
+    std::thread::spawn(move || {
+        for bytes in typed {
+            if writer.write_all(&bytes).is_err() {
+                break;
+            }
+        }
+    });
     let session = Arc::new(Session {
-        writer: Mutex::new(pty.master.take_writer()?),
+        input,
         killer: Mutex::new(child.clone_killer()),
         pid: child.process_id(),
         master: Mutex::new(pty.master),
@@ -2036,6 +2081,11 @@ fn git_status(path: &str) -> Event {
 /// as they appear.
 /// With `all`, the whole tree, recursively, for comparison. Changes go out
 /// in batches gathered over 50 ms.
+///
+/// Folders are added together, through `paths_mut`: macOS's FSEvents stops
+/// and starts its stream, with every path so far, for each `watch` call,
+/// so thousands of folders added one at a time took seconds. The watch
+/// lasts as long as the watcher returned, which only its caller keeps.
 fn watch(
     path: &str,
     all: bool,
@@ -2054,13 +2104,18 @@ fn watch(
         count_dirs(&root)
     } else {
         let dirs = unignored_dirs(&root, vec![root.clone()]);
+        let git = git_dirs(&root);
         let mut w = watcher.lock().unwrap();
+        let mut adding = w.paths_mut();
+        // One that's gone meanwhile, or a branch folder not made yet, is
+        // left out.
         for dir in &dirs {
-            let _ = w.watch(dir, RecursiveMode::NonRecursive);
+            let _ = adding.add(dir, RecursiveMode::NonRecursive);
         }
-        for (dir, mode) in git_dirs(&root) {
-            let _ = w.watch(&dir, mode);
+        for (dir, mode) in git {
+            let _ = adding.add(&dir, mode);
         }
+        adding.commit()?;
         dirs.len()
     };
     let _ = tx.send(Event::Watching {
@@ -2069,7 +2124,9 @@ fn watch(
         micros: started.elapsed().as_micros() as u64,
     });
 
-    let adding = watcher.clone();
+    // Not kept alive by its own thread: dropped, it stops sending, and the
+    // thread ends.
+    let adding = Arc::downgrade(&watcher);
     std::thread::spawn(move || {
         while let Ok(first) = events.recv() {
             let mut paths = Vec::new();
@@ -2098,10 +2155,15 @@ fn watch(
             }
             if !made.is_empty() {
                 let dirs = unignored_dirs(&root, made);
-                let mut w = adding.lock().unwrap();
+                let Some(watcher) = adding.upgrade() else {
+                    break;
+                };
+                let mut w = watcher.lock().unwrap();
+                let mut adding = w.paths_mut();
                 for dir in &dirs {
-                    let _ = w.watch(dir, RecursiveMode::NonRecursive);
+                    let _ = adding.add(dir, RecursiveMode::NonRecursive);
                 }
+                let _ = adding.commit();
             }
             let root = root.to_string_lossy().into_owned();
             if !paths.is_empty() && tx.send(Event::Changed { root, paths }).is_err() {
@@ -2843,5 +2905,161 @@ mod tests {
         // A branch that's in a worktree can't be deleted under it.
         assert!(branch_delete(repo.path(), "mine", true).is_err());
         worktree_remove(&format!("{}.worktrees/mine", repo.path())).unwrap();
+    }
+
+    /// A server of no build, for driving [`client`] in tests.
+    fn test_server() -> Arc<Server> {
+        Arc::new(Server {
+            build: "test".into(),
+            sessions: Mutex::default(),
+            next_client: AtomicU64::new(1),
+            calls: Mutex::default(),
+            next_call: AtomicU64::new(1),
+        })
+    }
+
+    /// A client of `server` over a socket pair, as the app is: requests go
+    /// out on the stream, and its events come in on the receiver.
+    fn connected(server: &Arc<Server>) -> (UnixStream, mpsc::Receiver<Event>) {
+        let (app, ridged) = UnixStream::pair().unwrap();
+        let server = server.clone();
+        std::thread::spawn(move || client(&server, ridged));
+        let (tx, rx) = mpsc::channel();
+        let mut reader = std::io::BufReader::new(app.try_clone().unwrap());
+        std::thread::spawn(move || {
+            while let Ok(Some(event)) = read_frame::<Event>(&mut reader) {
+                if tx.send(event).is_err() {
+                    break;
+                }
+            }
+        });
+        (app, rx)
+    }
+
+    #[test]
+    fn a_ping_is_answered_while_a_watch_is_set_up() {
+        // Deep, so walking it takes a `git check-ignore` per level: long
+        // beside a ping, even where watches are cheap.
+        let repo = Repo::new("deep-watch");
+        let root = repo.0.clone();
+        let mut deep = root.clone();
+        for level in 0..150 {
+            deep.push(format!("d{level}"));
+        }
+        std::fs::create_dir_all(&deep).unwrap();
+        let (mut app, events) = connected(&test_server());
+        let path = root.to_string_lossy().into_owned();
+        write_frame(&mut app, &Request::Watch { path, all: false }).unwrap();
+        write_frame(&mut app, &Request::Ping { sent: 7 }).unwrap();
+        let mut order = Vec::new();
+        while order.len() < 2 {
+            match events.recv_timeout(Duration::from_secs(30)).unwrap() {
+                Event::Pong { sent: 7 } => order.push("pong"),
+                Event::Watching { dirs, .. } => {
+                    assert_eq!(dirs, 151);
+                    order.push("watching");
+                }
+                _ => {}
+            }
+        }
+        assert_eq!(order, ["pong", "watching"]);
+
+        // Watched, added in one go: the deepest folder, and one made since.
+        let heard = |file: &Path| {
+            let wanted = file.to_string_lossy().into_owned();
+            let deadline = Instant::now() + Duration::from_secs(10);
+            while Instant::now() < deadline {
+                std::fs::write(file, "x").unwrap();
+                while let Ok(event) = events.recv_timeout(Duration::from_millis(200)) {
+                    if let Event::Changed { paths, .. } = event
+                        && paths.contains(&wanted)
+                    {
+                        return true;
+                    }
+                }
+            }
+            false
+        };
+        assert!(heard(&deep.join("file")));
+        let made = root.join("made");
+        std::fs::create_dir(&made).unwrap();
+        assert!(heard(&made.join("file")));
+    }
+
+    #[test]
+    fn typing_reaches_a_terminal_in_order() {
+        let server = test_server();
+        let (mut app, events) = connected(&server);
+        let open = Request::PtyOpen {
+            session: "typed".into(),
+            cwd: vec!["/".into()],
+            command: Some("cat".into()),
+            env: Vec::new(),
+            term: "xterm-256color".into(),
+            cols: 80,
+            rows: 24,
+            attach_only: false,
+        };
+        write_frame(&mut app, &open).unwrap();
+        for part in ["ri", "dge", "run", "ner\n"] {
+            let input = Request::PtyInput {
+                session: "typed".into(),
+                bytes: part.into(),
+            };
+            write_frame(&mut app, &input).unwrap();
+        }
+        let mut output = Vec::new();
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while let Some(left) = deadline.checked_duration_since(Instant::now()) {
+            if let Ok(Event::PtyOutput { bytes, .. }) = events.recv_timeout(left) {
+                output.extend(bytes);
+                if output.windows(11).any(|w| w == b"ridgerunner") {
+                    break;
+                }
+            }
+        }
+        if let Some(s) = server.sessions.lock().unwrap().remove("typed") {
+            let _ = s.killer.lock().unwrap().kill();
+        }
+        let output = String::from_utf8_lossy(&output);
+        assert!(output.contains("ridgerunner"), "{output:?}");
+    }
+
+    #[test]
+    fn a_ping_is_answered_while_a_terminal_isnt_reading() {
+        let server = test_server();
+        let (mut app, events) = connected(&server);
+        let open = Request::PtyOpen {
+            session: "stuck".into(),
+            cwd: vec!["/".into()],
+            command: Some("sleep 30".into()),
+            env: Vec::new(),
+            term: "xterm-256color".into(),
+            cols: 80,
+            rows: 24,
+            attach_only: false,
+        };
+        write_frame(&mut app, &open).unwrap();
+        // Far more than the terminal's input buffer holds, in lines, with
+        // nothing reading them: writing it blocks until the program reads.
+        let bytes = b"0123456789abcdef\n".repeat(64 * 1024);
+        let input = Request::PtyInput {
+            session: "stuck".into(),
+            bytes,
+        };
+        write_frame(&mut app, &input).unwrap();
+        write_frame(&mut app, &Request::Ping { sent: 9 }).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let mut ponged = false;
+        while let Some(left) = deadline.checked_duration_since(Instant::now()) {
+            if let Ok(Event::Pong { sent: 9 }) = events.recv_timeout(left) {
+                ponged = true;
+                break;
+            }
+        }
+        if let Some(s) = server.sessions.lock().unwrap().remove("stuck") {
+            let _ = s.killer.lock().unwrap().kill();
+        }
+        assert!(ponged, "no Pong while the terminal's input was blocked");
     }
 }
