@@ -376,8 +376,9 @@ fn client(server: &Arc<Server>, stream: UnixStream) {
     let mut reader = std::io::BufReader::new(stream);
     let watchers: Watchers = Arc::new(Mutex::new(Some(Vec::new())));
     let looks = Looks::default();
+    let running = Running::default();
     while let Ok(Some(request)) = read_frame::<Request>(&mut reader) {
-        handle(server, id, &tx, &watchers, &looks, request);
+        handle(server, id, &tx, &watchers, &looks, &running, request);
     }
     // Its watches end now, and those still being set up when they're ready.
     watchers.lock().unwrap().take();
@@ -400,6 +401,67 @@ fn client(server: &Arc<Server>, stream: UnixStream) {
 /// a diff runs git with a look of its own, not under the lock.
 type Looks = Arc<Mutex<HashMap<String, Arc<changes::Look>>>>;
 
+/// A client's reads being answered, by what they ask, each with whether
+/// it was asked again meanwhile: see [`coalesced`].
+type Running = Arc<Mutex<HashMap<String, bool>>>;
+
+/// Runs `answer` on a thread of its own, unless the same read (`key`) is
+/// being answered for this client already: then once more when that one
+/// ends, however often it was asked meanwhile, so the last asking still
+/// gets an answer from after it.
+///
+/// The app asks these again on each change heard, and again on each new
+/// link. Asked faster than git answers, a thread a request piled up: in a
+/// day, thousands waiting, each holding its git's pipes and `/dev/null`
+/// while it waited to start, until `ridged` had no files left to open.
+fn coalesced(running: &Running, key: String, answer: impl Fn() + Send + 'static) {
+    {
+        let mut running = running.lock().unwrap();
+        if let Some(again) = running.get_mut(&key) {
+            *again = true;
+            return;
+        }
+        running.insert(key.clone(), false);
+    }
+    // Out of the table if the answer panics, so the read is run when next
+    // asked rather than taken as running for good.
+    struct Unwinding(Option<(Running, String)>);
+    impl Drop for Unwinding {
+        fn drop(&mut self) {
+            if let Some((running, key)) = self.0.take()
+                && let Ok(mut running) = running.lock()
+            {
+                running.remove(&key);
+            }
+        }
+    }
+    let mut unwinding = Unwinding(Some((running.clone(), key)));
+    std::thread::spawn(move || {
+        loop {
+            answer();
+            let (running, key) = unwinding.0.as_ref().unwrap();
+            let mut running = running.lock().unwrap();
+            let done = match running.get_mut(key) {
+                Some(again) if *again => {
+                    *again = false;
+                    false
+                }
+                // Out under the same lock as the look at `again`, so a
+                // read asked meanwhile is never lost.
+                _ => {
+                    running.remove(key);
+                    true
+                }
+            };
+            drop(running);
+            if done {
+                unwinding.0.take();
+                break;
+            }
+        }
+    });
+}
+
 /// A client's watchers, kept while it's connected; `None` once it has gone,
 /// so a watch that's ready only then is dropped rather than kept.
 type Watchers = Arc<Mutex<Option<Vec<Arc<Mutex<notify::RecommendedWatcher>>>>>>;
@@ -410,6 +472,7 @@ fn handle(
     tx: &Sender<Event>,
     watchers: &Watchers,
     looks: &Looks,
+    running: &Running,
     request: Request,
 ) {
     let send = |event: Event| {
@@ -438,7 +501,7 @@ fn handle(
         Request::GitStatus { path } => {
             // git can take a while: pings and terminal input go on meanwhile.
             let tx = tx.clone();
-            std::thread::spawn(move || {
+            coalesced(running, format!("status {path}"), move || {
                 let _ = tx.send(git_status(&path));
             });
         }
@@ -564,11 +627,13 @@ fn handle(
         }
         Request::Changes { path, mode, base } => {
             let (tx, looks) = (tx.clone(), looks.clone());
-            std::thread::spawn(move || {
+            let key = format!("changes {path}\0{mode:?}\0{base:?}");
+            coalesced(running, key, move || {
                 let result = changes::look(&path, mode, base.as_deref()).map(|(set, look)| {
                     looks.lock().unwrap().insert(path.clone(), Arc::new(look));
                     set
                 });
+                let path = path.clone();
                 let _ = tx.send(Event::Changes { path, mode, result });
             });
         }
@@ -585,20 +650,22 @@ fn handle(
         }
         Request::FileDiff { path, file } => {
             let (tx, looks) = (tx.clone(), looks.clone());
-            std::thread::spawn(move || {
+            coalesced(running, format!("diff {path}\0{file}"), move || {
                 // git runs outside the lock, which `Children` takes inline.
                 let look = looks.lock().unwrap().get(&path).cloned();
                 let result = match look {
                     Some(look) => look.diff(&path, &file),
                     None => Err(format!("{path} hasn't been looked at")),
                 };
+                let (path, file) = (path.clone(), file.clone());
                 let _ = tx.send(Event::FileDiff { path, file, result });
             });
         }
         Request::PullRequest { path } => {
             let tx = tx.clone();
-            std::thread::spawn(move || {
+            coalesced(running, format!("pull request {path}"), move || {
                 let result = pull_request(&path);
+                let path = path.clone();
                 let _ = tx.send(Event::PullRequest { path, result });
             });
         }
@@ -639,8 +706,9 @@ fn handle(
         }
         Request::Dirty { path } => {
             let tx = tx.clone();
-            std::thread::spawn(move || {
+            coalesced(running, format!("dirty {path}"), move || {
                 let result = git(&path, &["status", "--porcelain"]).map(|out| out.lines().count());
+                let path = path.clone();
                 let _ = tx.send(Event::Dirty { path, result });
             });
         }
@@ -664,7 +732,7 @@ fn handle(
         }
         Request::Branches { path } => {
             let tx = tx.clone();
-            std::thread::spawn(move || {
+            coalesced(running, format!("branches {path}"), move || {
                 let _ = tx.send(branches(&path));
             });
         }
@@ -788,8 +856,9 @@ fn handle(
         }
         Request::Stack { path } => {
             let tx = tx.clone();
-            std::thread::spawn(move || {
+            coalesced(running, format!("stack {path}"), move || {
                 let stack = stack(&path);
+                let path = path.clone();
                 let _ = tx.send(Event::Stack { path, stack });
             });
         }
@@ -802,8 +871,9 @@ fn handle(
         }
         Request::GhStatus { path } => {
             let tx = tx.clone();
-            std::thread::spawn(move || {
+            coalesced(running, format!("gh {path}"), move || {
                 let status = gh_status(&path);
+                let path = path.clone();
                 let _ = tx.send(Event::GhStatus { path, status });
             });
         }
@@ -3148,5 +3218,83 @@ mod tests {
             let _ = s.killer.lock().unwrap().kill();
         }
         assert!(ponged, "no Pong while the terminal's input was blocked");
+    }
+
+    /// The files and threads open in this process.
+    #[cfg(target_os = "linux")]
+    fn open_now() -> (usize, usize) {
+        let count = |dir| std::fs::read_dir(dir).unwrap().count();
+        (count("/proc/self/fd"), count("/proc/self/task"))
+    }
+
+    /// Asked faster than git answers, as the app asks when the watcher
+    /// hears changes in a loop, the same request runs once at a time, not
+    /// once a request: each waiting run holds a thread, and its git's
+    /// pipes and `/dev/null` while it waits to start, until the server
+    /// runs out of files.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn asking_again_and_again_holds_no_more_files() {
+        // In a process of its own, so other tests' files and threads
+        // don't count.
+        const ALONE: &str = "RIDGED_TEST_ALONE";
+        if std::env::var_os(ALONE).is_none() {
+            let name = "tests::asking_again_and_again_holds_no_more_files";
+            let output = Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", name, "--nocapture"])
+                .env(ALONE, "1")
+                .output()
+                .unwrap();
+            let said = String::from_utf8_lossy(&output.stdout);
+            let why = String::from_utf8_lossy(&output.stderr);
+            assert!(output.status.success(), "{said}{why}");
+            assert!(said.contains("1 passed"), "{said}");
+            return;
+        }
+
+        let repo = Repo::new("asked-again");
+        std::fs::write(repo.0.join("changed"), "x").unwrap();
+        let (mut app, events) = connected(&test_server());
+        let path = repo.path().to_string();
+        write_frame(&mut app, &Request::Ping { sent: 0 }).unwrap();
+        events.recv_timeout(Duration::from_secs(10)).unwrap();
+        let (files, threads) = open_now();
+
+        let asked = 300;
+        for _ in 0..asked {
+            for request in [
+                Request::GitStatus { path: path.clone() },
+                Request::Stack { path: path.clone() },
+                Request::Dirty { path: path.clone() },
+            ] {
+                write_frame(&mut app, &request).unwrap();
+            }
+        }
+        let (mut most_files, mut most_threads) = (files, threads);
+        let mut statuses = Vec::new();
+        while let Ok(event) = events.recv_timeout(Duration::from_secs(2)) {
+            let (f, t) = open_now();
+            (most_files, most_threads) = (most_files.max(f), most_threads.max(t));
+            if let Event::GitStatus { entries, error, .. } = event {
+                assert_eq!(error, None);
+                statuses.push(entries);
+            }
+        }
+        // A few runs at a time: a thread each, and its git's pipes.
+        assert!(
+            most_threads - threads < 30,
+            "{threads} threads, then {most_threads}"
+        );
+        assert!(
+            most_files - files < 30,
+            "{files} files open, then {most_files}"
+        );
+        // Answered, and from after the last asking.
+        let last = statuses.last().expect("no status");
+        assert!(last.iter().any(|e| e.path == "changed"));
+        assert!(statuses.len() < asked / 10, "{} answers", statuses.len());
+        // And none left.
+        std::thread::sleep(Duration::from_millis(200));
+        assert_eq!(open_now(), (files, threads));
     }
 }

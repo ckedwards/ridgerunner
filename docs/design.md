@@ -456,6 +456,10 @@ One small static binary runs wherever a workspace lives. The app never touches a
   command that connects picks the build by `uname -sm` there, so choosing costs no round trip,
   and says which build is missing when it isn't there. Each build is named by a hash of its
   bytes, so the app only ever talks to its own builds.
+- **Answers a read once at a time:** a git or gh read asked again while the same one is being
+  answered, for the same connection, runs once more after it rather than alongside, however
+  often it was asked meanwhile, so the last asking still gets an answer from after it. Asked
+  faster than git answers, a thread a request piled up until `ridged` had no files left.
 - **Watches what git doesn't ignore:** each folder git doesn't ignore, without recursion, and
   the git directory. Watching a whole worktree takes an inotify watch per folder, and build
   output is most of them: 15,491 folders in this repository, against 29.
@@ -1565,6 +1569,7 @@ one 908-byte version from January 2021, a library only, with no command and no r
 | 2026-12-20 | Releases are built for Linux x86_64, Linux aarch64 and macOS arm64; Windows stays maybe later. The user's decision |
 | 2026-12-20 | No signing for now: the macOS release is `Ridgerunner.app` signed ad hoc, in a tarball, installed with `curl` from Terminal, as a work Mac blocks an unsigned app downloaded in a browser. Developer ID signing and notarization may come later. The user's decision |
 | 2026-12-21 | Opening the run's chip panel looks up its pull request at once, beside the once-a-minute look, so the panel's checks and review are current; asked for by the user |
+| 2026-12-21 | `ridged` answers a git or gh read once at a time for each connection: the same read asked again while it's being answered runs once more after it, however often it was asked meanwhile, rather than a thread a request. In place of each request getting a thread of its own, which piled up until `ridged` ran out of files. The user's decision |
 
 ## References
 
