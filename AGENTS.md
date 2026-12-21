@@ -14,6 +14,7 @@ Nothing has shipped, so there's no backward compatibility to keep.
 The app is small on purpose: the feature list in `docs/design.md` is the product.
 
 - Don't add a feature, setting or panel that isn't there. Say what you'd add and why, and leave it out.
+- That limits what you add on your own, not what the user can choose: a feature they ask for goes in, and onto the feature list in `docs/design.md`.
 - A change that makes or reverses a design decision updates `docs/design.md` in the same pull request, with a row in its decisions table.
 
 ## Commits
