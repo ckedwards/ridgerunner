@@ -76,6 +76,24 @@ impl Mapping {
         unsafe { std::slice::from_raw_parts(self.pointer, self.size) }
     }
 }
+#[cfg(test)]
+impl Mapping {
+    /// A store of `width` × `height` pixels, each `pixel` in Ladybird's
+    /// BGRA with alpha, in a file of its own rather than the host's shared
+    /// memory: a temporary one, deleted once open, as macOS has no memfd.
+    pub fn filled(width: u32, height: u32, pixel: [u8; 4]) -> Self {
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let path = std::env::temp_dir().join(format!("store-{}-{n}", std::process::id()));
+        let mut file = std::fs::File::create_new(&path).unwrap();
+        std::fs::remove_file(&path).unwrap();
+        let size = (width * height * 4) as usize;
+        let bytes: Vec<u8> = pixel.iter().copied().cycle().take(size).collect();
+        file.write_all(&bytes).unwrap();
+        Self::new(file.into(), size, width, height, width * 4, 2).unwrap()
+    }
+}
+
 impl Drop for Mapping {
     fn drop(&mut self) {
         // SAFETY: the mapping made in `new`, unmapped once.

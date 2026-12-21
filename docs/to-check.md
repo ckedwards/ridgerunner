@@ -652,3 +652,15 @@ more run after it, so threads and open files stay flat rather than one each per 
       its `ridged serve` holds about as many files at the end as an hour in
       (`ls /proc/<pid>/fd | wc -l`, the pid from `pgrep -f "ridged-.* serve"`), and run tabs
       keep their branch names rather than flickering to "worktree".
+
+## The app's memory with pages hidden
+
+Tested: a page not drawn holds its newest frame and no other, however many come, and draws
+the newest when shown. Measured in the dev app: a hidden page repainting at 60 frames a second
+left it flat at 135 MB for 3 minutes, where it had grown 2.4 GB in 5 seconds.
+
+- [ ] **Flat over an hour:** with the installed app updated, a few pages open in tabs not shown
+      (in other runs and workspaces too, one of them animating or with a clock), its memory stays
+      about where it was after the first few minutes (`grep VmRSS /proc/$(pgrep -x ridge)/status`).
+- [ ] **Shown again at once:** going back to one of those pages shows what it shows now, not an
+      old frame or a blank.
