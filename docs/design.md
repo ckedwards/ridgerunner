@@ -90,18 +90,22 @@ checkpoints, and notes.
   middle click, or from its menu, which a right click opens. Any of them renames from a double
   click or its menu; Enter keeps the name, Esc drops it, and an empty name goes back to the
   tab's own title. The name is edited in a field within the tab's width, where a long name
-  scrolls rather than being cut short. Any of them moves by dragging, as in Chrome: it follows
+  scrolls rather than being cut short. A tab is shown as the mouse goes down on it, as in
+  Chrome, before it's let go or dragged; a press on its × is the ×'s own, neither showing nor
+  dragging the tab. Any of them moves by dragging, as in Chrome: it follows
   the mouse along the row only, at the row's height, and the others slide aside, in about
   150 ms and easing out, as it passes their middles; let go, it settles into its place. A press
-  that moves less than 4 pixels is a click. The files tab stays first. Tabs that don't fit
-  scroll sideways, each keeping its title (cut short past 220 pixels), and the one shown is scrolled into view; the "+" and the run's controls
+  that moves less than 4 pixels is a click. Ctrl+Alt+PageUp and Ctrl+Alt+PageDown move the
+  tab shown one place along the row, sliding as a drag's tabs do. The files tab stays first.
+  Tabs that don't fit scroll sideways, each keeping its title (cut short past 220 pixels), and the one shown is scrolled into view; the "+" and the run's controls
   stay put. A thin scrollbar along the row's bottom, as in VS Code, shows while the mouse is
   over the tabs and some are out of sight, and its thumb drags; a tab dragged to an end scrolls
   the row that way.
 - **Every row of tabs works alike:** the workspace tabs, the run strip and the run's tabs all
   scroll sideways when they don't fit, by the wheel, a touchpad or the thin scrollbar's thumb;
   keep the one shown in view; keep their fixed items in place (the overview's tab, the files
-  tab, the "+" and the run's controls); and move by dragging, as above. The order of
+  tab, the "+" and the run's controls); show a tab as the mouse goes down on it, the overview's
+  tab too, and leave a press on a × to the ×; and move by dragging, as above. The order of
   workspaces, runs and tabs is kept across a restart.
 - **The agent sidebar** on the right of every tab, collapsible, and resized by dragging its
   edge. Its ⇤ widens it to fill the run, the tabs hidden until its ⇥ or a tab's keys bring them
@@ -1581,6 +1585,9 @@ one 908-byte version from January 2021, a library only, with no command and no r
 | 2026-12-21 | `ridged` answers a git or gh read once at a time for each connection: the same read asked again while it's being answered runs once more after it, however often it was asked meanwhile, rather than a thread a request. In place of each request getting a thread of its own, which piled up until `ridged` ran out of files. The user's decision |
 | 2026-12-21 | Every row of tabs scrolls and reorders as a run's tab row does: the workspace tabs and the run strip scroll sideways, with the thin scrollbar, keep the one shown in view, keep their fixed items in place (the overview's tab first, the "+") and move by dragging. The order of workspaces and runs is kept across a restart, as a run's tabs' is. The run strip couldn't be scrolled, and neither it nor the workspace tabs could be reordered |
 | 2026-12-21 | A dragged tab moves only along its row, at the row's height, the others sliding aside with a short animation as it passes their middles, and it settles into its place when let go, as in Chrome. In place of dragging a preview under the mouse onto another tab, whose place it took |
+| 2026-12-21 | A tab, a workspace's, a run's or a run's own, is shown as the mouse goes down on it, as in Chrome, so the tab dragged is the one shown. In place of showing it on a click, when a drag left the one shown as it was |
+| 2026-12-21 | A press on a tab's × is the ×'s own: it neither shows nor drags the tab |
+| 2026-12-21 | Ctrl+Alt+PageUp and Ctrl+Alt+PageDown move the run's tab shown one place along its row. Not Ctrl+Shift+PageUp and PageDown, as in Chrome, which the shortcuts' pull request (#25) gives to moving between runs. The user's decision |
 
 ## References
 
