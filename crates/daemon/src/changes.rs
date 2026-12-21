@@ -17,7 +17,7 @@ use proto::{Change, ChangeSet, Changed, DiffLine, LineKind, Mode, TreeEntry, Wri
 use std::{
     collections::{HashMap, HashSet},
     path::{Path, PathBuf},
-    process::{Command, Stdio},
+    process::Stdio,
 };
 
 type Result<T> = std::result::Result<T, String>;
@@ -284,7 +284,7 @@ impl Repo {
     /// Runs git, returning stdout; `ok` lists the exit codes that aren't
     /// failures (`git diff --no-index` exits 1 when files differ).
     fn run(&self, args: &[&str], ok: &[i32]) -> Result<Vec<u8>> {
-        let output = Command::new("git")
+        let output = crate::git_command()
             .arg("-C")
             .arg(&self.path)
             .args(["-c", "core.quotePath=false"])
