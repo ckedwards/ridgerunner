@@ -22,6 +22,7 @@ mod run_tools;
 mod settings;
 mod stack;
 mod start_run;
+mod tab_bar;
 
 use crate::file::{FileView, OpenLink};
 use crate::{
@@ -55,6 +56,8 @@ use std::{
     sync::Arc,
     time::{Duration, Instant},
 };
+pub(crate) use tab_bar::move_item;
+use tab_bar::{Bar, Bars};
 use term::{LinkEvent, TerminalView};
 
 /// The agent sidebar's share of the window, and its widest, until dragged;
@@ -150,18 +153,10 @@ pub struct Root {
     /// A page tab just opened from it, whose address field gets the keys
     /// once its bar is made.
     edit_new_page: bool,
-    /// The active run's tabs, scrolled sideways when they don't fit.
-    tab_scroll: ScrollHandle,
-    /// The tab last brought into view, and what the row's width was then.
-    tab_in_view: Cell<Option<TabInView>>,
-    /// While a tab is dragged near an end of the row, how fast the row
-    /// scrolls that way, in pixels a frame: less than 0 to the start.
-    tab_drag_speed: f32,
-    /// Scrolls the row while a dragged tab is held near one of its ends.
-    tab_drag_scrolling: Option<gpui::Task<()>>,
-    /// Where the mouse went down on the tabs' scrollbar, and the row's
-    /// offset then, while its thumb is dragged.
-    tab_thumb_grab: Option<(Pixels, Pixels)>,
+    /// The rows of tabs, scrolled sideways when they don't fit and
+    /// reordered by dragging: the workspaces, the active workspace's runs,
+    /// and the active run's tabs.
+    bars: [tab_bar::TabBar; 3],
     /// The state file, written when what's kept changes.
     store: std::cell::RefCell<state::Store>,
     /// Saved workspaces that didn't read, or whose target didn't, kept as
@@ -375,11 +370,12 @@ impl Root {
             tab_menu: None,
             new_menu: None,
             edit_new_page: false,
-            tab_scroll: ScrollHandle::new(),
-            tab_in_view: Cell::new(None),
-            tab_drag_speed: 0.,
-            tab_drag_scrolling: None,
-            tab_thumb_grab: None,
+            bars: [
+                tab_bar::TabBar::new(0),
+                tab_bar::TabBar::new(0),
+                // The files tab stays first.
+                tab_bar::TabBar::new(1),
+            ],
             store: std::cell::RefCell::new(store),
             unread: Vec::new(),
             saving: None,
@@ -418,6 +414,7 @@ impl Root {
             let host = root.host_for(target, cx);
             let mut ws = Workspace::new(host, saved.path, saved.devcontainer, cx);
             ws.want_run = saved.runs.get(saved.active_run).map(|r| r.id);
+            ws.order = saved.runs.iter().map(|r| r.id).collect();
             for run in saved.runs {
                 match run.container {
                     None => {
@@ -570,12 +567,14 @@ impl Root {
                 target: ws.host.read(cx).target.to_string(),
                 path: ws.path.clone(),
                 devcontainer: ws.devcontainer,
+                // In the strip's order, those waiting on their containers
+                // among them.
                 runs: {
                     let mut runs: Vec<SavedRun> = (ws.runs.iter())
                         .map(|run| run.saved(cx))
                         .chain(ws.pending.iter().map(|p| p.saved.clone()))
                         .collect();
-                    runs.sort_by_key(|r| r.id);
+                    runs.sort_by_key(|r| (ws.rank(r.id), r.id));
                     runs
                 },
                 active_run: {
@@ -583,7 +582,7 @@ impl Root {
                     let mut ids: Vec<u32> = (ws.runs.iter().map(|r| r.id))
                         .chain(ws.pending.iter().map(|p| p.id))
                         .collect();
-                    ids.sort();
+                    ids.sort_by_key(|id| (ws.rank(*id), *id));
                     id.and_then(|id| ids.iter().position(|i| *i == id))
                         .unwrap_or(0)
                 },
@@ -1450,8 +1449,37 @@ impl Root {
         }
     }
 
-    /// Moves the active run's tab at `from` to `to`: a tab dropped on
-    /// another.
+    /// Moves the workspace at `from` to `to`, dragged there.
+    fn reorder_workspace(
+        &mut self,
+        from: usize,
+        to: usize,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let n = self.workspaces.len();
+        if from == to || from >= n || to >= n {
+            return;
+        }
+        tab_bar::move_item(&mut self.workspaces, from, to);
+        self.active = crate::workspace::moved(self.active, from, to);
+        if let Some(dialog) = self.new_run.as_mut() {
+            dialog.ws = crate::workspace::moved(dialog.ws, from, to);
+        }
+        self.save(cx);
+        cx.notify();
+    }
+
+    /// Moves the active workspace's run at `from` to `to`, dragged there.
+    fn reorder_run(&mut self, from: usize, to: usize, _: &mut Window, cx: &mut Context<Self>) {
+        if let Some(ws) = self.workspaces.get_mut(self.active) {
+            ws.reorder_run(from, to);
+            self.save(cx);
+            cx.notify();
+        }
+    }
+
+    /// Moves the active run's tab at `from` to `to`, dragged there.
     fn move_tab(&mut self, from: usize, to: usize, window: &mut Window, cx: &mut Context<Self>) {
         // Each names a tab by its place, which moving changes.
         self.renaming = None;
@@ -1463,136 +1491,6 @@ impl Root {
             ws.move_tab(from, to);
             self.focus_active(window, cx);
             self.save(cx);
-            cx.notify();
-        }
-    }
-
-    /// While a tab is dragged, scrolls the row when it's held within
-    /// `TAB_DRAG_EDGE` of either end, or past it: faster the nearer the end,
-    /// so a tab can be dropped on one scrolled out of sight.
-    fn drag_tab_near_end(&mut self, ev: &DragMoveEvent<DraggedTab>, cx: &mut Context<Self>) {
-        let (at, row) = (ev.event.position, ev.bounds);
-        // Only along the row: a tab dragged well below it is being dropped
-        // somewhere else.
-        let along = at.y > row.top() - px(TAB_DRAG_EDGE) && at.y < row.bottom() + px(TAB_DRAG_EDGE);
-        let from_start = f32::from(at.x - row.left());
-        let from_end = f32::from(row.right() - at.x);
-        let nearness = |d: f32| ((TAB_DRAG_EDGE - d) / TAB_DRAG_EDGE).clamp(0., 1.);
-        self.tab_drag_speed = match along {
-            true if from_start < TAB_DRAG_EDGE => -nearness(from_start) * TAB_DRAG_SPEED,
-            true if from_end < TAB_DRAG_EDGE => nearness(from_end) * TAB_DRAG_SPEED,
-            _ => 0.,
-        };
-        if self.tab_drag_speed == 0. || self.tab_drag_scrolling.is_some() {
-            return;
-        }
-        self.tab_drag_scrolling = Some(cx.spawn(async move |this, cx| {
-            loop {
-                cx.background_executor()
-                    .timer(Duration::from_millis(16))
-                    .await;
-                let going = this.update(cx, |this, cx| {
-                    if this.tab_drag_speed == 0. || !cx.has_active_drag() {
-                        this.tab_drag_scrolling = None;
-                        return false;
-                    }
-                    let (offset, max) = (this.tab_scroll.offset(), this.tab_scroll.max_offset());
-                    let x = (offset.x - px(this.tab_drag_speed)).clamp(-max.x, px(0.));
-                    if x != offset.x {
-                        this.tab_scroll.set_offset(gpui::point(x, offset.y));
-                        cx.notify();
-                    }
-                    true
-                });
-                if !matches!(going, Ok(true)) {
-                    return;
-                }
-            }
-        }));
-    }
-
-    /// The row of tabs, with a thin scrollbar along its bottom, as VS Code
-    /// has, while the mouse is over it and tabs are out of sight. The scroll
-    /// offsets are those of the frame before: once this one is drawn, it's
-    /// drawn again if they say otherwise.
-    fn tab_strip(
-        &self,
-        row: Stateful<Div>,
-        t: &Theme,
-        window: &Window,
-        cx: &mut Context<Self>,
-    ) -> Div {
-        let scroll = self.tab_scroll.clone();
-        let seen = |s: &ScrollHandle| (s.offset().x, s.max_offset().x, s.bounds().size.width);
-        let drawn = seen(&scroll);
-        let view = cx.entity_id();
-        window.on_next_frame(move |_, cx| {
-            if seen(&scroll) != drawn {
-                cx.notify(view);
-            }
-        });
-        let (offset, max, width) = drawn;
-        let span = thumb_span(f32::from(offset), f32::from(max), f32::from(width));
-        let dragging = self.tab_thumb_grab.is_some() && cx.has_active_drag();
-        let (shown, hovered) = (t.muted.opacity(0.4), t.muted.opacity(0.8));
-        let thumb = span.map(|(left, w)| {
-            div()
-                .id("tab-thumb")
-                .absolute()
-                .bottom_0()
-                .left(px(left))
-                .w(px(w))
-                .h(px(TAB_THUMB))
-                .occlude()
-                .when(dragging, |d| d.bg(hovered))
-                .when(!dragging, |d| {
-                    d.group_hover("tab-strip", move |s| s.bg(shown))
-                        .hover(move |s| s.bg(hovered))
-                })
-                .on_mouse_down(
-                    MouseButton::Left,
-                    cx.listener(|this, ev: &MouseDownEvent, _, cx| {
-                        this.tab_thumb_grab = Some((ev.position.x, this.tab_scroll.offset().x));
-                        cx.stop_propagation();
-                    }),
-                )
-                .on_click(|_, _, cx| cx.stop_propagation())
-                .on_drag(TabThumb, |_, _, _, cx| cx.new(|_| gpui::EmptyView))
-        });
-        div()
-            .group("tab-strip")
-            .relative()
-            .min_w_0()
-            .h_full()
-            .flex()
-            .on_drag_move(cx.listener(|this, ev: &DragMoveEvent<TabThumb>, _, cx| {
-                this.drag_tab_thumb(ev.event.position.x, cx)
-            }))
-            .child(row)
-            .children(thumb)
-    }
-
-    /// Scrolls the row of tabs as its scrollbar's thumb is dragged to `x`.
-    fn drag_tab_thumb(&mut self, x: Pixels, cx: &mut Context<Self>) {
-        let Some((start, from)) = self.tab_thumb_grab else {
-            return;
-        };
-        let (max, width) = (
-            self.tab_scroll.max_offset().x,
-            self.tab_scroll.bounds().size.width,
-        );
-        let Some((_, thumb)) = thumb_span(f32::from(from), f32::from(max), f32::from(width)) else {
-            return;
-        };
-        let travel = f32::from(width) - thumb;
-        if travel <= 0. {
-            return;
-        }
-        let moved = f32::from(x - start) * f32::from(max) / travel;
-        let offset = self.tab_scroll.offset();
-        let to = (from - px(moved)).clamp(-max, px(0.));
-        if to != offset.x {
-            self.tab_scroll.set_offset(gpui::point(to, offset.y));
             cx.notify();
         }
     }
@@ -2287,11 +2185,13 @@ impl Root {
     }
 
     /// The overview, then the workspace tabs, as a window's native tabs:
-    /// equal widths across the title bar. A count is the runs that need you;
-    /// a green dot, a run that finished since you last looked; a blue one, a
-    /// run working. A workspace's × sits at its tab's right edge, away from
-    /// its name, so it isn't clicked by mistake.
-    fn title_bar(&self, t: &Theme, cx: &mut Context<Self>) -> Div {
+    /// equal widths across the title bar, down to `WS_TAB_MIN`, past which
+    /// they scroll sideways, the one shown kept in view. The overview's tab
+    /// and the "+" stay put, and a workspace moves by dragging. A count is
+    /// the runs that need you; a green dot, a run that finished since you
+    /// last looked; a blue one, a run working. A workspace's × sits at its
+    /// tab's right edge, away from its name, so it isn't clicked by mistake.
+    fn title_bar(&self, t: &Theme, window: &Window, cx: &mut Context<Self>) -> Div {
         let mut bar = div()
             .h(px(34.))
             .flex_none()
@@ -2334,6 +2234,18 @@ impl Root {
             overview.hover(|s| s.bg(t.hover))
         };
         bar = bar.child(overview);
+        let tabs = self.bar(Bar::Workspaces);
+        // Back from the overview, the workspace shown is brought into view.
+        tabs.keep_in_view(
+            (
+                f32::from(window.viewport_size().width).to_bits(),
+                self.overview,
+            ),
+            self.active,
+        );
+        let lifted = tabs.lifted();
+        let count = self.workspaces.len();
+        let mut row = div().id("workspaces").flex_1().min_w_0().h_full().flex();
         for (i, ws) in self.workspaces.iter().enumerate() {
             let selected = i == self.active && !self.overview;
             let attention = ws.attention(cx);
@@ -2345,7 +2257,7 @@ impl Root {
             let mut tab = div()
                 .id(SharedString::from(format!("ws-{i}")))
                 .flex_1()
-                .min_w_0()
+                .min_w(px(WS_TAB_MIN))
                 .flex()
                 .items_center()
                 .pl(px(WS_CLOSE + 6.))
@@ -2363,6 +2275,8 @@ impl Root {
             } else {
                 tab = tab.hover(|s| s.bg(t.hover));
             }
+            // Dragged, it's drawn over the tabs it passes.
+            tab = tab.when(lifted == Some(i), |d| lift(d, selected, t));
             // The name and badges centered in the tab, padded on the left
             // as wide as the × on the right, so they stay centered.
             let name = div()
@@ -2376,24 +2290,27 @@ impl Root {
                 .child(div().truncate().child(label))
                 .children(badges(t, attention));
             let ws_id = ws.id;
-            bar = bar.child(
-                tab.child(name).child(
-                    div()
-                        .w(px(WS_CLOSE))
-                        .flex_none()
-                        .flex()
-                        .justify_end()
-                        .child(
-                            close_x(t, SharedString::from(format!("ws-close-{i}"))).on_click(
-                                cx.listener(move |this, _, window, cx| {
-                                    cx.stop_propagation();
-                                    this.ask_close(ws_id, None, window, cx);
-                                }),
-                            ),
+            let tab = tab.child(name).child(
+                div()
+                    .w(px(WS_CLOSE))
+                    .flex_none()
+                    .flex()
+                    .justify_end()
+                    .child(
+                        close_x(t, SharedString::from(format!("ws-close-{i}"))).on_click(
+                            cx.listener(move |this, _, window, cx| {
+                                cx.stop_propagation();
+                                this.ask_close(ws_id, None, window, cx);
+                            }),
                         ),
-                ),
+                    ),
             );
+            row = row.child(self.bar_tab(Bar::Workspaces, i, count, tab, cx));
         }
+        bar = bar.child(
+            self.bar_row(Bar::Workspaces, row, t, window, cx)
+                .when(count > 0, |d| d.flex_1()),
+        );
         let need = self.queue(cx).len();
         if need > 0 {
             bar = bar.child(
@@ -2448,25 +2365,37 @@ impl Root {
     }
 
     /// The run strip: each run's state and branch. Hidden with one run.
-    fn run_strip(&self, ws: &Workspace, t: &Theme, cx: &mut Context<Self>) -> Option<Div> {
+    /// Runs that don't fit scroll sideways, the one shown kept in view, and
+    /// a run moves by dragging; the "+" stays put after them.
+    fn run_strip(
+        &self,
+        ws: &Workspace,
+        t: &Theme,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Option<Div> {
         if ws.runs.len() < 2 {
             return None;
         }
-        let host = ws.host.read(cx);
-        let mut strip = div()
-            .h(px(30.))
-            .flex_none()
+        let bar = self.bar(Bar::Runs);
+        bar.keep_in_view(
+            (ws.id, f32::from(window.viewport_size().width).to_bits()),
+            ws.active_run,
+        );
+        let lifted = bar.lifted();
+        let count = ws.runs.len();
+        let mut row = div()
+            .id("runs")
+            .min_w_0()
+            .h_full()
             .flex()
             .items_center()
             .gap(px(4.))
-            .px(px(8.))
-            .bg(t.chrome)
-            .border_b_1()
-            .border_color(t.border);
+            .px(px(8.));
         for (i, run) in ws.runs.iter().enumerate() {
             let selected = i == ws.active_run;
             let state = run.state(cx).0;
-            let branch = host
+            let branch = (ws.host.read(cx))
                 .branch(&run.path)
                 .unwrap_or(if run.path == ws.path {
                     "checkout"
@@ -2474,39 +2403,52 @@ impl Root {
                     "worktree"
                 })
                 .to_string();
-            strip = strip.child(
-                div()
-                    .id(SharedString::from(format!("run-{i}")))
-                    .cursor_pointer()
-                    .on_click(
-                        cx.listener(move |this, _, window, cx| this.select_run(i, window, cx)),
-                    )
-                    .when(!selected, |d| d.hover(|s| s.bg(t.hover)))
-                    .flex()
-                    .items_center()
-                    .gap(px(6.))
-                    .px(px(8.))
-                    .py(px(2.))
-                    .rounded(px(4.))
-                    .text_size(px(12.))
-                    .font_family(theme::mono())
-                    .font_features(gpui::FontFeatures::disable_ligatures())
-                    .text_color(if selected { t.bright } else { t.muted })
-                    .when(selected, |d| d.bg(t.raised))
-                    .child(state_dot(t, state))
-                    .child(branch)
-                    .child(
-                        close_x(t, SharedString::from(format!("run-close-{i}"))).on_click({
-                            let (ws_id, run_id) = (ws.id, run.id);
-                            cx.listener(move |this, _, window, cx| {
-                                cx.stop_propagation();
-                                this.ask_close(ws_id, Some(run_id), window, cx);
-                            })
-                        }),
-                    ),
-            );
+            let item = div()
+                .id(SharedString::from(format!("run-{i}")))
+                .flex_none()
+                .cursor_pointer()
+                .on_click(cx.listener(move |this, _, window, cx| this.select_run(i, window, cx)))
+                .when(!selected, |d| d.hover(|s| s.bg(t.hover)))
+                .flex()
+                .items_center()
+                .gap(px(6.))
+                .px(px(8.))
+                .py(px(2.))
+                .rounded(px(4.))
+                .text_size(px(12.))
+                .font_family(theme::mono())
+                .font_features(gpui::FontFeatures::disable_ligatures())
+                .text_color(if selected { t.bright } else { t.muted })
+                .when(selected, |d| d.bg(t.raised))
+                // Dragged, it's drawn over the runs it passes.
+                .when(lifted == Some(i), |d| {
+                    let fill = t.raised;
+                    d.bg(fill).hover(move |s| s.bg(fill)).shadow_sm()
+                })
+                .child(state_dot(t, state))
+                .child(branch)
+                .child(
+                    close_x(t, SharedString::from(format!("run-close-{i}"))).on_click({
+                        let (ws_id, run_id) = (ws.id, run.id);
+                        cx.listener(move |this, _, window, cx| {
+                            cx.stop_propagation();
+                            this.ask_close(ws_id, Some(run_id), window, cx);
+                        })
+                    }),
+                );
+            row = row.child(self.bar_tab(Bar::Runs, i, count, item, cx));
         }
-        Some(strip.child(add_run_button(t, "+", cx)))
+        Some(
+            div()
+                .h(px(30.))
+                .flex_none()
+                .flex()
+                .bg(t.chrome)
+                .border_b_1()
+                .border_color(t.border)
+                .child(self.bar_row(Bar::Runs, row, t, window, cx))
+                .child(add_run_button(t, "+", cx)),
+        )
     }
 
     fn tab_row(
@@ -2521,43 +2463,43 @@ impl Root {
         // rather than shrink to a letter each. The tab shown is brought into
         // view whenever it changes, however it was chosen, and when the row
         // is resized, as a window opened wide and then tiled is.
-        let shown = TabInView {
-            workspace: ws.id,
-            run: run.id,
-            at: match run.showing_changes {
+        let bar = self.bar(Bar::Tabs);
+        bar.keep_in_view(
+            (
+                ws.id,
+                run.id,
+                f32::from(window.viewport_size().width).to_bits(),
+                self.agent_open,
+                Sizes::get(cx).agent.map(f32::to_bits),
+            ),
+            match run.showing_changes {
                 true => 0,
                 false => run.active_tab + 1,
             },
-            window: window.viewport_size().width,
-            agent: (self.agent_open, Sizes::get(cx).agent),
-        };
-        if self.tab_in_view.replace(Some(shown)) != Some(shown) {
-            self.tab_scroll.scroll_to_item(shown.at);
-        }
-        let mut row = div()
-            .id("tabs")
-            .min_w_0()
-            .h_full()
-            .flex()
-            .overflow_x_scroll()
-            .track_scroll(&self.tab_scroll)
-            .on_drag_move(cx.listener(|this, ev: &DragMoveEvent<DraggedTab>, _, cx| {
-                this.drag_tab_near_end(ev, cx)
-            }));
+        );
+        let lifted = bar.lifted();
+        let tabs = run.tabs.len() + 1;
+        let mut row = div().id("tabs").min_w_0().h_full().flex();
         let count = run.changes.read(cx).count();
         let unsaved = !run.changes.read(cx).unsaved(cx).is_empty();
         row = row.child(
-            tab_button("tab-changes".into(), t, run.showing_changes)
-                .flex_none()
-                .gap(px(6.))
-                .on_click(cx.listener(|this, _, window, cx| this.select_changes(window, cx)))
-                .child(if unsaved { "files •" } else { "files" })
-                .children(count.filter(|n| *n > 0).map(|n| {
-                    div()
-                        .text_size(px(11.))
-                        .text_color(t.muted)
-                        .child(n.to_string())
-                })),
+            self.bar_tab(
+                Bar::Tabs,
+                0,
+                tabs,
+                tab_button("tab-changes".into(), t, run.showing_changes)
+                    .flex_none()
+                    .gap(px(6.))
+                    .on_click(cx.listener(|this, _, window, cx| this.select_changes(window, cx)))
+                    .child(if unsaved { "files •" } else { "files" })
+                    .children(count.filter(|n| *n > 0).map(|n| {
+                        div()
+                            .text_size(px(11.))
+                            .text_color(t.muted)
+                            .child(n.to_string())
+                    })),
+                cx,
+            ),
         );
         for (i, tab) in run.tabs.iter().enumerate() {
             let selected = i == run.active_tab && !run.showing_changes;
@@ -2609,69 +2551,49 @@ impl Root {
                 }
             });
             let group = SharedString::from(format!("tab-{i}"));
-            let accent = t.accent;
-            let dragged = DraggedTab {
-                from: i,
-                title: tab.title(cx).into(),
-                theme: *t,
-            };
-            row = row.child(
-                tab_button(group.clone(), t, selected)
-                    .group(group.clone())
-                    // Dragged onto another tab, it takes that tab's place: a
-                    // line on the side it goes.
-                    .on_drag(dragged, |tab, _, _, cx| cx.new(|_| tab.clone()))
-                    .drag_over::<DraggedTab>(move |s, tab, _, _| {
-                        if tab.from < i {
-                            s.border_r_2().border_color(accent)
-                        } else if tab.from > i {
-                            s.border_l_2().border_color(accent)
-                        } else {
-                            s
-                        }
-                    })
-                    .on_drop(cx.listener(move |this, tab: &DraggedTab, window, cx| {
-                        this.move_tab(tab.from, i, window, cx)
-                    }))
-                    .gap(px(6.))
-                    .pr(px(6.))
-                    .on_click(cx.listener(move |this, ev: &ClickEvent, window, cx| {
-                        match ev.click_count() {
-                            1 => this.select_tab(i, window, cx),
-                            _ => this.start_rename(i, window, cx),
-                        }
-                    }))
-                    .on_mouse_up(
-                        MouseButton::Middle,
-                        cx.listener(move |this, _, window, cx| this.close_tab(i, window, cx)),
-                    )
-                    .on_mouse_down(
-                        MouseButton::Right,
-                        cx.listener(move |this, ev: &MouseDownEvent, window, cx| {
-                            this.select_tab(i, window, cx);
-                            this.tab_menu = Some((i, ev.position));
-                        }),
-                    )
-                    // A long title, a page's most of all, is cut short.
-                    .flex_none()
-                    .max_w(px(220.))
-                    .child(label)
-                    .children(mark)
-                    .child(
-                        // Seen on the tab shown, and on the one under the
-                        // mouse.
-                        close_x(t, SharedString::from(format!("tab-close-{i}")))
-                            .when(!selected, |x| {
-                                let faint = t.faint;
-                                x.text_color(gpui::transparent_black())
-                                    .group_hover(group, move |s| s.text_color(faint))
-                            })
-                            .on_click(cx.listener(move |this, _, window, cx| {
-                                cx.stop_propagation();
-                                this.close_tab(i, window, cx);
-                            })),
-                    ),
-            );
+            let item = tab_button(group.clone(), t, selected)
+                .group(group.clone())
+                // Dragged, it's drawn over the tabs it passes.
+                .when(lifted == Some(i + 1), |d| lift(d, selected, t))
+                .gap(px(6.))
+                .pr(px(6.))
+                .on_click(cx.listener(move |this, ev: &ClickEvent, window, cx| {
+                    match ev.click_count() {
+                        1 => this.select_tab(i, window, cx),
+                        _ => this.start_rename(i, window, cx),
+                    }
+                }))
+                .on_mouse_up(
+                    MouseButton::Middle,
+                    cx.listener(move |this, _, window, cx| this.close_tab(i, window, cx)),
+                )
+                .on_mouse_down(
+                    MouseButton::Right,
+                    cx.listener(move |this, ev: &MouseDownEvent, window, cx| {
+                        this.select_tab(i, window, cx);
+                        this.tab_menu = Some((i, ev.position));
+                    }),
+                )
+                // A long title, a page's most of all, is cut short.
+                .flex_none()
+                .max_w(px(220.))
+                .child(label)
+                .children(mark)
+                .child(
+                    // Seen on the tab shown, and on the one under the
+                    // mouse.
+                    close_x(t, SharedString::from(format!("tab-close-{i}")))
+                        .when(!selected, |x| {
+                            let faint = t.faint;
+                            x.text_color(gpui::transparent_black())
+                                .group_hover(group, move |s| s.text_color(faint))
+                        })
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            cx.stop_propagation();
+                            this.close_tab(i, window, cx);
+                        })),
+                );
+            row = row.child(self.bar_tab(Bar::Tabs, i + 1, tabs, item, cx));
         }
         div()
             .h(px(32.))
@@ -2680,7 +2602,7 @@ impl Root {
             .bg(t.chrome)
             .border_b_1()
             .border_color(t.border)
-            .child(self.tab_strip(row, t, window, cx))
+            .child(self.bar_row(Bar::Tabs, row, t, window, cx))
             .child(
                 div()
                     .id("new-tab")
@@ -2924,6 +2846,7 @@ impl Root {
                 self.save_soon(cx);
             }
         }
+        self.tend_bars(window, cx);
         let mut root = div()
             .size_full()
             .flex()
@@ -2932,7 +2855,7 @@ impl Root {
             .text_color(t.text)
             .text_size(px(13.))
             .track_focus(&self.focus)
-            .child(self.title_bar(&t, cx));
+            .child(self.title_bar(&t, window, cx));
         if let Some(notice) = &self.notice {
             root = root.child(
                 div()
@@ -2981,7 +2904,7 @@ impl Root {
                     .child(trouble),
             );
         }
-        if let Some(strip) = self.run_strip(ws, &t, cx) {
+        if let Some(strip) = self.run_strip(ws, &t, window, cx) {
             root = root.child(strip);
         }
         let Some(run) = ws.run() else {
@@ -4500,6 +4423,8 @@ fn state_dot(t: &Theme, state: RunState) -> Div {
 /// The width a workspace tab keeps at its right edge for its ×, and pads on
 /// its left to match.
 const WS_CLOSE: f32 = 20.;
+/// The narrowest a workspace's tab gets before the tabs scroll.
+const WS_TAB_MIN: f32 = 140.;
 
 /// A tab's count of runs that need you, a green dot for one finished
 /// unseen, and a blue one for one working.
@@ -4559,73 +4484,6 @@ fn dot(color: Hsla, hollow: bool) -> Div {
     }
 }
 
-/// How near an end of the row of tabs a dragged tab scrolls it, in pixels.
-const TAB_DRAG_EDGE: f32 = 48.;
-/// The fastest a dragged tab scrolls the row, in pixels a frame.
-const TAB_DRAG_SPEED: f32 = 14.;
-/// The height of the tabs' scrollbar, and the shortest its thumb gets.
-const TAB_THUMB: f32 = 4.;
-const TAB_THUMB_MIN: f32 = 24.;
-
-/// The scrollbar's thumb for a row `width` wide scrolled to `offset` (0 or
-/// less) of `max`: its left edge and width, or none when nothing is out of
-/// sight.
-fn thumb_span(offset: f32, max: f32, width: f32) -> Option<(f32, f32)> {
-    if max < 0.5 || width <= 0. {
-        return None;
-    }
-    let thumb = (width * width / (width + max))
-        .max(TAB_THUMB_MIN)
-        .min(width);
-    let left = (-offset / max).clamp(0., 1.) * (width - thumb);
-    Some((left, thumb))
-}
-
-/// What's dragged for the tabs' scrollbar.
-#[derive(Clone, Copy)]
-struct TabThumb;
-
-/// A run's tab brought into view: its place in the row, the files tab first,
-/// and what decides the row's width, read as it's drawn. A change in any of
-/// them brings the tab shown into view again.
-#[derive(Clone, Copy, PartialEq)]
-struct TabInView {
-    workspace: u64,
-    run: u32,
-    at: usize,
-    window: Pixels,
-    /// The agent sidebar: open, and its width.
-    agent: (bool, Option<f32>),
-}
-
-/// A tab being dragged to a new place, drawn under the mouse as it goes.
-#[derive(Clone)]
-struct DraggedTab {
-    from: usize,
-    title: SharedString,
-    theme: Theme,
-}
-
-impl Render for DraggedTab {
-    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        let t = &self.theme;
-        div()
-            .h(px(32.))
-            .px(px(14.))
-            .flex()
-            .items_center()
-            .bg(t.raised)
-            .border_1()
-            .border_color(t.accent)
-            .rounded(px(4.))
-            .shadow_md()
-            .font_family(theme::UI_FONT)
-            .text_size(px(12.5))
-            .text_color(t.bright)
-            .child(self.title.clone())
-    }
-}
-
 /// The size of a tab's title, and of a name typed in its place.
 const TAB_TEXT: f32 = 12.5;
 
@@ -4653,6 +4511,13 @@ fn tab_button(id: SharedString, t: &Theme, selected: bool) -> Stateful<Div> {
     } else {
         d.text_color(t.muted).hover(|s| s.bg(t.hover))
     }
+}
+
+/// A tab being dragged, drawn over the ones it passes: opaque, as a tab not
+/// shown has no fill of its own, and with a shadow under it.
+fn lift(d: Stateful<Div>, selected: bool, t: &Theme) -> Stateful<Div> {
+    let fill = if selected { t.bg } else { t.chrome };
+    d.bg(fill).hover(move |s| s.bg(fill)).shadow_sm()
 }
 
 /// A terminal's link, once the folder its program is in is known, if it was
@@ -4725,24 +4590,5 @@ fn follow_link(
                 })
             });
         }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn the_tabs_thumb_is_the_share_in_sight_and_moves_with_the_row() {
-        // 400 wide of 1000: the thumb is 160, from 0 to the far end.
-        assert_eq!(thumb_span(0., 600., 400.), Some((0., 160.)));
-        assert_eq!(thumb_span(-300., 600., 400.), Some((120., 160.)));
-        assert_eq!(thumb_span(-600., 600., 400.), Some((240., 160.)));
-        // Never too short to grab, and none when everything fits.
-        assert_eq!(
-            thumb_span(0., 100_000., 400.).map(|t| t.1),
-            Some(TAB_THUMB_MIN)
-        );
-        assert_eq!(thumb_span(0., 0., 400.), None);
     }
 }

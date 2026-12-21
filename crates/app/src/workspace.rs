@@ -230,6 +230,9 @@ pub struct Workspace {
     pub devcontainer: bool,
     pub runs: Vec<Run>,
     pub active_run: usize,
+    /// Every run's id, open or waiting on its container, in the order the
+    /// run strip shows them, as dragged there: kept in the state file.
+    pub order: Vec<u32>,
     /// Saved runs waiting on their containers to come up again.
     pub pending: Vec<Pending>,
     /// The run to show once restored, by id.
@@ -596,6 +599,7 @@ impl Workspace {
             devcontainer,
             runs: Vec::new(),
             active_run: 0,
+            order: Vec::new(),
             pending: Vec::new(),
             want_run: None,
             pull_requests: Default::default(),
@@ -627,6 +631,8 @@ impl Workspace {
             .chain(self.pending.iter().map(|p| p.id))
             .max()
             .map_or(1, |id| id + 1);
+        // A new run goes last, whatever place a closed run of its id had.
+        self.order.retain(|o| *o != id);
         let shown = self.run().map(|r| r.id);
         self.open_run(
             id,
@@ -753,9 +759,14 @@ impl Workspace {
             }
             None => run.showing_changes = true,
         }
-        // In id order: runs restored as their containers come up arrive in
-        // any order.
-        let at = self.runs.partition_point(|r| r.id < id);
+        // In the strip's order: runs restored as their containers come up
+        // arrive in any order.
+        if !self.order.contains(&id) {
+            self.order.push(id);
+        }
+        let at = self
+            .runs
+            .partition_point(|r| self.rank(r.id) < self.rank(id));
         self.runs.insert(at, run);
         self.active_run = at;
         self.pending.retain(|p| p.id != id);
@@ -818,6 +829,23 @@ impl Workspace {
         }
     }
 
+    /// A run's place in the strip's order, by its id.
+    pub fn rank(&self, id: u32) -> usize {
+        (self.order.iter().position(|o| *o == id)).unwrap_or(usize::MAX)
+    }
+
+    /// Moves the run at `from` to `to`, its shown run staying shown. Runs
+    /// waiting on their containers keep their places in the order.
+    pub fn reorder_run(&mut self, from: usize, to: usize) {
+        if from == to || from >= self.runs.len() || to >= self.runs.len() {
+            return;
+        }
+        crate::window::move_item(&mut self.runs, from, to);
+        self.active_run = moved(self.active_run, from, to);
+        let open: Vec<u32> = self.runs.iter().map(|r| r.id).collect();
+        reordered(&mut self.order, &open);
+    }
+
     /// Moves the active run's tab at `from` to `to`, its shown tab staying
     /// shown.
     pub fn move_tab(&mut self, from: usize, to: usize) {
@@ -827,8 +855,7 @@ impl Workspace {
         if from == to || from >= run.tabs.len() || to >= run.tabs.len() {
             return;
         }
-        let tab = run.tabs.remove(from);
-        run.tabs.insert(to, tab);
+        crate::window::move_item(&mut run.tabs, from, to);
         run.active_tab = moved(run.active_tab, from, to);
     }
 
@@ -1367,8 +1394,19 @@ fn open(
     }
 }
 
+/// Puts the open runs, `open`, in `order` in their order now, the places
+/// of the others, waiting on their containers, kept.
+fn reordered(order: &mut [u32], open: &[u32]) {
+    let mut ids = open.iter();
+    for o in order.iter_mut().filter(|o| open.contains(o)) {
+        if let Some(id) = ids.next() {
+            *o = *id;
+        }
+    }
+}
+
 /// Where the item at `index` ends up when the one at `from` moves to `to`.
-fn moved(index: usize, from: usize, to: usize) -> usize {
+pub(crate) fn moved(index: usize, from: usize, to: usize) -> usize {
     if index == from {
         to
     } else if from < index && index <= to {
@@ -1421,6 +1459,15 @@ mod tests {
         assert_eq!([0, 1, 2, 3].map(|i| moved(i, 1, 3)), [0, 3, 1, 2]);
         // d moved to the front: d a b c.
         assert_eq!([0, 1, 2, 3].map(|i| moved(i, 3, 0)), [1, 2, 3, 0]);
+    }
+
+    #[test]
+    fn a_moved_run_leaves_those_waiting_on_containers_in_place() {
+        // Runs 1 to 4, 2 waiting on its container; 4 dragged to the front
+        // of the open ones: 4 takes 1's place, and 2 stays second.
+        let mut order = [1, 2, 3, 4];
+        reordered(&mut order, &[4, 1, 3]);
+        assert_eq!(order, [4, 2, 1, 3]);
     }
 
     #[test]
