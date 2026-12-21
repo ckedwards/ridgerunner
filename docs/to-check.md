@@ -348,6 +348,17 @@ worktree and back, also across a restart. The rest needs clicks, GitHub or a rea
       Enter makes the branch the bottom of a new stack with the new one on top, checked out;
       the chip then shows "2/2" and the panel the stack. On the trunk itself the new branch
       alone is the stack ("1/1"). Without gh stack there's no Create stack row.
+- [ ] **A stack made on another machine:** with a stack of two or more pull requests pushed
+      from elsewhere and none of it here, start a run on one of its branches ("A branch that
+      exists", or `start_run`'s `existing_branch`, such as `origin/<branch>`). A moment after
+      the run opens, its other branches are local, the chip shows "n/m" for the branch the run
+      opened on, and the panel lists the whole stack. The run stays on that branch, and a
+      branch of the stack checked out in another worktree doesn't stop it. A branch in no
+      stack opens as before, with no notice.
+- [ ] **Get the whole stack** on a run opened before this change, on a branch of a stack
+      made elsewhere: opening the chip's panel shows "Get the whole stack" with how many
+      branches the stack has, in place of Create stack; a click brings the stack, and the
+      chip then shows "n/m". Without gh stack the chip says "no gh stack" instead.
 - [ ] **The ⋯ menu,** with one run: New run opens the new-run dialog, Close run asks to close
       it. With two runs or more it isn't there, as the run strip has both.
 - [ ] **A pull request's number** in the panel opens its page in a tab, or shows its tab.
