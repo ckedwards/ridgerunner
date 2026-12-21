@@ -203,6 +203,12 @@ pub(crate) fn move_item<T>(items: &mut Vec<T>, from: usize, to: usize) {
     items.insert(to, item);
 }
 
+/// A button in a tab, such as its ×: a press on it is its own, neither
+/// showing the tab nor starting to drag it, as in Chrome.
+pub(super) fn own_press(button: Stateful<Div>) -> Stateful<Div> {
+    button.on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+}
+
 /// The scrollbar's thumb for a row `width` wide scrolled to `offset` (0 or
 /// less) of `max`: its left edge and width, or none when nothing is out of
 /// sight.
@@ -315,6 +321,54 @@ impl TabBar {
         )
     }
 
+    /// The tabs' places along the row, as last drawn, less any slide still
+    /// going.
+    fn spans(&self, now: Instant) -> Vec<Span> {
+        let row = self.scroll.bounds();
+        let mut spans = Vec::new();
+        while let Some(b) = self.scroll.bounds_for_item(spans.len()) {
+            let slid = match self.slides.get(spans.len()) {
+                Some(Some(slide)) => slide.at(now),
+                _ => 0.,
+            };
+            spans.push(Span {
+                left: f32::from(b.left() - row.left()) - slid,
+                width: f32::from(b.size.width),
+            });
+        }
+        spans
+    }
+
+    /// The tab at `from` taking its place at `to`, drawn `dx` from its
+    /// place if it was dragged: each tab slides from where it's drawn to its
+    /// place in the new order, the moved one drawn over the others until it
+    /// has settled.
+    fn settle(&mut self, spans: &[Span], from: usize, to: usize, dx: Option<f32>, now: Instant) {
+        let shifts = shifts(spans, from, to);
+        let mut slides = vec![None; spans.len()];
+        for (i, shift) in shifts.into_iter().enumerate() {
+            let drawn = match (i == from, dx) {
+                (true, Some(dx)) => dx,
+                _ => self
+                    .slides
+                    .get(i)
+                    .copied()
+                    .flatten()
+                    .map_or(0., |s| s.at(now)),
+            };
+            let from_place = drawn - shift;
+            if from_place.abs() >= 0.5 {
+                slides[crate::workspace::moved(i, from, to)] = Some(Slide {
+                    from: from_place,
+                    to: 0.,
+                    start: now,
+                });
+            }
+        }
+        self.slides = slides;
+        self.settling = Some(to);
+    }
+
     /// Sends the tab at `i` sliding toward `to`, from wherever it's drawn
     /// now.
     fn slide(&mut self, i: usize, to: f32, now: Instant) {
@@ -347,6 +401,14 @@ impl Bars for Root {
             Bar::Workspaces => &mut self.bars[0],
             Bar::Runs => &mut self.bars[1],
             Bar::Tabs => &mut self.bars[2],
+        }
+    }
+
+    fn select(&mut self, which: Bar, i: usize, window: &mut Window, cx: &mut Context<Self>) {
+        match which {
+            Bar::Workspaces => self.select_workspace(i, window, cx),
+            Bar::Runs => self.select_run(i, window, cx),
+            Bar::Tabs => self.select_position(i, window, cx),
         }
     }
 
@@ -403,10 +465,14 @@ pub(super) trait Bars: Sized + 'static {
         window: &mut Window,
         cx: &mut Context<Self>,
     );
+    /// Shows the row's tab at `i`: pressed, as Chrome selects a tab as the
+    /// mouse goes down on it, before it's dragged or let go.
+    fn select(&mut self, which: Bar, i: usize, window: &mut Window, cx: &mut Context<Self>);
 
-    /// The row's `i`th tab, `item`: it moves by dragging, past the row's
-    /// fixed tabs, and is drawn where its drag or its slide has it, the one
-    /// lifted over the others.
+    /// The row's `i`th tab, `item`: shown as the mouse goes down on it; it
+    /// moves by dragging, past the row's fixed tabs, and is drawn where its
+    /// drag or its slide has it, the one lifted over the others. A button
+    /// in it, such as its ×, takes its press with [`own_press`].
     fn bar_tab(
         &self,
         which: Bar,
@@ -419,21 +485,22 @@ pub(super) trait Bars: Sized + 'static {
         let movable = i >= bar.fixed && count >= bar.fixed + 2;
         let offset = bar.offset(i, Instant::now());
         let item = item
-            .when(movable, |d| {
-                d.on_mouse_down(
-                    MouseButton::Left,
-                    cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |this, ev: &MouseDownEvent, window, cx| {
+                    if movable {
                         this.bar_mut(which).press = Some(Press {
                             from: i,
                             down: ev.position.x,
                             at: ev.position.x,
                             drag: None,
                         });
-                        // Drawn again, to follow the mouse from here.
-                        cx.notify();
-                    }),
-                )
-            })
+                    }
+                    this.select(which, i, window, cx);
+                    // Drawn again, to follow the mouse from here.
+                    cx.notify();
+                }),
+            )
             .when(offset != 0., |d| d.relative().left(px(offset)));
         match bar.lifted() == Some(i) {
             true => deferred(item).with_priority(1).into_any_element(),
@@ -605,38 +672,31 @@ pub(super) trait Bars: Sized + 'static {
     fn bar_drag_to(&mut self, which: Bar, x: Pixels, cx: &mut Context<Self>) {
         let now = Instant::now();
         let bar = self.bar_mut(which);
-        let Some(press) = bar.press.as_mut() else {
+        let Some((from, down, dragging)) = bar.press.as_mut().map(|press| {
+            press.at = x;
+            (press.from, press.down, press.drag.is_some())
+        }) else {
             return;
         };
-        press.at = x;
-        if press.drag.is_none() {
-            if f32::from(x - press.down).abs() < DRAG_THRESHOLD {
+        if !dragging {
+            if f32::from(x - down).abs() < DRAG_THRESHOLD {
                 return;
             }
-            // The tabs' places, as last drawn, less any slide still going.
             let row = bar.scroll.bounds();
-            let mut spans = Vec::new();
-            while let Some(b) = bar.scroll.bounds_for_item(spans.len()) {
-                let slid = match bar.slides.get(spans.len()) {
-                    Some(Some(slide)) => slide.at(now),
-                    _ => 0.,
-                };
-                spans.push(Span {
-                    left: f32::from(b.left() - row.left()) - slid,
-                    width: f32::from(b.size.width),
-                });
-            }
-            let Some(tab) = spans.get(press.from) else {
+            let spans = bar.spans(now);
+            let Some(tab) = spans.get(from) else {
                 bar.press = None;
                 return;
             };
             let scrolled = f32::from(bar.scroll.offset().x);
-            let grab = f32::from(press.down - row.left()) - scrolled - tab.left;
-            press.drag = Some(Drag {
-                to: press.from,
-                spans,
-                grab,
-            });
+            let grab = f32::from(down - row.left()) - scrolled - tab.left;
+            if let Some(press) = bar.press.as_mut() {
+                press.drag = Some(Drag {
+                    to: from,
+                    spans,
+                    grab,
+                });
+            }
             bar.settling = None;
         }
         self.bar_dragged(which, now, cx);
@@ -684,37 +744,38 @@ pub(super) trait Bars: Sized + 'static {
         };
         let (from, to) = (press.from, drag.to);
         let dx = bar.drag_dx(from, press.at, drag);
-        // Each tab slides from where it's drawn to its place in the new
-        // order: the place it was sliding toward, or for the dragged one,
-        // where it was let go.
-        let shifts = shifts(&drag.spans, from, to);
-        let mut slides = vec![None; drag.spans.len()];
-        for (i, shift) in shifts.into_iter().enumerate() {
-            let drawn = match i == from {
-                true => dx,
-                false => bar
-                    .slides
-                    .get(i)
-                    .copied()
-                    .flatten()
-                    .map_or(0., |s| s.at(now)),
-            };
-            let from_place = drawn - shift;
-            if from_place.abs() >= 0.5 {
-                slides[crate::workspace::moved(i, from, to)] = Some(Slide {
-                    from: from_place,
-                    to: 0.,
-                    start: now,
-                });
-            }
-        }
-        bar.slides = slides;
-        bar.settling = Some(to);
+        let spans = drag.spans.clone();
+        bar.settle(&spans, from, to, Some(dx), now);
         if from != to {
             self.reorder(which, from, to, window, cx);
         }
         cx.notify();
         true
+    }
+
+    /// Moves the row's tab at `from` to `to` by its keys, the two sliding
+    /// past each other as a drag's tabs do. Not past the row's fixed tabs,
+    /// nor while a tab is held.
+    fn bar_nudge(
+        &mut self,
+        which: Bar,
+        from: usize,
+        to: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let now = Instant::now();
+        let bar = self.bar_mut(which);
+        let spans = bar.spans(now);
+        let n = spans.len();
+        if bar.press.is_some() || from == to || from >= n || to >= n || to.min(from) < bar.fixed {
+            return;
+        }
+        if !cx.reduce_motion() {
+            bar.settle(&spans, from, to, None, now);
+        }
+        self.reorder(which, from, to, window, cx);
+        cx.notify();
     }
 
     /// While a tab is dragged, scrolls the row when the mouse is within
@@ -870,10 +931,13 @@ mod tests {
     }
 
     /// A row of five tabs, 100 wide, the first fixed, as a run's files tab.
+    /// A row of five tabs, 100 wide, each with a × at its right end.
     struct Row {
         bar: TabBar,
         tabs: Vec<usize>,
         clicked: Vec<usize>,
+        selected: Option<usize>,
+        closed: Vec<usize>,
     }
 
     impl Bars for Row {
@@ -895,6 +959,10 @@ mod tests {
         ) {
             move_item(&mut self.tabs, from, to);
         }
+
+        fn select(&mut self, _: Bar, i: usize, _: &mut Window, _: &mut Context<Self>) {
+            self.selected = Some(self.tabs[i]);
+        }
     }
 
     impl Render for Row {
@@ -909,7 +977,20 @@ mod tests {
                     .flex_none()
                     .w(px(100.))
                     .h_full()
-                    .on_click(cx.listener(move |this, _, _, _| this.clicked.push(tab)));
+                    .relative()
+                    .on_click(cx.listener(move |this, _, _, _| this.clicked.push(tab)))
+                    .child(
+                        own_press(div().id(SharedString::from(format!("close-{tab}"))))
+                            .absolute()
+                            .right_0()
+                            .top_0()
+                            .w(px(20.))
+                            .h_full()
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                cx.stop_propagation();
+                                this.closed.push(tab)
+                            })),
+                    );
                 row = row.child(self.bar_tab(Bar::Tabs, i, count, item, cx));
             }
             let t = Theme::new(crate::theme::Pair::House, true);
@@ -929,6 +1010,8 @@ mod tests {
             bar: TabBar::new(1),
             tabs: vec![0, 1, 2, 3, 4],
             clicked: Vec::new(),
+            selected: None,
+            closed: Vec::new(),
         });
         cx.simulate_resize(gpui::size(px(1000.), px(200.)));
         cx.run_until_parked();
@@ -976,6 +1059,8 @@ mod tests {
             assert_eq!(row.tabs, [0, 2, 1, 3, 4]);
             // Let go over a tab, it isn't a click.
             assert!(row.clicked.is_empty(), "{:?}", row.clicked);
+            // It was shown as the mouse went down on it.
+            assert_eq!(row.selected, Some(1));
         });
         // Settled into its place.
         std::thread::sleep(SLIDE + Duration::from_millis(20));
@@ -993,6 +1078,64 @@ mod tests {
             assert_eq!(row.tabs, [0, 1, 2, 3, 4]);
             assert_eq!(row.clicked, [3]);
         });
+    }
+
+    #[gpui::test]
+    fn a_tab_is_shown_as_the_mouse_goes_down(cx: &mut gpui::TestAppContext) {
+        let (row, cx) = shown(cx);
+        let none = gpui::Modifiers::none();
+        cx.simulate_mouse_down(gpui::point(px(250.), px(15.)), MouseButton::Left, none);
+        cx.run_until_parked();
+        row.read_with(cx, |row, _| assert_eq!(row.selected, Some(2)));
+        // The fixed tab too, though it doesn't drag.
+        cx.simulate_mouse_up(gpui::point(px(250.), px(15.)), MouseButton::Left, none);
+        cx.simulate_mouse_down(gpui::point(px(50.), px(15.)), MouseButton::Left, none);
+        cx.run_until_parked();
+        row.read_with(cx, |row, _| assert_eq!(row.selected, Some(0)));
+    }
+
+    #[gpui::test]
+    fn a_press_on_a_tabs_close_button_is_its_own(cx: &mut gpui::TestAppContext) {
+        let (row, cx) = shown(cx);
+        // Pressed on tab 2's ×, moved well along, and let go back on it.
+        drag(cx, (290., 15.), (450., 15.), false);
+        assert_eq!(cx.debug_bounds("tab-2").unwrap().left(), px(200.));
+        let none = gpui::Modifiers::none();
+        let back = gpui::point(px(290.), px(15.));
+        cx.simulate_mouse_move(back, MouseButton::Left, none);
+        cx.simulate_mouse_up(back, MouseButton::Left, none);
+        cx.run_until_parked();
+        // Let go on it, the × was clicked: the tab neither moved nor was
+        // shown, nor clicked itself.
+        row.read_with(cx, |row, _| {
+            assert_eq!(row.tabs, [0, 1, 2, 3, 4]);
+            assert_eq!(row.closed, [2]);
+            assert_eq!(row.selected, None);
+            assert!(row.clicked.is_empty(), "{:?}", row.clicked);
+        });
+    }
+
+    #[gpui::test]
+    fn a_tab_moved_by_its_keys_slides_into_place(cx: &mut gpui::TestAppContext) {
+        let (row, cx) = shown(cx);
+        cx.update(|window, cx| {
+            row.update(cx, |row, cx| row.bar_nudge(Bar::Tabs, 2, 3, window, cx))
+        });
+        cx.run_until_parked();
+        row.read_with(cx, |row, _| assert_eq!(row.tabs, [0, 1, 3, 2, 4]));
+        // Drawn from where it was, on its way to its new place.
+        let left = cx.debug_bounds("tab-2").unwrap().left();
+        assert!(left < px(300.), "{left:?}");
+        std::thread::sleep(SLIDE + Duration::from_millis(20));
+        cx.update(|window, _| window.refresh());
+        cx.run_until_parked();
+        assert_eq!(cx.debug_bounds("tab-2").unwrap().left(), px(300.));
+        assert_eq!(cx.debug_bounds("tab-3").unwrap().left(), px(200.));
+        // Never before the fixed tab.
+        cx.update(|window, cx| {
+            row.update(cx, |row, cx| row.bar_nudge(Bar::Tabs, 1, 0, window, cx))
+        });
+        row.read_with(cx, |row, _| assert_eq!(row.tabs, [0, 1, 3, 2, 4]));
     }
 
     #[gpui::test]
