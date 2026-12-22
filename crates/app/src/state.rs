@@ -14,6 +14,11 @@ use std::path::{Path, PathBuf};
 /// empty, so what it held is kept, not lost.
 #[derive(Serialize, Deserialize)]
 pub struct State {
+    /// This app's id, which its sessions in `ridged` are kept with, so that
+    /// another app, such as a dev build with a state of its own, is never
+    /// shown them or ends them from another build's server.
+    #[serde(default = "new_app_id")]
+    pub app: String,
     pub workspaces: Vec<Kept<SavedWorkspace>>,
     #[serde(default)]
     pub active: usize,
@@ -55,6 +60,10 @@ pub struct State {
     pub default_agent: Option<crate::workspace::AgentKind>,
 }
 
+fn new_app_id() -> String {
+    uuid::Uuid::new_v4().to_string()
+}
+
 /// What the agent may do to the workspace's runs, through `start_run` and
 /// `close_run`: Claude Code asks before each call either way.
 #[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Debug, Default)]
@@ -70,6 +79,7 @@ pub enum AgentRuns {
 impl Default for State {
     fn default() -> Self {
         Self {
+            app: new_app_id(),
             workspaces: Vec::new(),
             active: 0,
             recent: Vec::new(),
@@ -734,18 +744,35 @@ mod tests {
         let dir = folder("once");
         let file = dir.join("state.json");
         let mut store = Store::at(Some(file.clone()));
-        store.save(&State::default());
+        let state = State::default();
+        store.save(&state);
         std::fs::write(&file, "changed outside").unwrap();
-        store.save(&State::default());
+        store.save(&state);
         assert_eq!(std::fs::read(&file).unwrap(), b"changed outside");
         store.save(&State {
             sounds: false,
-            ..State::default()
+            ..state
         });
         assert!(
             std::fs::read_to_string(&file)
                 .unwrap()
                 .contains(r#""sounds": false"#)
         );
+    }
+
+    /// The app's sessions are kept with its id: it has to stay the same
+    /// from one launch to the next.
+    #[test]
+    fn the_apps_id_is_made_once_and_kept() {
+        let dir = folder("app-id");
+        let file = dir.join("state.json");
+        std::fs::write(&file, r#"{"workspaces":[],"active":0,"recent":[]}"#).unwrap();
+        let mut store = Store::at(Some(file.clone()));
+        let (state, _) = store.load();
+        assert!(!state.app.is_empty());
+        store.save(&state);
+        let (again, _) = Store::at(Some(file)).load();
+        assert_eq!(again.app, state.app);
+        assert_ne!(State::default().app, state.app);
     }
 }

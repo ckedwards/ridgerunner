@@ -419,6 +419,22 @@ machine or the daemon restarts, the app reopens everything as it was:
   [resource rules](#resource-rules). A launch only attaches to the sessions `ridged` kept;
   those it lost start when their run is shown. A file tab reads its file when first shown.
 
+#### After an update
+
+An update that changes `ridged` starts a server of the new build, and the app's sessions are
+still in the old one, which the new app can't attach to. They aren't started a second time:
+the user restarts them at a stopping place.
+
+- **A run still in the old server** shows each of its sessions there as it is, read only: the
+  agent's pane and each shell tab show the old screen, kept up to date, under a bar saying it's
+  still running in another version of Ridgerunner, with the agent's state, and Restart here.
+  The run's state follows the old agent's, with its sound when it's done or needs you.
+- **Restart here** ends the old session and starts it in the new server, as after a restart:
+  the agent resumes its conversation, and a shell starts afresh.
+- **A bar across the window** counts the runs still in another version, with Restart all.
+- **Closing a run** ends its sessions in the old server too.
+- **The old server** exits once it has no sessions left, by the idle rule.
+
 ## Stack
 
 | Piece | Choice | Why |
@@ -502,6 +518,14 @@ One small static binary runs wherever a workspace lives. The app never touches a
   answered, for the same connection, runs once more after it rather than alongside, however
   often it was asked meanwhile, so the last asking still gets an answer from after it. Asked
   faster than git answers, a thread a request piled up until `ridged` had no files left.
+- **Exits when idle:** a server with no client connected and no session for 10 minutes removes
+  its socket and exits. No app of a later build connects to it, and an app of its own build
+  opened again within that time finds it still there.
+- **Talks to other builds:** each server also listens on `ridged-<build>.ctl`, whose few
+  messages stay the same in every build, unlike the app's protocol: servers of different builds
+  ask them of each other, as in [After an update](#after-an-update). Each session is kept with
+  the id of the app that started it, from its state file, and a server speaks only of that
+  app's sessions, and only of those no app is attached to.
 - **Watches what git doesn't ignore:** each folder git doesn't ignore, without recursion, and
   the git directory. Watching a whole worktree takes an inotify watch per folder, and build
   output is most of them: 15,491 folders in this repository, against 29.
@@ -1672,6 +1696,9 @@ one 908-byte version from January 2021, a library only, with no command and no r
 | 2026-12-21 | A run follows its agent only into the workspace's own places: its checkout and the worktrees in `<repo>.worktrees/` beside it. A worktree of the repository anywhere else doesn't move it. When the worktree a run has moved to is removed, the run goes back to the worktree it began in, through the same move, so its files tab, watch and pull request follow. Both the user's decisions, after an agent's scratch worktree in `/tmp` took its run along and was then removed, leaving the run on a folder that was gone. Reverses: the run following its agent into any worktree of the repository |
 | 2026-12-21 | A folder's watch ends when nothing in the app needs it, or when the folder is removed; asked for by the user |
 | 2026-12-21 | Text cut off with "…" shows its full value in a tooltip on hover, only while it's cut, at most about 420 px wide and wrapping, everywhere in the app. The user's decision; the width and showing it only when cut were proposed with it |
+| 2026-12-21 | After an update, a run's sessions still in the old build's `ridged` aren't started again in the new one: the user restarts them, by Restart here on each or Restart all, at a stopping place, and the old session ends as its new one starts. In place of the agent resuming in the new server beside its old copy, both writing one transcript, and the old server running on for good. Rejected: ending them as the app restores, which leaves no stopping place; handing sessions over to the new server, as each agent's hooks and `ridged mcp` are the old build's and speak its protocol; and leaving them, with only the idle exit. The user's decision |
+| 2026-12-21 | While a run waits to be restarted after an update, its sessions show the old screen, read only, with the agent's state, in place of only the state on an empty pane. The user's decision |
+| 2026-12-21 | A `ridged` server with no client and no session for 10 minutes exits. The user's decision |
 
 ## References
 

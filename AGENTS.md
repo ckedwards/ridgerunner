@@ -7,6 +7,7 @@ Rust, with GPUI for the app. The design, the order of work and the decisions mad
 Nothing has shipped, so there's no backward compatibility to keep.
 
 - The app puts its own matching `ridged` on each host, so the protocol between them changes freely, with no version negotiation or shims.
+  The one exception is what servers of different builds say to each other on `ridged-<build>.ctl` (`crates/daemon/src/builds.rs`): those messages stay as they are, and new ones are only added.
 - Settings and stored formats change freely too, with no migrations or deprecation paths.
 
 ## Scope

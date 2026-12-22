@@ -58,8 +58,15 @@ pub enum Request {
         rows: u16,
         /// Only attach: if there's no session of that name, start none and
         /// answer `PtyMissing`. A restored run attaches this way, and starts
-        /// its sessions again when first shown.
+        /// its sessions again when first shown. One that another build's
+        /// server still holds is answered with `PtyElsewhere` instead.
         attach_only: bool,
+        /// The app that starts it, by the id in its state file: only that
+        /// app is shown it from another build's server, or ends it there.
+        owner: String,
+        /// Starts it here in place of another build's server: the session
+        /// of that name is ended there first.
+        take_over: bool,
     },
     PtyInput {
         session: String,
@@ -70,9 +77,11 @@ pub enum Request {
         cols: u16,
         rows: u16,
     },
-    /// Ends a session and everything it started, without waiting for it.
+    /// Ends a session and everything it started, without waiting for it,
+    /// here or in another build's server.
     PtyClose {
         session: String,
+        owner: String,
     },
     /// Ends sessions as `PtyClose` does, and answers with
     /// [`Event::SessionsEnded`] once all they started has exited: before
@@ -80,6 +89,8 @@ pub enum Request {
     /// goes.
     EndSessions {
         sessions: Vec<String>,
+        /// The app that started them, as in `PtyOpen`.
+        owner: String,
         id: u64,
     },
     /// What is at `path`, for adding it as a workspace; `~` at its start is
@@ -404,9 +415,22 @@ pub enum Event {
         /// The agent's conversation, as last reported.
         conversation: Option<String>,
     },
-    /// No session of that name, for a `PtyOpen` that only attaches.
+    /// No session of that name, for a `PtyOpen` that only attaches; or one
+    /// shown from another build's server has ended there.
     PtyMissing {
         session: String,
+    },
+    /// A session another build's server still holds, after an update, for a
+    /// `PtyOpen` that only attaches: the app shows it, read only, until it
+    /// is taken over (`take_over`). Sent again as it has more output or its
+    /// agent's state changes.
+    PtyElsewhere {
+        session: String,
+        /// Its agent's last reported state, if it runs one that reports.
+        agent: Option<AgentState>,
+        /// Output since the last, or all it keeps when `reset`.
+        bytes: Vec<u8>,
+        reset: bool,
     },
     /// What `Request::Agents` found: the commands of those installed, such
     /// as `claude`.
