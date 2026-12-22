@@ -600,8 +600,10 @@ command is started, is running, or has ended.
   (`npm:lint`, `just:release`, and `web/npm:lint` for one a folder down) and built-ins
   (`builtin:sync`).
 - **Yours,** for a repository that can't carry the file: a file per repository in
-  `~/.config/ridgerunner/repos/`, any name, read on this computer, with a `match:` at its top,
-  a remote's URL (any protocol) or a path on the workspace's host, where `*` matches.
+  `~/.config/ridgerunner/repos/`, any name, read on this computer, with a `match:` at its top:
+  a remote's URL (any protocol), or the path of the repository's main checkout on the
+  workspace's host, where `*` matches. Either takes in every worktree of the repository,
+  wherever it is: `ridged` finds the main checkout from git's common directory.
 - **The repository's wins:** when both define a command of the same key, the repository's is
   used and yours is set aside. Yours adds commands; it doesn't change the repository's.
 

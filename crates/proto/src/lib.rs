@@ -361,6 +361,9 @@ pub struct ProjectFiles {
     pub files: Vec<(String, String)>,
     /// The remotes' URLs.
     pub remotes: Vec<String>,
+    /// The repository's main checkout, which its worktrees share: what a
+    /// user's file's `match: path:` names.
+    pub checkout: Option<String>,
 }
 
 /// `gh` on a host, for a repository: what [`Request::GhStatus`] found.

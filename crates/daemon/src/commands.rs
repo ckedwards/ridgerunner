@@ -305,6 +305,7 @@ pub fn project_files(path: &str) -> Result<ProjectFiles, String> {
         config,
         files,
         remotes: remotes(path),
+        checkout: checkout(path),
     })
 }
 
@@ -316,6 +317,30 @@ fn read_capped(path: &Path) -> Option<String> {
     let mut text = String::new();
     file.take(MOST_READ).read_to_string(&mut text).ok()?;
     Some(text)
+}
+
+/// The main checkout of the repository holding `path`: the folder of the git
+/// directory its worktrees share, or that directory, for a bare repository.
+fn checkout(path: &str) -> Option<String> {
+    let output = std::process::Command::new("git")
+        .args([
+            "-C",
+            path,
+            "rev-parse",
+            "--path-format=absolute",
+            "--git-common-dir",
+        ])
+        .output()
+        .ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    let common = PathBuf::from(String::from_utf8_lossy(&output.stdout).trim());
+    let top = match common.file_name().is_some_and(|n| n == ".git") {
+        true => common.parent()?.to_path_buf(),
+        false => common,
+    };
+    Some(top.to_string_lossy().into_owned())
 }
 
 fn remotes(path: &str) -> Vec<String> {
@@ -613,6 +638,51 @@ mod tests {
             ["Cargo.toml", "web/package.json", "web/pnpm-lock.yaml"]
         );
         assert_eq!(found.files[2].1, "");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_worktree_names_its_main_checkout() {
+        let dir = std::env::temp_dir().join(format!("ridged-checkout-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let main = dir.join("shop");
+        fs::create_dir_all(&main).unwrap();
+        let git = |args: &[&str], at: &Path| {
+            let ok = std::process::Command::new("git")
+                .args([
+                    "-c",
+                    "user.name=t",
+                    "-c",
+                    "user.email=t@t",
+                    "-c",
+                    "commit.gpgsign=false",
+                ])
+                .args(args)
+                .current_dir(at)
+                .output()
+                .unwrap();
+            assert!(ok.status.success(), "{args:?}");
+        };
+        git(&["init", "-q", "-b", "main"], &main);
+        git(&["commit", "-q", "--allow-empty", "-m", "first"], &main);
+        git(
+            &[
+                "worktree",
+                "add",
+                "-q",
+                "-b",
+                "feat",
+                "../shop.worktrees/feat",
+            ],
+            &main,
+        );
+        let main = main.canonicalize().unwrap().to_string_lossy().into_owned();
+        let worktree = dir.join("shop.worktrees/feat");
+        assert_eq!(
+            checkout(&worktree.to_string_lossy()).as_deref(),
+            Some(main.as_str())
+        );
+        assert_eq!(checkout(&main).as_deref(), Some(main.as_str()));
         let _ = fs::remove_dir_all(&dir);
     }
 

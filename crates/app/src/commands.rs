@@ -161,8 +161,8 @@ struct Spec {
 }
 
 /// Which repositories a user's file is for: by a remote's URL, in any
-/// protocol, or a path, of the workspace's checkout or the run's worktree;
-/// `*` matches any run of characters.
+/// protocol, or the path of the repository's main checkout, which takes in
+/// its worktrees wherever they are; `*` matches any run of characters.
 #[derive(Deserialize, Debug, Default)]
 #[serde(deny_unknown_fields)]
 struct Match {
@@ -270,8 +270,10 @@ pub fn user_dir() -> Option<PathBuf> {
 }
 
 /// The list for a worktree: the repository's commands, then the user's from
-/// the files whose `match:` takes `places` (the workspace's checkout and the
-/// run's worktree) or one of the project's remotes, then those found. The
+/// the files whose `match:` takes one of the project's remotes, or one of
+/// `places` (the workspace's folder and the run's worktree) or the
+/// repository's main checkout, which all its worktrees share; then those
+/// found. The
 /// repository's command wins over the user's of the same key, and `hide:`
 /// takes found commands and built-ins out.
 pub fn list(project: &ProjectFiles, user_files: &[(String, String)], places: &[&str]) -> List {
@@ -298,7 +300,9 @@ pub fn list(project: &ProjectFiles, user_files: &[(String, String)], places: &[&
             list.problems.push(format!("{name}: no match: at its top"));
             continue;
         };
-        if !matches(matching, &project.remotes, places) {
+        let checkout = project.checkout.as_deref().into_iter();
+        let places: Vec<&str> = places.iter().copied().chain(checkout).collect();
+        if !matches(matching, &project.remotes, &places) {
             continue;
         }
         hidden.extend(config.hide.iter().cloned());
@@ -745,6 +749,7 @@ hide:
                 .map(|(p, t)| (p.to_string(), t.to_string()))
                 .collect(),
             remotes: vec!["git@github.com:ckedwards/shop.git".into()],
+            checkout: None,
         }
     }
 
@@ -863,6 +868,18 @@ hide:
         ));
         assert!(has("path: /srv/*", &["/srv/shop/"]));
         assert!(!has("path: /srv/api", &["/srv/shop"]));
+        // A run in a worktree of /srv/shop, opened as a workspace of its own.
+        let worktree = ProjectFiles {
+            checkout: Some("/srv/shop".into()),
+            ..project(None, &[])
+        };
+        let yours = file("path: /srv/shop");
+        let found = list(
+            &worktree,
+            &yours,
+            &["/elsewhere/shop-feat", "/elsewhere/shop-feat"],
+        );
+        assert_eq!(found.commands.len(), 1);
     }
 
     #[test]
