@@ -796,3 +796,23 @@ day of use, and the Mac, are untried.
 - [ ] **Closing a terminal whose shell has exited** still ends what it left running: in a
       terminal, `sleep 1000 &` then `exit`, close the tab, and `pgrep -f 'sleep 1000'` finds
       nothing.
+
+## Scrollbars everywhere
+
+Built and type-checked; no scrollbar was dragged by a test.
+
+- [ ] **Each scrollbar shows and drags,** with more than fits, in: the files tree, the open
+      files (with more than seven, or the Open part dragged small), the overview (with enough
+      runs), the new-run dialog's list of bases, branches or worktrees, a long error in the
+      new-run dialog on either page, the add-workspace dialog's containers (with more than
+      fit), a picture at actual size larger than the tab (both ways), and a file changed on
+      disk while edited, shown against its edits. Its thumb drags, and a click on the track
+      moves there.
+- [ ] **They look like the source view's:** as wide, in the same colors, shown at the same
+      times; none where everything fits.
+- [ ] **A click on a scrollbar does only that:** in the files tree it doesn't open or select
+      a row, and on a picture at actual size it doesn't fit the picture again.
+- [ ] **The files tree's scrollbar and the edge beside it** both work: the thumb drags, and
+      the edge between the tree and the shown file still resizes.
+- [ ] **Settings' themes and the folder browser keep theirs:** the themes' always shows, the
+      folders' on hover.

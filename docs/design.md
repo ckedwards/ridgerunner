@@ -205,6 +205,11 @@ on one page (`identity/index.html`), with the files.
   shown. The tooltip comes only while the text is cut, as macOS's and Chrome's do, in the
   theme's raised color, at most about 420 px wide, with long text wrapping, and a path or
   branch name breaking after a `/`, `-` or `_`.
+- **Scrolling:** whatever scrolls has a scrollbar, the source view's, over the area's edge:
+  shown, sized and colored as the theme has the editor's, its thumb dragging, and a click on
+  its track moving there. Settings' themes show theirs always, the folder browser's shows on
+  hover, and the rows of tabs have a thin one of their own. A terminal's scrollback has none
+  yet: see the open questions.
 
 ### Settings
 
@@ -1467,6 +1472,10 @@ git 2.56.1, in a worktree of a Linux clone of 97,401 files, left as an agent lea
    release carries it; whether it runs, draws a page and signs in to GitHub is to be checked on
    a Mac (`docs/to-check.md`).
 
+2. **A scrollbar on the terminals?** Everything else that scrolls has one. A terminal's
+   scrollback is scrolled by libghostty rather than by GPUI, so it would need its own handle
+   for gpui-kit's scrollbar, reading and moving libghostty's viewport.
+
 GitHub sign-in, once an open question here, works in the embedded view, with an authenticator
 code or a passkey: see [the third spike](#the-third-spike).
 
@@ -1699,6 +1708,7 @@ one 908-byte version from January 2021, a library only, with no command and no r
 | 2026-12-21 | After an update, a run's sessions still in the old build's `ridged` aren't started again in the new one: the user restarts them, by Restart here on each or Restart all, at a stopping place, and the old session ends as its new one starts. In place of the agent resuming in the new server beside its old copy, both writing one transcript, and the old server running on for good. Rejected: ending them as the app restores, which leaves no stopping place; handing sessions over to the new server, as each agent's hooks and `ridged mcp` are the old build's and speak its protocol; and leaving them, with only the idle exit. The user's decision |
 | 2026-12-21 | While a run waits to be restarted after an update, its sessions show the old screen, read only, with the agent's state, in place of only the state on an empty pane. The user's decision |
 | 2026-12-21 | A `ridged` server with no client and no session for 10 minutes exits. The user's decision |
+| 2026-12-21 | Whatever scrolls has gpui-kit's scrollbar, as the source view has, shown and colored as the theme has the editor's, everywhere in the app: the files tree, the open files, the overview, the new-run dialog's list and errors, the containers to pick from, a picture at its own size and the comparison with a file changed on disk. Where this document already says how a scrollbar shows, as for Settings' themes and the rows of tabs, it stays so. The user's decision |
 
 ## References
 
