@@ -875,3 +875,16 @@ the run shown as it was, and were kept across a restart. The clicks and keys are
 - [ ] **Close** asks as the run's × does, with the same dialog.
 - [ ] **Bring to front and Move to back** slide the run to the strip's start or end, before
       the "+", and the overview's ties follow the new order.
+
+## Only the run's own agent reports
+
+Tested: in `ridged`'s tests, a fake agent's hooks are heard and those of agents it starts
+aren't; by hand, with this build's `ridged` and the app's own commands, a Claude Code run
+whose agent ran `copilot -p "say hi"`, a Copilot run, and `copilot` typed in a shell tab.
+
+- [ ] **A nested agent stays quiet:** in the installed app, after updating it, in a Claude
+      run, have the agent start `copilot -p "say hi"` in its shell. The run's state doesn't
+      change, no notification or sound comes, and after a restart the run resumes its own
+      conversation.
+- [ ] **The run's own agents still report,** Claude Code's and Copilot's: working, needs you
+      on a permission prompt, and done.

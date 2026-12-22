@@ -125,6 +125,12 @@ checkpoints, and notes.
   (`AskUserQuestion`) or a plan to approve means needs you; the end of a turn means done.
   `ridged` keeps each session's state and when it entered it, so an app that attaches later
   has them; a repeated report of the same state keeps that time.
+- **Only the run's own agent counts.** Everything the agent starts has its session in its
+  environment, another agent among them: started by a tool command, a script, a test, or
+  the user in a shell tab. Each hook `exec`s `ridged hook`, so its parent is the agent that
+  ran it, and `ridged` takes a report only when that is the session's own process, the agent
+  its command became. Others are dropped quietly: they change neither the run's state nor the
+  conversation it resumes.
 
 ### Getting your attention
 
@@ -376,7 +382,9 @@ A run closes from the "×" on its place in the run strip, or, with one run and s
 - **No session id of the app's choosing:** Copilot picks it, its `sessionStart` hook reports
   it, and the app keeps that to resume by.
 - **Hooks only from files:** the command writes the app's to `hooks/ridgerunner.json` in its
-  config folder before it starts. As Claude Code's, they do nothing outside a session.
+  config folder before it starts. As Claude Code's, they do nothing outside a session. The
+  file is global, so every Copilot on the machine runs them, but only the run's own Copilot
+  is heard, as in [Layout](#layout)'s "Only the run's own agent counts".
   `userPromptSubmitted`, the tools and `agentStop` give working and done; a `notification`
   that's a permission prompt or a question gives needs you.
 - **Left out for now:** the run following Copilot into another worktree, as it has no hook
@@ -1729,6 +1737,7 @@ one 908-byte version from January 2021, a library only, with no command and no r
 | 2026-12-21 | While a run waits to be restarted after an update, its sessions show the old screen, read only, with the agent's state, in place of only the state on an empty pane. The user's decision |
 | 2026-12-21 | A `ridged` server with no client and no session for 10 minutes exits. The user's decision |
 | 2026-12-21 | Whatever scrolls has gpui-kit's scrollbar, as the source view has, shown and colored as the theme has the editor's, everywhere in the app: the files tree, the open files, the overview, the new-run dialog's list and errors, the containers to pick from, a picture at its own size and the comparison with a file changed on disk. Where this document already says how a scrollbar shows, as for Settings' themes and the rows of tabs, it stays so. The user's decision |
+| 2026-12-21 | Only a run's own agent reports its state and conversation: `ridged` takes a hook's report only when the hook's parent, which its command `exec`s, is the session's own process. Agents the run's agent starts, with its `RIDGE_SESSION` and, for Copilot, the global hooks file, are dropped. Asked for by the user, after a research run's Copilot test agents sent false "needs you" and "done" notifications for it. Not a parent further up: an agent's tool commands may be its direct children |
 | 2026-12-22 | A run follows its agent only into a worktree on one of the run's own branches: its branch, or, for a run in a stack, any branch of that stack, by `gh stack`'s list or by the history, when one branch holds the other and both have commits off the trunk. A move into a worktree on any other branch is ignored and the run stays where it is; back into the worktree it began in still moves it. The user's decision: a run only ever works on its own branch or its stack's, and a worktree on any other branch, such as an unrelated fix, is another line of work. Made after the Commands stack's agent ran a `cd` into test/mockups's worktree, a branch in no part of that stack, and the run sat on test/mockups for two hours. Narrows: the run following its agent into any of the workspace's own worktrees |
 | 2026-12-22 | A right click on a run in the run strip opens a menu to close it, bring it to the front or move it to the back; the moves it can't make are left out. The user's decision |
 
