@@ -312,6 +312,34 @@ pub enum Request {
         port: u16,
         next: bool,
     },
+    /// What Sync stack would do in the worktree at `path`, from what was
+    /// last fetched, touching nothing: `branches` from the bottom, each going
+    /// into the one below, the bottom into `trunk`'s remote branch.
+    SyncState {
+        path: String,
+        trunk: String,
+        branches: Vec<String>,
+    },
+    /// The model the agent `agent` (`claude`, `copilot`) has in conversation
+    /// `conversation`: its last reply's, else its settings'.
+    AgentModel {
+        agent: String,
+        conversation: String,
+    },
+}
+
+/// What [`Request::SyncState`] found.
+#[derive(Serialize, Deserialize, Debug, Clone, Default, PartialEq, Eq)]
+pub struct SyncState {
+    /// What the bottom branch goes into, as compared: `origin/main`.
+    pub trunk: String,
+    /// Branches that don't hold the tip of the one they go into.
+    pub behind: Vec<String>,
+    /// Branches whose remote branch isn't where they are, or that have none.
+    pub unpushed: Vec<String>,
+    /// Branches a trial merge onto the one below conflicts for, with the
+    /// files: a hint, as a rebase applies one commit at a time.
+    pub conflicts: Vec<(String, Vec<String>)>,
 }
 
 /// A command started in a run's Commands tab, for `ridged` to keep.
@@ -724,6 +752,15 @@ pub enum Event {
         port: u16,
         next: bool,
         result: Result<u16, String>,
+    },
+    SyncState {
+        path: String,
+        result: Result<SyncState, String>,
+    },
+    AgentModel {
+        agent: String,
+        conversation: String,
+        model: Option<String>,
     },
     PtyOutput {
         session: String,

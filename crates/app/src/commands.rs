@@ -17,6 +17,8 @@ pub const REPOSITORY_FILE: &str = ".ridgerunner.yaml";
 /// Where a command comes from: the list's groups, in their order.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Source {
+    /// Sync stack, and the commands it starts, as Abort the rebase.
+    BuiltIn,
     Repository,
     /// The user's file of that name.
     Yours(String),
@@ -31,12 +33,14 @@ impl Source {
             Source::Repository => "From the repository",
             Source::Yours(_) => "Yours",
             Source::Found(_) => "Found",
+            Source::BuiltIn => "Built in",
         }
     }
 
     /// Its group's heading.
     pub fn heading(&self) -> String {
         match self {
+            Source::BuiltIn => "Built in".into(),
             Source::Repository => "From the repository".into(),
             Source::Yours(_) => "Yours".into(),
             Source::Found(file) => format!("Found in {file}"),
@@ -110,6 +114,21 @@ pub struct Panel {
     /// A command to start with its port once the session holding it, being
     /// stopped, has ended.
     pub waiting: Option<(Command, u16, String)>,
+    /// What Sync stack would do, as `ridged` last found.
+    pub sync: Option<proto::SyncState>,
+    /// Sync stack's options, open in a popover under its row.
+    pub sync_options: Option<crate::sync::Options>,
+    /// The model the run's agent has, for the agent of a conflict.
+    pub agent_model: Option<String>,
+    /// What Sync stack last ran.
+    pub sync_plan: Option<crate::sync::Plan>,
+    /// Hand to Claude's message, waiting on the agent's turn to end.
+    pub hand_over: Option<String>,
+    /// Sync stack's output, by its session: read by the second while it
+    /// runs, for its steps.
+    pub sync_text: Option<(String, String)>,
+    /// Sync stack's whole output is shown under its steps.
+    pub sync_raw: bool,
     /// When the tab was last looked at, in seconds since the epoch: a
     /// failure since is marked on it.
     pub seen: u64,
@@ -671,6 +690,10 @@ pub fn how_it_ended(entry: &CommandEntry) -> String {
         _ if entry.running => "running".into(),
         (true, _) => "stopped".into(),
         (false, Some(0)) => "done".into(),
+        // Sync stack's agent stopped, with the rebase left for Hand to Claude.
+        (false, Some(crate::sync::STOPPED)) if entry.key == "builtin:sync" => {
+            "rebase left going".into()
+        }
         (false, Some(code)) => format!("exit {code}"),
         (false, None) => "ended".into(),
     }
@@ -701,6 +724,17 @@ pub fn clock(epoch: u64) -> String {
         return String::new();
     }
     format!("{:02}:{:02}", tm.tm_hour, tm.tm_min)
+}
+
+/// The time of day at `epoch`, here, in seconds since midnight.
+pub fn day_seconds(epoch: u64) -> Option<u32> {
+    let time = epoch as libc::time_t;
+    // SAFETY: localtime_r writes only into `tm`, which outlives the call.
+    let mut tm: libc::tm = unsafe { std::mem::zeroed() };
+    if unsafe { libc::localtime_r(&time, &mut tm) }.is_null() {
+        return None;
+    }
+    Some((tm.tm_hour * 3600 + tm.tm_min * 60 + tm.tm_sec) as u32)
 }
 
 /// How a command stands, as a mark: running, done, failed or stopped.
@@ -1364,6 +1398,14 @@ hide:
             "stopped"
         );
         assert_eq!(how_it_ended(&entry("t", 1, None, false, false)), "ended");
+        assert_eq!(
+            how_it_ended(&entry("builtin:sync", 1, Some(76), false, false)),
+            "rebase left going"
+        );
+        assert_eq!(
+            how_it_ended(&entry("t", 1, Some(76), false, false)),
+            "exit 76"
+        );
         assert_eq!(ago(100, 220), "2 min ago");
     }
 }

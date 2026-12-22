@@ -231,6 +231,12 @@ fn answer_key(event: &Event) -> Option<String> {
         Event::CommandHistory { run, .. } => format!("history {run}"),
         Event::CommandOutput { path, .. } => format!("output {path}"),
         Event::FreePort { port, next, .. } => format!("port {port} {next}"),
+        Event::SyncState { path, .. } => format!("sync {path}"),
+        Event::AgentModel {
+            agent,
+            conversation,
+            ..
+        } => format!("model {agent} {conversation}"),
         _ => return None,
     })
 }
@@ -403,6 +409,46 @@ impl Host {
         self.ask(key, Request::CommandOutput { path }, move |event, cx| {
             if let Event::CommandOutput { result, .. } = event {
                 then(result, cx)
+            }
+        });
+    }
+
+    /// What Sync stack would do in the worktree at `path`, touching nothing.
+    pub fn sync_state(
+        &mut self,
+        path: String,
+        trunk: String,
+        branches: Vec<String>,
+        then: impl FnOnce(Result<proto::SyncState, String>, &mut App) + 'static,
+    ) {
+        let key = format!("sync {path}");
+        let request = Request::SyncState {
+            path,
+            trunk,
+            branches,
+        };
+        self.ask(key, request, move |event, cx| {
+            if let Event::SyncState { result, .. } = event {
+                then(result, cx)
+            }
+        });
+    }
+
+    /// The model an agent has in a conversation here.
+    pub fn agent_model(
+        &mut self,
+        agent: String,
+        conversation: String,
+        then: impl FnOnce(Option<String>, &mut App) + 'static,
+    ) {
+        let key = format!("model {agent} {conversation}");
+        let request = Request::AgentModel {
+            agent,
+            conversation,
+        };
+        self.ask(key, request, move |event, cx| {
+            if let Event::AgentModel { model, .. } = event {
+                then(model, cx)
             }
         });
     }
@@ -1680,7 +1726,9 @@ impl Host {
             | Event::ProjectFiles { .. }
             | Event::CommandHistory { .. }
             | Event::CommandOutput { .. }
-            | Event::FreePort { .. }) => {
+            | Event::FreePort { .. }
+            | Event::SyncState { .. }
+            | Event::AgentModel { .. }) => {
                 let key = answer_key(&event).unwrap();
                 if let Some((_, waiting)) = self.asked.remove(&key) {
                     let mut waiting = waiting.into_iter();

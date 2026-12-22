@@ -23,6 +23,7 @@ mod builds;
 mod changes;
 mod commands;
 mod mcp;
+mod sync;
 mod tree;
 
 use portable_pty::{CommandBuilder, MasterPty, PtySize, native_pty_system};
@@ -73,8 +74,11 @@ fn main() {
         Some("build") => println!("{build}"),
         Some("hook") => hook(&build, std::env::args().nth(2).as_deref().unwrap_or("")),
         Some("mcp") => mcp::serve(&build),
+        Some("steps") => sync::steps(std::env::args().nth(2).as_deref().unwrap_or("claude")),
         Some(other) => {
-            eprintln!("ridged: unknown command {other}; use connect, serve, hook, mcp or build");
+            eprintln!(
+                "ridged: unknown command {other}; use connect, serve, hook, mcp, steps or build"
+            );
             std::process::exit(2);
         }
     }
@@ -943,6 +947,31 @@ fn handle(
             std::thread::spawn(move || {
                 let result = commands::read_output(&path);
                 let _ = tx.send(Event::CommandOutput { path, result });
+            });
+        }
+        Request::SyncState {
+            path,
+            trunk,
+            branches,
+        } => {
+            let tx = tx.clone();
+            std::thread::spawn(move || {
+                let result = sync::sync_state(&path, &trunk, &branches);
+                let _ = tx.send(Event::SyncState { path, result });
+            });
+        }
+        Request::AgentModel {
+            agent,
+            conversation,
+        } => {
+            let tx = tx.clone();
+            std::thread::spawn(move || {
+                let model = sync::agent_model(&agent, &conversation);
+                let _ = tx.send(Event::AgentModel {
+                    agent,
+                    conversation,
+                    model,
+                });
             });
         }
         Request::FreePort { port, next } => {
