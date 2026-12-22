@@ -505,12 +505,21 @@ impl Root {
             )))
             .child(row(SSH_AGENT, "", cx).child(check(SSH_AGENT, c.ssh_agent, "The SSH agent", cx)))
             .child(row(GH, "", cx).child(check(GH, c.gh, "gh's sign-in", cx)))
-            .child(row(CLOSE_QUIETLY, "Closing a run", cx).child(check(
-                CLOSE_QUIETLY,
-                self.close_quietly,
-                close_plan::QUIETLY,
-                cx,
-            )))
+            .child(
+                row(CLOSE_QUIETLY, "Closing a run", cx)
+                    .child(check(
+                        CLOSE_QUIETLY,
+                        self.close_quietly,
+                        close_plan::QUIETLY,
+                        cx,
+                    ))
+                    .child(
+                        div()
+                            .text_size(px(12.))
+                            .text_color(t.faint)
+                            .child("Still asks when something isn't merged or clean"),
+                    ),
+            )
             .child({
                 let choices = ["Off", "Start", "Start and close"];
                 let seg = self.segment(&t, AGENT_RUNS, &choices, runs_at, cx);

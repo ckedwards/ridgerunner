@@ -227,7 +227,8 @@ General:
 - **Scrollback:** 5,000, 10,000, 50,000 or 100,000 lines, for terminals opened after.
 - **New containers get:** the shared Claude Code sign-in, the SSH agent, `gh`'s sign-in; the
   new-run dialog's second page starts from these.
-- **Closing a run:** "Don't ask when it's all merged and clean", a box, off to begin with.
+- **Closing a run:** "Don't ask again", a box, off to begin with, with a note beside it that
+  it still asks when something isn't merged or clean.
 - **Runs by the agent:** Off, Start, or Start and close: what the agent may do to its
   workspace's runs through `start_run` and `close_run`. Start and close to begin with.
 
@@ -318,17 +319,17 @@ A run closes from the "×" on its place in the run strip, or, with one run and s
   branches are offered, ticked when merged, and the branch it's on isn't listed. A branch
   already gone, deleted outside the app, isn't listed, and one gone by the time the close
   deletes it counts as deleted.
-- **Two buttons:** "Close and delete selected", which Enter presses, closes the run and
-  deletes what's ticked, the container before the worktree, as it holds the folder, and the
-  branches after; "Close, delete nothing" closes it and keeps the worktree and every branch.
+- **Two buttons:** "Close and delete", which Enter presses, closes the run and deletes
+  what's ticked, the container before the worktree, as it holds the folder, and the branches
+  after; "Close only" closes it and keeps the worktree and every branch.
   Esc cancels. ↑ and ↓ move through the list and Space ticks.
 - **A whole workspace** lists each run's worktree and branches the same way, a branch once,
   under the run that has it checked out.
 - **The notice:** a close that does what the user chose says nothing. The window's notice
   speaks only of what wasn't done: a branch kept, with why, and a container or worktree that
   couldn't be removed, with git's or the engine's error.
-- **Don't ask when it's all merged and clean:** a box in the same dialog, and the setting
-  "Closing a run" in Settings. With it, a close where everything listed is safe (every
+- **Don't ask again:** a box in the same dialog, and the setting "Closing a run" in
+  Settings. With it, a close where everything listed is safe (every
   worktree clean, every branch merged, and no unsaved edits) closes and deletes it all
   without asking; otherwise the dialog shows, as it does when the checks take more than a
   few seconds. Nothing is drawn while they run.
@@ -1645,6 +1646,7 @@ one 908-byte version from January 2021, a library only, with no command and no r
 | 2026-12-21 | The only remembered answer is "Don't ask when it's all merged and clean", a box in the dialog and the setting "Closing a run": with it, a close where every worktree is clean, every branch merged and no edit unsaved deletes it all without asking, and anything else asks. In place of "Remember this decision" and the setting's Ask, Keep, Remove or Remove + branch; there's no remembered Keep or Remove. The user's decision |
 | 2026-12-21 | The run in the workspace's checkout, which has no worktree to remove, offers its stack's other branches in the close dialog, ticked when merged; the branch it's on stays and isn't listed. A close without asking that's still checking after a few seconds, as `gh` can be slow, asks after all |
 | 2026-12-21 | The agent's `close_run` with `delete_branch` deletes the run's stack's other branches that are merged too, as the dialog starts with them ticked; `force` still forces only the run's own branch. In place of `delete_branch` deleting only the branch checked out |
+| 2026-12-21 | The close dialog's buttons are "Close and delete", which Enter presses, and "Close only", in place of "Close and delete selected" and "Close, delete nothing", which ran past the dialog's edge: the title asks "Close …?" already, so the labels say only what happens to the worktree and branches. The box is "Don't ask again", in the dialog and in Settings, in place of "Don't ask when it's all merged and clean", and works as before; Settings says beside it that it still asks when something isn't merged or clean. The user's decision: shorter labels and "Don't ask again"; the pair of labels picked from the user's examples |
 
 ## References
 
