@@ -1236,13 +1236,27 @@ After 1.0:
 
 - Hover docs and jump-to-definition, through language servers run by the daemon.
 - Port forwarding, for remote previews.
-- **To try: a native agent, without writing an agent harness.** oh-my-pi (`omp`), a fork of pi,
-  is built to be embedded: an RPC mode over stdio, JSON lines of commands and events, for custom
-  interfaces. The app would draw omp itself in GPUI, rather than in a terminal: replies as
-  rendered markdown, edits in the diff view, each tool call linked to its file or browser tab,
-  extensions' dialogs as real buttons, and the agent's state known for certain. omp only, as one
-  protocol is a bounded amount of work; Claude Code and other agents stay in a terminal. Checked
-  against pi 1.8.0's RPC docs, not omp's yet.
+- **To try: a native agent, without writing an agent harness.** The app would drive an agent
+  over a protocol and draw it in GPUI, rather than in a terminal: replies as rendered markdown,
+  edits in the diff view, each tool call linked to its file or browser tab, permission prompts
+  and extensions' dialogs as real buttons, and the agent's state known for certain. Which
+  protocol is open. What's known, from `experiments/native-agent/`, whose README has the
+  comparison, the sources and the measurements (2026-12-21):
+  - **omp's own RPC** (oh-my-pi, a fork of pi) is the richest single protocol, but reaches one
+    agent and moves fast: 121 releases and about six wire-level breaks in three months.
+  - **The Agent Client Protocol (ACP),** Apache-2.0, JSON-RPC over stdio, reaches omp natively,
+    Copilot's CLI natively, and Claude Code and Codex through Apache-2.0 adapters, among some
+    50 agents. The spike's one Rust client drove omp, Copilot and Claude Code through it, on the
+    Apache-2.0 crate `agent-client-protocol`: streamed replies and tool calls with diffs,
+    approved an edit, cancelled a turn, and loaded a session again in a new process. An ACP
+    session is the agent's own, under its own id, so a run's saved conversation carries over.
+  - **Against ACP:** its v2, in Preview and not frozen, breaks v1; Claude Code's adapter needs
+    Node on each host and is built on Anthropic's Agent SDK, whose terms don't say whether a
+    native client over the user's own `claude` is allowed; and each agent fills in the
+    protocol differently.
+  - **Either way,** `ridged` would run the agent with pipes rather than a PTY, keep its frames
+    while no app is attached, and start it without the run's `RIDGE_SESSION`, which only
+    `ridged mcp` should get.
 - Whatever the first weeks of daily use show is missing.
 
 ### The first spike
