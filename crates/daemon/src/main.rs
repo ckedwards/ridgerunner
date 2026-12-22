@@ -4377,6 +4377,7 @@ mod tests {
             attach_only: how == "attach",
             owner: owner.into(),
             take_over: how == "take over",
+            record: None,
         }
     }
 
@@ -4986,6 +4987,7 @@ mod tests {
             attach_only: false,
             owner: String::new(),
             take_over: false,
+            record: None,
         };
         write_frame(&mut app, &open).unwrap();
         let mut heard = Vec::new();
@@ -5029,6 +5031,7 @@ mod tests {
             attach_only: true,
             owner: String::new(),
             take_over: false,
+            record: None,
         };
         write_frame(&mut later, &attach).unwrap();
         loop {
@@ -5147,6 +5150,7 @@ mod tests {
             attach_only: false,
             owner: String::new(),
             take_over: false,
+            record: None,
         };
         write_frame(&mut app, &open).unwrap();
         let mut heard = Vec::new();
@@ -5191,6 +5195,7 @@ mod tests {
             attach_only: true,
             owner: String::new(),
             take_over: false,
+            record: None,
         };
         write_frame(&mut later, &attach).unwrap();
         loop {
@@ -5372,6 +5377,7 @@ mod tests {
             attach_only: false,
             owner: String::new(),
             take_over: false,
+            record: None,
         };
         write_frame(app, &open).unwrap();
     }
@@ -5807,6 +5813,7 @@ done
             attach_only: false,
             owner: String::new(),
             take_over: false,
+            record: None,
         };
         write_frame(&mut app, &open).unwrap();
         let deadline = Instant::now() + Duration::from_secs(10);
