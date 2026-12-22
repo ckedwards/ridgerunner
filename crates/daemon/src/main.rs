@@ -3084,38 +3084,44 @@ mod tests {
         assert_eq!(cwd, Some(tmp()));
     }
 
-    /// The folder `prompt_cwd` gives for a terminal running `script`,
-    /// waiting until it's `/tmp` or five seconds have gone.
-    fn prompt_cwd_of(script: &str) -> Option<String> {
+    /// The folder `prompt_cwd` gives for a terminal running `script`, once
+    /// the process in front is at `/tmp` and is the shell itself or, when
+    /// `shell_in_front` is false, a program it started in a group of its own.
+    /// Waiting for that, not for an answer, keeps it from reading the shell
+    /// in front between its `cd` and starting the program.
+    fn prompt_cwd_of(script: &str, shell_in_front: bool) -> Option<String> {
         let pty = native_pty_system().openpty(size(80, 24)).unwrap();
         let mut command = CommandBuilder::new("sh");
         command.args(["-c", script]);
         let mut child = pty.slave.spawn_command(command).unwrap();
         let pid = child.process_id();
         let deadline = Instant::now() + Duration::from_secs(5);
-        let (mut cwd, mut in_front) = (None, None);
-        while Instant::now() < deadline && cwd != Some(tmp()) {
+        let ready = || {
+            let leader = pty.master.process_group_leader();
+            let shell = leader.is_some_and(|l| Some(l as u32) == pid);
+            shell == shell_in_front && foreground_cwd(&*pty.master) == Some(tmp())
+        };
+        let mut in_front = ready();
+        while !in_front && Instant::now() < deadline {
             std::thread::sleep(Duration::from_millis(20));
-            cwd = prompt_cwd(&*pty.master, pid);
-            // The program in front has moved too, so the test waited long
-            // enough to see it.
-            in_front = foreground_cwd(&*pty.master);
-            if cwd.is_none() && in_front == Some(tmp()) {
-                break;
-            }
+            in_front = ready();
         }
+        let cwd = prompt_cwd(&*pty.master, pid);
         let _ = child.kill();
-        assert_eq!(in_front, Some(tmp()));
+        assert!(
+            in_front,
+            "{script:?} never had what it runs in front at /tmp"
+        );
         cwd
     }
 
     #[test]
     fn a_shell_is_at_its_prompt_while_it_is_in_front() {
         // The shell itself in front, as at its prompt.
-        assert_eq!(prompt_cwd_of("cd /tmp && exec sleep 5"), Some(tmp()));
+        assert_eq!(prompt_cwd_of("cd /tmp && exec sleep 5", true), Some(tmp()));
         // A program it started in front, in a group of its own, as a shell
         // with job control runs one.
-        assert_eq!(prompt_cwd_of("cd /tmp; set -m; sleep 5"), None);
+        assert_eq!(prompt_cwd_of("cd /tmp; set -m; sleep 5", false), None);
     }
 
     #[test]
