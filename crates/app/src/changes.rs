@@ -5,6 +5,7 @@
 //! asks for a mode's changed paths, and for a folder's entries as it opens
 //! when every file is shown.
 
+use crate::clipped::{self, Clipped};
 use crate::file::{FileView, PageEngine};
 use crate::host::Host;
 use crate::split::{self, OpenEdge, Sizes, TreeEdge};
@@ -811,8 +812,10 @@ impl ChangesView {
                 };
                 let ghost = matches!(row.change, Some(Change::Deleted));
                 let (path, dir) = (row.path.clone(), row.dir);
+                let name = Clipped::new(row.name.clone());
                 div()
                     .id(SharedString::from(format!("row-{}", row.path)))
+                    .tooltip(name.tooltip())
                     .w_full()
                     .h(px(ROW))
                     .flex()
@@ -826,13 +829,10 @@ impl ChangesView {
                     .when(!selected, |d| d.hover(|s| s.bg(t.hover)))
                     .child(div().w(px(8.)).flex_none().text_color(t.faint).child(icon))
                     .child(
-                        div()
+                        name.text()
                             .flex_1()
-                            .min_w_0()
-                            .truncate()
                             .text_color(color)
-                            .when(ghost, |d| d.line_through().opacity(0.6))
-                            .child(row.name.clone()),
+                            .when(ghost, |d| d.line_through().opacity(0.6)),
                     )
                     .child(
                         div()
@@ -955,9 +955,10 @@ impl ChangesView {
         }
         let item = || div().mr(px(6.));
         let summary = match &self.set {
-            Some(Err(e)) if self.set_mode == self.mode => {
-                div().text_color(t.error).truncate().child(e.clone())
-            }
+            Some(Err(e)) if self.set_mode == self.mode => Clipped::new(e.clone())
+                .el("set-error")
+                .text_color(t.error)
+                .into_any_element(),
             Some(Ok(set)) if self.set_mode == self.mode => {
                 let (add, del) = set
                     .files
@@ -976,8 +977,12 @@ impl ChangesView {
                     .child(item().text_color(t.added).child(format!("+{add}")))
                     .child(item().text_color(t.deleted).child(format!("−{del}")))
                     .child(item().child(format!("against {}", set.against)))
+                    .into_any_element()
             }
-            _ => div().text_color(t.muted).child("Looking…"),
+            _ => div()
+                .text_color(t.muted)
+                .child("Looking…")
+                .into_any_element(),
         };
         div()
             .flex_none()
@@ -1020,7 +1025,7 @@ impl ChangesView {
                     .text_color(change_color(t, &c.change))
                     .child(c.change.letter())
             }))
-            .child(div().min_w_0().truncate().text_color(t.bright).child(file))
+            .child(Clipped::new(file).el("diff-file").text_color(t.bright))
             .when(dirty, |d| d.child(div().text_color(t.text).child("•")))
             .child(div().flex_1())
             .children(changed.as_ref().and_then(|c| c.lines).map(|(a, d)| {
@@ -1100,8 +1105,12 @@ impl ChangesView {
                 let (folder, name) = o.path.rsplit_once('/').unwrap_or(("", &o.path));
                 let group = SharedString::from(format!("open-{i}"));
                 let path = o.path.clone();
+                // Either part cut shows the whole path.
+                let name = Clipped::new(name.to_string()).full(path.clone());
+                let folder = Clipped::new(folder.to_string()).full(path.clone());
                 div()
                     .id(group.clone())
+                    .tooltip(clipped::tooltip_of(vec![name.clone(), folder.clone()]))
                     .group(group.clone())
                     .w_full()
                     .h(px(ROW))
@@ -1125,22 +1134,18 @@ impl ChangesView {
                             .children(change.map(|c| c.letter().to_string())),
                     )
                     .child(
-                        div()
+                        name.text()
                             .flex_none()
                             .max_w(gpui::relative(0.6))
-                            .truncate()
                             .text_color(if selected { t.bright } else { t.text })
-                            .when(o.preview, |d| d.italic())
-                            .child(name.to_string()),
+                            .when(o.preview, |d| d.italic()),
                     )
                     .child(
-                        div()
+                        folder
+                            .text()
                             .flex_1()
-                            .min_w_0()
-                            .truncate()
                             .text_size(px(11.))
-                            .text_color(t.faint)
-                            .child(folder.to_string()),
+                            .text_color(t.faint),
                     )
                     .when(self.opened_dirty(o, cx), |d| {
                         d.child(div().flex_none().text_color(t.text).child("•"))

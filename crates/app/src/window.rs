@@ -29,6 +29,7 @@ use crate::file::{FileView, OpenLink};
 use crate::{
     attention::{self, Sound},
     changes::{ChangesView, FilesEvent},
+    clipped::{self, Clipped},
     field::{self, Field},
     host::{
         AgentChanged, AgentMoved, Branches, ConversationChanged, FolderRemoved, Host, ToolCall,
@@ -2364,10 +2365,10 @@ impl Root {
             let selected = i == self.active && !self.overview;
             let attention = ws.attention(cx);
             let host = ws.host.read(cx);
-            let label = match host.target.hops.is_empty() {
+            let label = Clipped::new(match host.target.hops.is_empty() {
                 true => ws.name.clone(),
                 false => format!("{} · {}", ws.name, host.target.short()),
-            };
+            });
             let mut tab = div()
                 .id(SharedString::from(format!("ws-{i}")))
                 .flex_1()
@@ -2398,10 +2399,10 @@ impl Root {
                 .justify_center()
                 .gap(px(6.))
                 .when(!host.is_up(), |d| d.child(dot(t.faint, true)))
-                .child(div().truncate().child(label))
+                .child(label.text())
                 .children(badges(t, attention));
             let ws_id = ws.id;
-            let tab = tab.child(name).child(
+            let tab = tab.tooltip(label.tooltip()).child(name).child(
                 div()
                     .w(px(WS_CLOSE))
                     .flex_none()
@@ -2639,6 +2640,7 @@ impl Root {
                 None if ws.tab_dirty(run, tab, cx) => format!("{} •", tab.title(cx)),
                 None => tab.title(cx),
             };
+            let title = Clipped::new(title);
             let label = match self
                 .renaming
                 .as_ref()
@@ -2653,7 +2655,7 @@ impl Root {
                     .on_mouse_down_out(
                         cx.listener(|this, _, window, cx| this.finish_rename(true, window, cx)),
                     ),
-                None => div().min_w_0().truncate().child(title),
+                None => title.text(),
             };
             // A page handed to the agent, the mark pulsing while it acts.
             let handed = match tab {
@@ -2703,9 +2705,11 @@ impl Root {
                         this.tab_menu = Some((i, ev.position));
                     }),
                 )
-                // A long title, a page's most of all, is cut short.
+                // A long title, a page's most of all, is cut short, and
+                // shown whole on hover.
                 .flex_none()
                 .max_w(px(220.))
+                .tooltip(title.tooltip())
                 .child(label)
                 .children(mark)
                 .child(

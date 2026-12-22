@@ -9,6 +9,7 @@
 
 mod attention;
 mod changes;
+mod clipped;
 mod field;
 mod file;
 mod host;
