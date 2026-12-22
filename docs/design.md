@@ -597,7 +597,8 @@ command is started, is running, or has ended.
 
   A command has `name` and `run`, and may have `folder`, `env`, `long_running`, `port` and
   `next_free_port`. Its key names it for `hide:`, which also takes found commands
-  (`npm:lint`, `just:release`) and built-ins (`builtin:sync`).
+  (`npm:lint`, `just:release`, and `web/npm:lint` for one a folder down) and built-ins
+  (`builtin:sync`).
 - **Yours,** for a repository that can't carry the file: a file per repository in
   `~/.config/ridgerunner/repos/`, any name, read on this computer, with a `match:` at its top,
   a remote's URL (any protocol) or a path on the workspace's host, where `*` matches.

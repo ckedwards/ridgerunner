@@ -369,6 +369,9 @@ pub struct Run {
     /// When its pull requests were last asked about, while it's set to
     /// close when merged.
     pub merge_asked: Option<Instant>,
+    /// The agent's sidebar's tab shown.
+    pub pane: crate::commands::Pane,
+    pub commands: crate::commands::Panel,
 }
 
 /// A run's name: the branch it started on, kept as its branch changes,
@@ -879,6 +882,8 @@ impl Workspace {
             close_when_merged: saved.as_ref().is_some_and(|s| s.close_when_merged),
             stopped: saved.as_ref().and_then(|s| s.stopped.clone()),
             merge_asked: None,
+            pane: Default::default(),
+            commands: Default::default(),
         };
         match saved {
             Some(SavedRun {
@@ -1654,6 +1659,7 @@ fn open(
             command,
             place.env.clone(),
             attach_only,
+            None,
             colors,
             cx,
         )

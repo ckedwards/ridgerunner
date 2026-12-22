@@ -1078,3 +1078,36 @@ notice's words. Nothing below has been tried with a real merge.
       clears the amber.
 - [ ] **Across a restart:** a set run is still set after quitting and opening the app again.
 
+## The Commands tab
+
+Seen in the app on a sample project, opened on Commands by a test hack that started its
+commands; the keys and clicks are untried.
+
+- [ ] **The tabs:** a click on Claude and on Commands switches between them; the agent's
+      state and time show only on its tab; ⇄ still switches the agent.
+- [ ] **Ctrl+Shift+K** opens the sidebar on Commands, and with Commands shown closes it;
+      Ctrl+Shift+A shows the agent from Commands.
+- [ ] **The collapsed strip:** ⇤, the agent's mark with its dot, and ❯ with a blue dot while
+      a command runs and a red one for a failure since you looked; each opens on its tab.
+- [ ] **A click on a row** starts it, and its output shows live below, taking keys; a click
+      on a running one shows it rather than starting it again.
+- [ ] **■ Stop** ends it as "stopped", not marked failed; **↻ Restart** starts it again, and
+      one with a port waits for the old one to let it go.
+- [ ] **Starting a command** stops the others running but those with `long_running`.
+- [ ] **Ask Claude** on a failed command sends "`make test` exited with code 2. Its output:
+      <file>" at once and shows the agent, which can read the file.
+- [ ] **The ▾ list:** running ones on top, then the newest; a click shows that one's text.
+- [ ] **After quitting and opening the app again,** the ended ones are still in the ▾ list
+      with their text, and a dev server still running is attached to, live.
+- [ ] **Ports:** with 5173 taken by something else, a command with `next_free_port` starts on
+      5174 and its header's ↗ localhost:5174 opens a page tab there; without it, "Port 5173
+      is taken" offers Start anyway, and Stop that one and start this when the run's own dev
+      server has it.
+- [ ] **On an SSH host and in a container,** commands run there, in the worktree, and their
+      output is kept there under `~/.local/state/ridged/commands/`.
+- [ ] **The edge** between the list and the output drags, and keeps its height.
+- [ ] **Editing `.ridgerunner.yaml`** updates the list without reopening; a mistake in it
+      shows as a red line naming it, with the rest of the list still there.
+- [ ] **Your own file** in `~/.config/ridgerunner/repos/` with `match: remote:` adds its
+      commands under Yours; one without `match:` says so.
+

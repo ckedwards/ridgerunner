@@ -21,6 +21,7 @@
 
 mod builds;
 mod changes;
+mod commands;
 mod mcp;
 mod tree;
 
@@ -508,6 +509,10 @@ struct SessionState {
     attached: Option<(u64, Sender<Event>)>,
     /// The folder it started in, for the repository its agent works in.
     cwd: String,
+    /// A command of the Commands tab, its output kept as it comes.
+    keeper: Option<commands::Keeper>,
+    /// Stopped from the app.
+    stopped: bool,
 }
 
 fn serve(build: &str) {
@@ -812,6 +817,7 @@ fn handle(
             attach_only,
             owner,
             take_over,
+            record,
         } => {
             let open = Open {
                 session,
@@ -822,6 +828,7 @@ fn handle(
                 size: (cols, rows),
                 attach_only,
                 owner,
+                record,
             };
             let here = server.sessions.lock().unwrap().contains_key(&open.session);
             if take_over && !here {
@@ -918,6 +925,29 @@ fn handle(
                 }
                 let _ = tx.send(Event::SessionsEnded { id });
             });
+        }
+        Request::ProjectFiles { path } => {
+            let tx = tx.clone();
+            std::thread::spawn(move || {
+                let result = commands::project_files(&path);
+                let _ = tx.send(Event::ProjectFiles { path, result });
+            });
+        }
+        Request::CommandHistory { run } => {
+            let live = |s: &str| server.sessions.lock().unwrap().contains_key(s);
+            let entries = commands::history(&run, live);
+            send(Event::CommandHistory { run, entries });
+        }
+        Request::CommandOutput { path } => {
+            let tx = tx.clone();
+            std::thread::spawn(move || {
+                let result = commands::read_output(&path);
+                let _ = tx.send(Event::CommandOutput { path, result });
+            });
+        }
+        Request::FreePort { port, next } => {
+            let result = commands::free_port(port, next);
+            send(Event::FreePort { port, next, result });
         }
         Request::Agents => {
             let tx = tx.clone();
@@ -1654,6 +1684,8 @@ struct Open {
     size: (u16, u16),
     attach_only: bool,
     owner: String,
+    /// A command of the Commands tab, whose output and end are kept.
+    record: Option<proto::Record>,
 }
 
 fn pty_open(
@@ -1671,6 +1703,7 @@ fn pty_open(
         size: (cols, rows),
         attach_only,
         owner,
+        record,
     } = open;
     let name = name.as_str();
     // Attach to it if it exists: its replay first, under the lock, so no
@@ -1748,6 +1781,15 @@ fn pty_open(
             }
         }
     });
+    let keeper = record.and_then(|record| match commands::Keeper::start(&record, name) {
+        Ok(keeper) => Some(keeper),
+        Err(e) => {
+            let _ = tx.send(Event::Error {
+                message: format!("can't keep the output of {}: {e}", record.name),
+            });
+            None
+        }
+    });
     let session = Arc::new(Session {
         input,
         pid: child.process_id(),
@@ -1764,6 +1806,8 @@ fn pty_open(
             superseded: HashSet::new(),
             attached: Some((client, tx.clone())),
             cwd,
+            keeper,
+            stopped: false,
         }),
     });
     server
@@ -1806,6 +1850,9 @@ fn pty_open(
                     state.total += n as u64;
                     let excess = state.replay.len().saturating_sub(REPLAY_BYTES);
                     state.replay.drain(..excess);
+                    if let Some(keeper) = &mut state.keeper {
+                        keeper.output(&buffer[..n]);
+                    }
                     if let Some((_, tx)) = &state.attached {
                         let _ = tx.send(Event::PtyOutput {
                             session: name.clone(),
@@ -1828,6 +1875,15 @@ fn pty_open(
                 sessions.remove(&name);
             }
         }
+        // Kept before the app hears, so it reads it ended.
+        let (keeper, stopped) = {
+            let mut state = session.state.lock().unwrap();
+            (state.keeper.take(), state.stopped)
+        };
+        if let Some(keeper) = keeper {
+            let live = |s: &str| server.sessions.lock().unwrap().contains_key(s);
+            keeper.end(code, stopped, live);
+        }
         if let Some((_, tx)) = &session.state.lock().unwrap().attached {
             let _ = tx.send(Event::PtyExit {
                 session: name.clone(),
@@ -1848,7 +1904,15 @@ fn end_sessions(server: &Server, names: &[String]) {
         let mut sessions = server.sessions.lock().unwrap();
         (names.iter())
             .filter_map(|name| sessions.remove(name))
-            .inspect(|s| s.state.lock().unwrap().attached = None)
+            .inspect(|s| {
+                let mut state = s.state.lock().unwrap();
+                state.stopped = true;
+                // A command's session names are its own, and the app hears
+                // it end, to show it stopped.
+                if state.keeper.is_none() {
+                    state.attached = None;
+                }
+            })
             .collect()
     };
     end_all(&ended);
@@ -5228,6 +5292,7 @@ mod tests {
             attach_only: false,
             owner: String::new(),
             take_over: false,
+            record: None,
         };
         write_frame(&mut app, &open).unwrap();
         for part in ["ri", "dge", "run", "ner\n"] {
@@ -5267,6 +5332,7 @@ mod tests {
             attach_only: false,
             owner: String::new(),
             take_over: false,
+            record: None,
         };
         write_frame(&mut app, &open).unwrap();
         // Far more than the terminal's input buffer holds, in lines, with

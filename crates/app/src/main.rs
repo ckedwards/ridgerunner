@@ -10,6 +10,7 @@
 mod attention;
 mod changes;
 mod clipped;
+mod commands;
 mod field;
 mod file;
 mod host;
