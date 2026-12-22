@@ -378,6 +378,7 @@ impl Root {
         if let Some(port) = port {
             env.push(("PORT".into(), port.to_string()));
         }
+        env.push((cmds::LINE_VARIABLE.into(), line));
         let record = Record {
             run: prefix,
             key: command.key.clone(),
@@ -390,7 +391,7 @@ impl Root {
             host.open_session(
                 session.clone(),
                 cwd,
-                Some(cmds::shell_line(&line)),
+                Some(cmds::RUN_LINE.into()),
                 env,
                 false,
                 Some(record),

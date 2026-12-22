@@ -652,14 +652,11 @@ pub fn now() -> u64 {
     (std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)).map_or(0, |d| d.as_secs())
 }
 
-/// A command line run by the user's shell as typed, so `&&`, pipes and
-/// `$PORT` work: the login shell `ridged` starts would `exec` it whole.
-pub fn shell_line(line: &str) -> String {
-    format!(
-        "\"${{SHELL:-/bin/sh}}\" -c '{}'",
-        line.replace('\'', r"'\''")
-    )
-}
+/// The variable a command's line is given in, and what runs it: `sh`, as
+/// npm and make run theirs, so `&&`, pipes and `$PORT` work. The login shell
+/// `ridged` starts, whichever it is, `exec`s this with nothing to quote.
+pub const LINE_VARIABLE: &str = "RIDGE_COMMAND";
+pub const RUN_LINE: &str = "sh -c \"$RIDGE_COMMAND\"";
 
 /// A command's line in its folder, from the worktree's top: a folder that
 /// isn't there fails it, rather than its running elsewhere.
@@ -1033,19 +1030,23 @@ hide:
 
     #[test]
     fn a_line_is_given_to_the_shell_whole() {
-        assert_eq!(
-            shell_line("npm i && echo 'ok' $PORT"),
-            r#""${SHELL:-/bin/sh}" -c 'npm i && echo '\''ok'\'' $PORT'"#
-        );
-        let out = std::process::Command::new("sh")
-            .args([
-                "-c",
-                &format!("exec {}", shell_line("echo a && echo 'b c' | tr b B")),
-            ])
-            .env("SHELL", "/bin/sh")
-            .output()
-            .unwrap();
-        assert_eq!(String::from_utf8_lossy(&out.stdout), "a\nB c\n");
+        for login in ["sh", "bash", "fish", "zsh"] {
+            let out = std::process::Command::new(login)
+                .args(["-c", &format!("exec {RUN_LINE}")])
+                .env(
+                    LINE_VARIABLE,
+                    "echo a && echo 'b c' | tr b B; echo \"$PORT\"",
+                )
+                .env("PORT", "5173")
+                .output();
+            // A shell not installed here isn't tried.
+            let Ok(out) = out else { continue };
+            assert_eq!(
+                String::from_utf8_lossy(&out.stdout),
+                "a\nB c\n5173\n",
+                "{login}"
+            );
+        }
     }
 
     #[test]
@@ -1058,9 +1059,9 @@ hide:
         let dir = std::env::temp_dir();
         let run = |line: &str| {
             std::process::Command::new("sh")
-                .args(["-c", &format!("exec {}", shell_line(line))])
+                .args(["-c", &format!("exec {RUN_LINE}")])
+                .env(LINE_VARIABLE, line)
                 .current_dir(&dir)
-                .env("SHELL", "/bin/sh")
                 .output()
                 .unwrap()
         };

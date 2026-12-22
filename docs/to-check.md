@@ -1108,6 +1108,8 @@ commands; the keys and clicks are untried.
 - [ ] **The edge** between the list and the output drags, and keeps its height.
 - [ ] **Editing `.ridgerunner.yaml`** updates the list without reopening; a mistake in it
       shows as a red line naming it, with the rest of the list still there.
+- [ ] **With fish or zsh as the login shell,** a command with `&&`, a pipe and `$PORT` runs
+      as written: its line goes to `sh` in a variable, with nothing quoted.
 - [ ] **Your own file** in `~/.config/ridgerunner/repos/` with `match: remote:` adds its
       commands under Yours; one without `match:` says so.
 
