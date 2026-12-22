@@ -903,3 +903,25 @@ cursor couldn't be seen: a test can't read it and a capture of the window doesn'
       file or the open files.
 - [ ] **A drag of an edge** still shows the resize cursor the whole way, and the edge stays lit
       until it's let go.
+
+## Markdown coming back where it was
+
+Tried in the dev app in a headless sway, clicked by a virtual pointer and recorded: a long
+markdown file scrolled down, then another workspace shown and this one again, the files tab and
+the file's tab again, and a theme picked while it was hidden, in House dark and light and Black
+Balsam. No frame showed Ladybird's gray or white, the theme's background showed until the page
+was drawn, and the first frame drawn was where it had been. Runs weren't switched, which drops
+the page by the same path as a workspace; nor was it seen on a real screen.
+
+- [ ] **No gray flash:** scrolled down a long markdown file, switch to another run and back;
+      the preview shows the theme's background, then the page, never a flat gray. In a light
+      theme too, with no white flash.
+- [ ] **The preview comes back where it was,** with no jump from the top: after switching runs,
+      after switching tabs, and after "Source" and back to "Rendered". The files tab's rendered
+      file keeps its own place.
+- [ ] **A theme changed while it's hidden:** shown again, the preview is in the new theme
+      from the first frame.
+- [ ] **Mermaid diagrams or images above the place** draw after the page loads and can move
+      it a little; it should still land near where it was.
+- [ ] **An SVG or picture at actual size** comes back scrolled where it was after switching
+      runs or tabs.

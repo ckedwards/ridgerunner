@@ -117,18 +117,7 @@ impl Root {
             Appearance::Dark => Theme::new(pair, true),
         };
         cx.set_global(theme);
-        cx.set_global(browser::Palette {
-            bg: theme.bg,
-            raised: theme.raised,
-            hover: theme.hover,
-            border: theme.border,
-            text: theme.text,
-            bright: theme.bright,
-            accent: theme.accent,
-            select: theme.select,
-            error: theme.error,
-            cursor: theme.blaze,
-        });
+        cx.set_global(theme.page_palette());
         theme.apply_to_components(Some(window), cx);
         self.engine.update(cx, |e, _| e.set_dark(theme.dark));
         for host in self.hosts.clone() {
