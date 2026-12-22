@@ -374,14 +374,16 @@ fn client(server: &Arc<Server>, stream: UnixStream) {
         }
     });
     let mut reader = std::io::BufReader::new(stream);
-    let watchers: Watchers = Arc::new(Mutex::new(Some(Vec::new())));
+    let watchers: Watchers = Arc::new(Mutex::new(Some(HashMap::new())));
     let looks = Looks::default();
     let running = Running::default();
     while let Ok(Some(request)) = read_frame::<Request>(&mut reader) {
         handle(server, id, &tx, &watchers, &looks, &running, request);
     }
-    // Its watches end now, and those still being set up when they're ready.
-    watchers.lock().unwrap().take();
+    // Its watches end now, out of the lock, and those still being set up
+    // when they're ready.
+    let ended = watchers.lock().unwrap().take();
+    drop(ended);
     // Gone: its sessions go on, detached.
     for session in server.sessions.lock().unwrap().values() {
         let mut state = session.state.lock().unwrap();
@@ -462,9 +464,32 @@ fn coalesced(running: &Running, key: String, answer: impl Fn() + Send + 'static)
     });
 }
 
-/// A client's watchers, kept while it's connected; `None` once it has gone,
-/// so a watch that's ready only then is dropped rather than kept.
-type Watchers = Arc<Mutex<Option<Vec<Arc<Mutex<notify::RecommendedWatcher>>>>>>;
+/// A client's watches, by folder, kept while it's connected; `None` once it
+/// has gone, so a watch that's ready only then is dropped rather than kept.
+type Watchers = Arc<Mutex<Option<HashMap<String, Watched>>>>;
+
+/// A folder's watch, for one client.
+struct Watched {
+    /// Which watch it is: one being set up, or ending, finds its own, and
+    /// not one asked for since.
+    id: u64,
+    /// Once set up.
+    watcher: Option<Arc<Mutex<notify::RecommendedWatcher>>>,
+}
+
+static NEXT_WATCH: AtomicU64 = AtomicU64::new(1);
+
+/// Ends a client's watch `id` of `path`, unless another has replaced it.
+fn end_watch(watchers: &Watchers, path: &str, id: u64) {
+    let ended = {
+        let mut watchers = watchers.lock().unwrap();
+        let watches = watchers.as_mut();
+        watches
+            .filter(|w| w.get(path).is_some_and(|w| w.id == id))
+            .and_then(|w| w.remove(path))
+    };
+    drop(ended); // Out of the lock, as its threads end.
+}
 
 fn handle(
     server: &Arc<Server>,
@@ -507,26 +532,63 @@ fn handle(
         }
         // Walking a big worktree takes seconds, and more on macOS.
         Request::Watch { path, all } => {
+            let id = NEXT_WATCH.fetch_add(1, Ordering::Relaxed);
+            {
+                let mut watches = watchers.lock().unwrap();
+                let Some(watches) = watches.as_mut() else {
+                    return;
+                };
+                // Watched already, or being set up: one is enough.
+                if watches.contains_key(&path) {
+                    return;
+                }
+                let watcher = None;
+                watches.insert(path.clone(), Watched { id, watcher });
+            }
             let (tx, watchers) = (tx.clone(), watchers.clone());
             std::thread::spawn(move || {
+                let ended = {
+                    let (watchers, path) = (watchers.clone(), path.clone());
+                    move || end_watch(&watchers, &path, id)
+                };
                 // As when its worktree was removed while the app was away.
-                if !Path::new(&path).exists() {
+                if !Path::new(&path).is_dir() {
+                    ended();
                     let _ = tx.send(Event::Removed { root: path });
                     return;
                 }
-                match watch(&path, all, tx.clone()) {
+                match watch(&path, all, tx.clone(), ended) {
                     Ok(watcher) => {
-                        if let Some(watchers) = watchers.lock().unwrap().as_mut() {
-                            watchers.push(watcher);
-                        }
+                        // Kept only if still wanted: not unwatched, nor
+                        // its folder or client gone, meanwhile.
+                        let unwanted = {
+                            let mut watches = watchers.lock().unwrap();
+                            let mine = (watches.as_mut())
+                                .and_then(|w| w.get_mut(&path))
+                                .filter(|w| w.id == id);
+                            match mine {
+                                Some(mine) => mine.watcher.replace(watcher),
+                                None => Some(watcher),
+                            }
+                        };
+                        drop(unwanted);
                     }
                     Err(e) => {
-                        let _ = tx.send(Event::Error {
-                            message: format!("can't watch {path}: {e}"),
+                        end_watch(&watchers, &path, id);
+                        let _ = tx.send(if Path::new(&path).is_dir() {
+                            Event::Error {
+                                message: format!("can't watch {path}: {e}"),
+                            }
+                        } else {
+                            Event::Removed { root: path }
                         });
                     }
                 }
             });
+        }
+        Request::Unwatch { path } => {
+            let ended = watchers.lock().unwrap().as_mut().map(|w| w.remove(&path));
+            drop(ended); // Out of the lock, as its threads end.
         }
         Request::PtyOpen {
             session,
@@ -2407,14 +2469,23 @@ fn git_status(path: &str) -> Event {
 /// and starts its stream, with every path so far, for each `watch` call,
 /// so thousands of folders added one at a time took seconds. The watch
 /// lasts as long as the watcher returned, which only its caller keeps.
+///
+/// A folder that isn't there isn't watched. Once `path` is no longer a
+/// folder, removed or moved away, `Event::Removed` says so, and `ended` is
+/// called, for the caller to drop the watcher: it's watching nothing.
 fn watch(
     path: &str,
     all: bool,
     tx: Sender<Event>,
+    ended: impl FnOnce() + Send + 'static,
 ) -> notify::Result<Arc<Mutex<notify::RecommendedWatcher>>> {
     use notify::{RecursiveMode, Watcher};
     let started = Instant::now();
     let root = PathBuf::from(path);
+    let missing = || notify::Error::path_not_found().add_path(root.clone());
+    if !root.is_dir() {
+        return Err(missing());
+    }
     let (events_tx, events) = mpsc::channel::<notify::Result<notify::Event>>();
     let watcher = Arc::new(Mutex::new(notify::recommended_watcher(events_tx)?));
     let dirs = if all {
@@ -2439,6 +2510,11 @@ fn watch(
         adding.commit()?;
         dirs.len()
     };
+    // Removed while being walked, before its own watch was in place: no
+    // event will say so.
+    if !root.is_dir() {
+        return Err(missing());
+    }
     let _ = tx.send(Event::Watching {
         path: path.into(),
         dirs,
@@ -2489,7 +2565,7 @@ fn watch(
                 }
                 let _ = adding.commit();
             }
-            let gone = !root.exists();
+            let gone = !root.is_dir();
             let root = root.to_string_lossy().into_owned();
             if !paths.is_empty()
                 && tx
@@ -2501,8 +2577,10 @@ fn watch(
             {
                 break;
             }
-            // Removed, as with its worktree: nothing under it is watched now.
+            // Its own folder removed, as with its worktree, or moved away:
+            // what's there now, if anything is, isn't what was watched.
             if gone {
+                ended();
                 let _ = tx.send(Event::Removed { root });
                 break;
             }
@@ -2817,7 +2895,7 @@ mod tests {
         let above = worktree_add(repo, "feat/above", "feat/below").unwrap();
 
         let (tx, rx) = mpsc::channel();
-        let _watcher = watch(&above, false, tx).unwrap();
+        let _watcher = watch(&above, false, tx, || {}).unwrap();
         assert!(matches!(
             rx.recv_timeout(Duration::from_secs(5)),
             Ok(Event::Watching { .. })
@@ -2858,7 +2936,7 @@ mod tests {
         file.set_modified(later).unwrap();
 
         let (tx, rx) = mpsc::channel();
-        let _watcher = watch(path, false, tx).unwrap();
+        let _watcher = watch(path, false, tx, || {}).unwrap();
         assert!(matches!(
             rx.recv_timeout(Duration::from_secs(5)),
             Ok(Event::Watching { .. })
@@ -3694,20 +3772,7 @@ done
     #[cfg(target_os = "linux")]
     #[test]
     fn asking_again_and_again_holds_no_more_files() {
-        // In a process of its own, so other tests' files and threads
-        // don't count.
-        const ALONE: &str = "RIDGED_TEST_ALONE";
-        if std::env::var_os(ALONE).is_none() {
-            let name = "tests::asking_again_and_again_holds_no_more_files";
-            let output = Command::new(std::env::current_exe().unwrap())
-                .args(["--exact", name, "--nocapture"])
-                .env(ALONE, "1")
-                .output()
-                .unwrap();
-            let said = String::from_utf8_lossy(&output.stdout);
-            let why = String::from_utf8_lossy(&output.stderr);
-            assert!(output.status.success(), "{said}{why}");
-            assert!(said.contains("1 passed"), "{said}");
+        if !alone("asking_again_and_again_holds_no_more_files") {
             return;
         }
 
@@ -3755,5 +3820,203 @@ done
         // And none left.
         std::thread::sleep(Duration::from_millis(200));
         assert_eq!(open_now(), (files, threads));
+    }
+
+    /// Runs the test `name` again in a process of its own, so other tests'
+    /// files and threads don't count, and says whether this is that one.
+    #[cfg(target_os = "linux")]
+    fn alone(name: &str) -> bool {
+        const ALONE: &str = "RIDGED_TEST_ALONE";
+        if std::env::var_os(ALONE).is_some() {
+            return true;
+        }
+        let output = Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", &format!("tests::{name}"), "--nocapture"])
+            .env(ALONE, "1")
+            .output()
+            .unwrap();
+        let said = String::from_utf8_lossy(&output.stdout);
+        let why = String::from_utf8_lossy(&output.stderr);
+        assert!(output.status.success(), "{said}{why}");
+        assert!(said.contains("1 passed"), "{said}");
+        false
+    }
+
+    /// The files and threads open once they've stopped changing, as when a
+    /// watch is set up and the thread that set it up has ended.
+    #[cfg(target_os = "linux")]
+    fn settled() -> (usize, usize) {
+        let mut last = open_now();
+        loop {
+            std::thread::sleep(Duration::from_millis(100));
+            let now = open_now();
+            if now == last {
+                return now;
+            }
+            last = now;
+        }
+    }
+
+    /// Waits for the files and threads open to be `then`: a watcher's
+    /// threads end a moment after it's dropped.
+    #[cfg(target_os = "linux")]
+    fn open_again(then: (usize, usize), what: &str) {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while open_now() != then && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert_eq!(open_now(), then, "files and threads open, {what}");
+    }
+
+    /// A watch is set up: waits for its `Watching`.
+    fn watching(events: &mpsc::Receiver<Event>) {
+        loop {
+            match events.recv_timeout(Duration::from_secs(10)).unwrap() {
+                Event::Watching { .. } => return,
+                Event::Error { message } => panic!("{message}"),
+                _ => {}
+            }
+        }
+    }
+
+    /// Everything `ridged` was asked has been handled, as a Pong comes
+    /// after.
+    fn pinged(app: &mut UnixStream, events: &mpsc::Receiver<Event>) {
+        write_frame(app, &Request::Ping { sent: 1 }).unwrap();
+        while !matches!(
+            events.recv_timeout(Duration::from_secs(10)).unwrap(),
+            Event::Pong { sent: 1 }
+        ) {}
+    }
+
+    /// A folder is watched once however often it's asked, until unwatched,
+    /// and one that isn't there isn't watched: each watcher holds files
+    /// and threads, and `ridged` runs for weeks.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_watch_holds_nothing_once_unwatched() {
+        if !alone("a_watch_holds_nothing_once_unwatched") {
+            return;
+        }
+        let repo = Repo::new("unwatched");
+        let path = repo.path().to_string();
+        let (mut app, events) = connected(&test_server());
+        pinged(&mut app, &events);
+        let before = settled();
+
+        write_frame(
+            &mut app,
+            &Request::Watch {
+                path: path.clone(),
+                all: false,
+            },
+        )
+        .unwrap();
+        watching(&events);
+        let once = settled();
+        assert!(once.0 > before.0, "the watch holds no files");
+        // Asked again, as on a new link or by a second view: no new watch.
+        for _ in 0..5 {
+            write_frame(
+                &mut app,
+                &Request::Watch {
+                    path: path.clone(),
+                    all: false,
+                },
+            )
+            .unwrap();
+        }
+        pinged(&mut app, &events);
+        open_again(once, "watched again");
+        assert!(events.try_recv().is_err(), "a second watch was set up");
+
+        write_frame(&mut app, &Request::Unwatch { path: path.clone() }).unwrap();
+        open_again(before, "unwatched");
+
+        // Unwatched while being set up: dropped once it's ready.
+        write_frame(
+            &mut app,
+            &Request::Watch {
+                path: path.clone(),
+                all: false,
+            },
+        )
+        .unwrap();
+        write_frame(&mut app, &Request::Unwatch { path: path.clone() }).unwrap();
+        watching(&events);
+        open_again(before, "unwatched while set up");
+
+        // A folder that isn't there: said to be removed, and no watcher.
+        let missing = format!("{path}/missing");
+        write_frame(
+            &mut app,
+            &Request::Watch {
+                path: missing.clone(),
+                all: false,
+            },
+        )
+        .unwrap();
+        loop {
+            match events.recv_timeout(Duration::from_secs(10)).unwrap() {
+                Event::Removed { root } => {
+                    assert_eq!(root, missing);
+                    break;
+                }
+                Event::Watching { .. } => panic!("watching a folder that isn't there"),
+                _ => {}
+            }
+        }
+        open_again(before, "watching a folder that isn't there");
+
+        // And watched again once unwatched.
+        write_frame(&mut app, &Request::Watch { path, all: false }).unwrap();
+        watching(&events);
+        open_again(once, "watched again after unwatching");
+    }
+
+    /// A watch ends with its folder, as a worktree removed, without being
+    /// told.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_watch_ends_with_its_folder() {
+        if !alone("a_watch_ends_with_its_folder") {
+            return;
+        }
+        let repo = Repo::new("removed");
+        let (mut app, events) = connected(&test_server());
+        pinged(&mut app, &events);
+        let before = settled();
+        for (name, all) in [("tree", false), ("everything", true)] {
+            let folder = repo.0.join(name);
+            std::fs::create_dir_all(folder.join("deeper")).unwrap();
+            let path = folder.to_string_lossy().into_owned();
+            write_frame(&mut app, &Request::Watch { path, all }).unwrap();
+            watching(&events);
+            assert!(open_now().0 > before.0, "the watch holds no files");
+            std::fs::remove_dir_all(&folder).unwrap();
+            open_again(before, &format!("{name} removed"));
+        }
+
+        // Moved away: what was watched isn't there.
+        let folder = repo.0.join("moved");
+        std::fs::create_dir_all(&folder).unwrap();
+        let path = folder.to_string_lossy().into_owned();
+        write_frame(
+            &mut app,
+            &Request::Watch {
+                path: path.clone(),
+                all: false,
+            },
+        )
+        .unwrap();
+        watching(&events);
+        std::fs::rename(&folder, repo.0.join("elsewhere")).unwrap();
+        open_again(before, "moved away");
+
+        // Made again there: watched again when asked.
+        std::fs::create_dir_all(&folder).unwrap();
+        write_frame(&mut app, &Request::Watch { path, all: false }).unwrap();
+        watching(&events);
+        assert!(open_now().0 > before.0, "not watched again");
     }
 }

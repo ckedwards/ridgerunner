@@ -259,13 +259,8 @@ impl FileView {
             }
         })
         .detach();
-        let view = cx.entity().downgrade();
         if let Some(root) = root {
-            host.update(cx, |h, _| {
-                h.watch(root, move |cx| {
-                    let _ = view.update(cx, |v, cx| v.read(cx));
-                })
-            });
+            Host::watch(&host, root, cx, |v, cx| v.read(cx));
         }
         let mut this = Self {
             host,
