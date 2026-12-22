@@ -282,6 +282,72 @@ tracked, and server requests routed, as `lspmux` does. Not tried here.
 Caveat on done: Claude Code's docs warn that a background task's notification can start a turn
 after one ends. The adapter queues prompts; v2's `state_update` has a `background` list for it.
 
+## An open harness on the app's tools: goose
+
+Added after the first write-up, at the user's direction. They want an open harness, not a
+proprietary one, that does the hard parts (the loop, providers, compaction, sessions) while the
+app makes it feel native. The way to get that is for the app to own the tools the agent acts
+through: edits reviewed in the diff view before they're written, commands in the app's
+terminals, diagnostics from the language server `ridged` keeps, approvals and questions as
+buttons. That works with any harness that lets the host switch its own tools off. goose
+(Apache-2.0, part of the Linux Foundation's Agentic AI Foundation, Rust) was tried first.
+
+`native-agent-spike tools` is the app's side: an MCP server over stdio, standing in for what
+`ridged mcp` would serve, with `read_file`, `edit_file`, `write_file`, `shell` and
+`todo_write`. An edit computes its diff and puts it up for review (`--review approve|reject`
+here, the diff view in the app) before writing; once written, the file's diagnostics come back
+with the result (`--diagnostics "<command with {file}>"`, a stand-in for the language server).
+Results carry `_meta.tool_locations`, which goose turns into ACP `locations`. `--app-tools
+<command>` on the client sends it as goose's `_meta.enabledExtensions`, the session's whole
+tool set.
+
+```
+env -u RIDGE_SESSION -u RIDGED GOOSE_PATH_ROOT=<dir> GOOSE_DISABLE_KEYRING=1 \
+  GOOSE_PROVIDER=anthropic GOOSE_MODEL=claude-haiku-5-5 GOOSE_MODE=approve \
+  ANTHROPIC_API_KEY="$(cat <key file>)" \
+  $B run --cwd <repo> --app-tools "$B tools --root <repo> --diagnostics '…'" --prompt "…" -- goose acp
+```
+
+Found, on 2026-12-21, with goose 1.64.0 (the static musl release, 160 MB):
+
+- **It's light:** `initialize` in 10 ms, a new session in 120 ms, 51 MiB resident at idle,
+  against 215 to 383 MiB for the other three. `GOOSE_PATH_ROOT` keeps its config, data and
+  state out of the home folder.
+- **The app's tools replace goose's own:** with `enabledExtensions`, goose's tool list was
+  exactly `ridgerunner__edit_file`, `read_file`, `shell`, `todo_write` and `write_file`; without
+  it, goose's `edit`, `write`, `shell`, `tree`, `analyze`, `delegate` and more. Its subagent
+  tool goes too, so the app would list goose's `summon` extension beside its own to keep
+  subagents.
+- **The tool server works on its own:** an edit's diff came back with its file and line; a
+  broken edit came back with its syntax error as diagnostics; a rejected one was refused with
+  nothing written.
+- **Not run yet:** a turn with a model, which waits on an API key for the user's credits. The
+  test will use Claude Haiku 5.5 and stay small: a plan, one edit through review, one command,
+  and the session loaded again.
+
+What goose has and lacks against omp, from its source at v1.64.0:
+
+| | goose has | The app would own |
+|---|---|---|
+| Loop and context | the agent loop, compaction (automatic and `/compact`), goals (`/goal`), steering (unstable) | — |
+| Subagents | `delegate`, with a model per call | — |
+| Providers | 60+, ChatGPT and Copilot sign-ins, keyring credentials | — |
+| Customizing | skills, custom agents, slash commands and recipes, hooks, `AGENTS.md`, MCP | — |
+| Approvals | `approve` and `smart_approve` modes, as ACP permission requests | buttons |
+| Sessions | load (replays), list, fork, rewind | the tree drawn from fork and rewind |
+| Edits | find-and-replace, no diff in ACP | an edit tool with review and a diff |
+| Language servers | none | diagnostics from `ridged`'s server, returned by the edit tool |
+| Plans and todos | a free-text todo tool, no ACP `plan` updates | a `todo_write` tool drawn as a checklist |
+| Plan mode | none | a session with read-only tools and a planning prompt, then the full set |
+| Questions | MCP form requests, forwarded to the client | an `ask` tool, or forms |
+| Follow-up queue | none | kept by the app |
+
+Against it: every goose-specific ACP method is named unstable, and `enabledExtensions` is
+goose's, not ACP's. Two open pull requests matter: one adds a flag that limits a session to the
+client's tools (aaif-goose/goose#13641), the other stops client MCP servers restarting on load
+(#14277). goose is a general agent, not tuned for code as omp is, so the quality of the edit
+tool is the app's to get right.
+
 ## What the spike measured
 
 On 2026-12-21, on Linux x86-64, local agents, a two-line Python repository.

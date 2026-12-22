@@ -11,13 +11,15 @@
 //! native-agent run    [opts] --prompt <text> -- <agent command…>
 //! native-agent resume [opts] --session <id> --prompt <text> -- <agent command…>
 //! native-agent cancel [opts] --prompt <text> --after <ms> -- <agent command…>
+//! native-agent tools  --root <dir> [--review approve|reject] [--diagnostics <cmd>] [--log <file>]
 //! ```
 //!
 //! Options: `--cwd <dir>` (default: the current folder), `--approve
 //! once|always|reject` (default once), `--log <file>` for the raw frames,
 //! `--mcp <name>=<command>` to hand the agent an MCP server over stdio,
 //! `--resume-with load|resume` (default: load when the agent has it), `--mode
-//! <id>` to set the session's mode, such as one that asks before edits.
+//! <id>` to set the session's mode, such as one that asks before edits,
+//! `--app-tools <command>` to make the app's tool server goose's only tools.
 
 use agent_client_protocol::v1::ConnectionTo;
 use agent_client_protocol::v1::schema::{
@@ -30,6 +32,8 @@ use agent_client_protocol::v1::schema::{
 use agent_client_protocol::{Agent, ByteStreams, schema::ProtocolVersion};
 use std::collections::VecDeque;
 use std::io::Write as _;
+
+mod tools;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -55,6 +59,8 @@ struct Opts {
     mcp: Vec<(String, String)>,
     resume_with: Option<String>,
     set_mode: Option<String>,
+    /// The app's tool server, as goose's whole tool set for the session.
+    app_tools: Option<String>,
     after_ms: u64,
     command: Vec<String>,
 }
@@ -78,6 +84,7 @@ fn parse() -> Opts {
         mcp: Vec::new(),
         resume_with: None,
         set_mode: None,
+        app_tools: None,
         after_ms: 3000,
         command: Vec::new(),
     };
@@ -91,6 +98,7 @@ fn parse() -> Opts {
             "--after" => o.after_ms = val().parse().unwrap_or_else(|_| usage()),
             "--resume-with" => o.resume_with = Some(val()),
             "--mode" => o.set_mode = Some(val()),
+            "--app-tools" => o.app_tools = Some(val()),
             "--mcp" => {
                 let v = val();
                 let (n, c) = v.split_once('=').unwrap_or_else(|| usage());
@@ -176,6 +184,10 @@ impl Shared {
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
+    if std::env::args().nth(1).as_deref() == Some("tools") {
+        tools::main(std::env::args().skip(2).collect());
+        return Ok(());
+    }
     let o = parse();
     let log = o.log.as_ref().map(|p| std::fs::File::create(p).unwrap());
     let shared = Arc::new(Shared {
@@ -361,7 +373,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                         .unwrap_or_else(|| if can_load { "load" } else { "resume" }.into());
                     if how == "load" {
                         cx.send_request(
-                            LoadSessionRequest::new(id.clone(), o.cwd.clone()).mcp_servers(mcp),
+                            LoadSessionRequest::new(id.clone(), o.cwd.clone())
+                                .mcp_servers(mcp)
+                                .meta(app_tools_meta(&o)),
                         )
                         .block_task()
                         .await?;
@@ -383,7 +397,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 }
                 _ => {
                     let r = cx
-                        .send_request(NewSessionRequest::new(o.cwd.clone()).mcp_servers(mcp))
+                        .send_request(
+                            NewSessionRequest::new(o.cwd.clone())
+                                .mcp_servers(mcp)
+                                .meta(app_tools_meta(&o)),
+                        )
                         .block_task()
                         .await?;
                     println!("{} session/new: {}", s.at(), r.session_id.0);
@@ -478,6 +496,20 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     report(&shared, &session, o.mode);
     let _ = child.start_kill();
     Ok(())
+}
+
+/// goose's `_meta.enabledExtensions`: the session's whole tool set, here only
+/// the app's tool server, so goose's own file and shell tools are off.
+fn app_tools_meta(o: &Opts) -> Option<serde_json::Map<String, serde_json::Value>> {
+    let cmd = o.app_tools.as_ref()?;
+    let mut parts = cmd.split_whitespace();
+    let command = parts.next()?;
+    let args: Vec<&str> = parts.collect();
+    let v = serde_json::json!({"enabledExtensions": [{
+        "type": "mcp",
+        "server": {"name": "ridgerunner", "command": command, "args": args, "env": []}
+    }]});
+    v.as_object().cloned()
 }
 
 fn on_update(s: &Shared, u: &SessionUpdate) {
