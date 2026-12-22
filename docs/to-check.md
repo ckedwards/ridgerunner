@@ -131,6 +131,9 @@ place of the click on the pull request.
       The host copied frames out of the Compositor's surfaces without locking them, so it
       could copy one the GPU hadn't finished; it locks them now. Built only on Linux, where
       that code isn't compiled.
+- [ ] **On a Mac, boxes and borders hold still,** for the same fix: on a page that doesn't
+      change, such as a sign-in "approve" page with a number in a bordered box, the box, its
+      border and the rest of the page don't flicker. Before, that box flickered.
 
 ## The agent's browser
 
