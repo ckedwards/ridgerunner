@@ -10,6 +10,7 @@
 #include <AK/HashMap.h>
 #include <AK/LexicalPath.h>
 #include <AK/OwnPtr.h>
+#include <AK/ScopeGuard.h>
 #include <LibCore/AnonymousBuffer.h>
 #include <LibCore/ArgsParser.h>
 #include <LibCore/EventLoop.h>
@@ -470,10 +471,6 @@ private:
         // another store changed too. Copying the whole damage of the frames since keeps it simple: the union of what
         // the stores' frames changed since this one was filled.
         auto rect = fresh ? bitmap->rect() : m_pending_damage.get(bitmap_id).value_or(bitmap->rect()).united(damage).intersected(bitmap->rect());
-        auto const* source = reinterpret_cast<u8 const*>(bitmap->scanline_u8(0));
-        auto* target = copy->data<u8>();
-        for (int y = rect.top(); y < rect.bottom(); ++y)
-            __builtin_memcpy(target + y * bitmap->pitch() + rect.left() * 4, source + y * bitmap->pitch() + rect.left() * 4, rect.width() * 4);
         // Every other store now lacks this frame's change.
         for (auto& [id, pending] : m_pending_damage) {
             if (id != bitmap_id)
@@ -482,6 +479,22 @@ private:
         for (auto& [id, _] : m_copies) {
             if (id != bitmap_id && !m_pending_damage.contains(id))
                 m_pending_damage.set(id, damage);
+        }
+        // The Compositor announces a frame once its GPU work is scheduled, not once it's done. Reading the surface on
+        // the CPU needs it locked, which also waits for those GPU writes: without the lock, the copy can catch the frame
+        // half-drawn and keep it until that part changes again. A frame that can't be locked isn't shown, and what it
+        // would have copied stays pending for this store's next one.
+        auto const& surface = frame->shared_image_buffer->iosurface_handle();
+        if (!surface.lock_read_only()) {
+            m_pending_damage.set(bitmap_id, rect);
+            return;
+        }
+        {
+            ScopeGuard unlock_surface = [&] { surface.unlock_read_only(); };
+            auto const* source = reinterpret_cast<u8 const*>(bitmap->scanline_u8(0));
+            auto* target = copy->data<u8>();
+            for (int y = rect.top(); y < rect.bottom(); ++y)
+                __builtin_memcpy(target + y * bitmap->pitch() + rect.left() * 4, source + y * bitmap->pitch() + rect.left() * 4, rect.width() * 4);
         }
         m_pending_damage.remove(bitmap_id);
 #endif

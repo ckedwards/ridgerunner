@@ -126,6 +126,11 @@ place of the click on the pull request.
       the old ones and the old page stayed; that's fixed. The Mac's host copies frames into
       buffers of its own, so it shouldn't have that bug, but it copies only what changed, so a
       new page whose first frame doesn't redraw all of it could leave parts of the old one.
+- [ ] **On a Mac, the caret in a text field:** type in a sign-in page's field and watch the
+      caret blink for a while; no garbled pixels around it, and none elsewhere on the page.
+      The host copied frames out of the Compositor's surfaces without locking them, so it
+      could copy one the GPU hadn't finished; it locks them now. Built only on Linux, where
+      that code isn't compiled.
 
 ## The agent's browser
 
