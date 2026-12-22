@@ -6,8 +6,10 @@
 
 use std::collections::HashSet;
 
-/// The remembered choice, in the dialog's box and in Settings alike.
-pub(super) const QUIETLY: &str = "Don't ask when it's all merged and clean";
+/// The remembered choice, in the dialog's box and in Settings alike. With
+/// it, a close that's all merged, clean and saved deletes without asking;
+/// anything else still asks.
+pub(super) const QUIETLY: &str = "Don't ask again";
 
 /// A branch to delete, after its run's worktree goes if that's removed.
 #[derive(Clone, Debug, PartialEq)]

@@ -197,8 +197,9 @@ struct Closing {
     run: Option<u32>,
     /// The worktrees and branches that can go, and which are ticked.
     plan: close_plan::Plan,
-    /// The box "Don't ask when it's all merged and clean", as ticked here:
-    /// the setting, once the dialog closes with either button.
+    /// The box "Don't ask again", as ticked here: the setting, once the
+    /// dialog closes with either button. It skips the dialog only for a
+    /// close that's all merged, clean and saved.
     quietly: bool,
     /// Closing without asking unless something turns out not to be safe:
     /// nothing is drawn while it's counted and checked.
@@ -3538,8 +3539,8 @@ impl Root {
     /// Asks before closing a run, or a whole workspace with `run` None:
     /// which of its worktrees and branches go too, with only what's safe to
     /// delete ticked to start, a clean worktree and a merged branch. With
-    /// "Don't ask when it's all merged and clean" set, it closes without
-    /// asking once that's found, and asks when anything isn't.
+    /// "Don't ask again" set, it closes without asking once it finds it's
+    /// all merged, clean and saved, and asks when anything isn't.
     fn ask_close(
         &mut self,
         ws: u64,
@@ -4092,31 +4093,18 @@ impl Root {
                 this.finish_close(delete, window, cx)
             })
         };
-        let mut footer = div()
-            .flex()
-            .items_center()
-            .gap(px(8.))
-            .child(
-                div()
-                    .text_color(t.faint)
-                    .text_size(px(12.))
-                    .child(match offers {
-                        true => "Enter closes and deletes · ↑↓ Space ticks · Esc cancels",
-                        false => "Enter closes · Esc cancels",
-                    }),
-            )
-            .child(div().flex_1());
-        footer = match offers {
-            true => footer
-                .child(
-                    button(t, "close-keep", "Close, delete nothing", false).on_click(close(false)),
-                )
-                .child(
-                    button(t, "close-confirm", "Close and delete selected", true)
-                        .on_click(close(true)),
-                ),
-            false => footer.child(button(t, "close-confirm", "Close", true).on_click(close(true))),
+        let hint = match offers {
+            true => "Enter closes and deletes · ↑↓ Space ticks · Esc cancels",
+            false => "Enter closes · Esc cancels",
         };
+        let buttons = match offers {
+            true => vec![
+                button(t, "close-keep", "Close only", false).on_click(close(false)),
+                button(t, "close-confirm", "Close and delete", true).on_click(close(true)),
+            ],
+            false => vec![button(t, "close-confirm", "Close", true).on_click(close(true))],
+        };
+        let footer = dialog_footer(t, hint, buttons);
         Some(overlay(card.child(footer)))
     }
 }
@@ -4247,16 +4235,18 @@ fn close_row(
                 })
                 .when(ticked, |d| d.bg(t.accent)),
         )
+        // A long branch name wraps rather than pushing the note out of the
+        // card; the note keeps room enough to read.
         .child(
             div()
-                .flex_none()
+                .min_w_0()
                 .text_color(if on.is_some() { t.text } else { t.faint })
                 .child(label),
         )
         .child(
             div()
                 .flex_1()
-                .min_w_0()
+                .min_w(px(140.))
                 .text_right()
                 .text_color(match tone {
                     close_plan::Tone::Fine => t.muted,
@@ -4438,9 +4428,11 @@ fn close_x(t: &Theme, id: SharedString) -> Stateful<Div> {
         .child("×")
 }
 
+/// A dialog's card, `width` wide, or as wide as the window allows.
 fn dialog_card(t: &Theme, width: f32) -> Div {
     div()
         .w(px(width))
+        .max_w_full()
         .flex()
         .flex_col()
         .gap(px(12.))
@@ -4450,6 +4442,36 @@ fn dialog_card(t: &Theme, width: f32) -> Div {
         .border_color(t.border)
         .rounded(px(10.))
         .shadow_lg()
+}
+
+/// A dialog's bottom row: the key hint, then its buttons on the right. The
+/// hint gives way to them: it wraps beside them, and below a width where it
+/// can't, the buttons move to a line of their own under it, still on the
+/// right. They never wrap or shrink.
+fn dialog_footer(t: &Theme, hint: &'static str, buttons: Vec<Stateful<Div>>) -> Div {
+    div()
+        .flex()
+        .flex_wrap()
+        .items_center()
+        .gap(px(8.))
+        .child(
+            div()
+                .flex_grow(1.)
+                .flex_basis(px(160.))
+                .min_w_0()
+                .text_color(t.faint)
+                .text_size(px(12.))
+                .child(hint),
+        )
+        .child(
+            div()
+                .ml_auto()
+                .flex_none()
+                .flex()
+                .gap(px(8.))
+                .whitespace_nowrap()
+                .children(buttons),
+        )
 }
 
 /// A heading of the app's own: National Park, in capitals.
@@ -4474,6 +4496,7 @@ fn overlay(card: Div) -> AnyElement {
         .flex()
         .items_center()
         .justify_center()
+        .p(px(16.))
         .bg(gpui::hsla(0., 0., 0., 0.45))
         .occlude()
         .child(card)
@@ -4773,5 +4796,82 @@ mod tests {
         let mut reversed: Vec<_> = rows.iter().rev().collect();
         overview_order(&mut reversed);
         assert_eq!(reversed, group);
+    }
+
+    /// The close dialog's card, laid out as `close_dialog` lays it out, for
+    /// a run on a long branch.
+    struct CloseCard;
+
+    const LONG: &str = "fix/close-dialog-buttons-that-ran-past-the-edge-of-the-dialog";
+
+    impl Render for CloseCard {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let t = Theme::new(crate::theme::Pair::House, true);
+            let named = |id: &'static str, b: Stateful<Div>| b.debug_selector(|| id.into());
+            let row = close_row(
+                &t,
+                "row".into(),
+                Some(false),
+                false,
+                format!("Delete {LONG}"),
+                "not merged: 3 commits in no copy of the trunk, so it's kept".into(),
+                close_plan::Tone::Kept,
+            )
+            .debug_selector(|| "row".into());
+            let card = dialog_card(&t, 560.)
+                .debug_selector(|| "card".into())
+                .child(dialog_title(&t, &format!("Close {LONG}?")))
+                .child(row)
+                .child(
+                    dialog_footer(
+                        &t,
+                        "Enter closes and deletes · ↑↓ Space ticks · Esc cancels",
+                        vec![
+                            named("keep", button(&t, "close-keep", "Close only", false)),
+                            named(
+                                "confirm",
+                                button(&t, "close-confirm", "Close and delete", true),
+                            ),
+                        ],
+                    )
+                    .debug_selector(|| "footer".into()),
+                );
+            div().size_full().child(overlay(card))
+        }
+    }
+
+    #[gpui::test]
+    fn the_close_dialogs_buttons_fit_in_a_narrow_window(cx: &mut gpui::TestAppContext) {
+        let (_, cx) = cx.add_window_view(|_, _| CloseCard);
+        // The default window, and one a little over 400 wide.
+        for width in [1440., 420.] {
+            cx.simulate_resize(gpui::size(px(width), px(900.)));
+            cx.run_until_parked();
+            let bounds = |cx: &mut gpui::VisualTestContext, id| cx.debug_bounds(id).unwrap();
+            let card = bounds(cx, "card");
+            assert!(
+                card.left() >= px(0.) && card.right() <= px(width),
+                "{width}"
+            );
+            // Its padding and border.
+            let inside = card.right() - px(19.);
+            let (keep, confirm) = (bounds(cx, "keep"), bounds(cx, "confirm"));
+            for b in [keep, confirm] {
+                assert!(b.right() <= inside, "{width}: {b:?} past {inside:?}");
+                // One line each: a second would make it over 60 tall.
+                assert!(b.size.height < px(50.), "{width}: {b:?}");
+            }
+            assert_eq!(keep.top(), confirm.top(), "{width}");
+            assert_eq!(confirm.right(), inside, "{width}: on the right");
+            let row = bounds(cx, "row");
+            assert!(row.right() <= inside, "{width}: {row:?}");
+            // The hint shares the buttons' line in the default window; in
+            // the narrow one, the buttons drop below it.
+            let footer = bounds(cx, "footer");
+            match width > 1000. {
+                true => assert!(keep.top() - footer.top() < px(10.), "{width}: {footer:?}"),
+                false => assert!(keep.top() - footer.top() > px(10.), "{width}: {footer:?}"),
+            }
+        }
     }
 }

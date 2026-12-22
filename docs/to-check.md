@@ -577,19 +577,26 @@ are from GitHub's docs, untried.
       `gh stack` repository, merge the bottom pull requests (a squash merge), then close the
       run. The dialog lists the worktree, then each branch from the top of the stack down;
       the merged ones are ticked ("merged by pull request #N"), the open one isn't, with its
-      commit count. "Close and delete selected" removes the worktree and deletes the ticked
+      commit count. "Close and delete" removes the worktree and deletes the ticked
       branches, with no notice, and `git branch` no longer lists them.
 - [ ] **A worktree with changes starts unticked,** with "N uncommitted changes, so it's
       kept", and the branch checked out in it has no box ("stays with it") until the
       worktree is ticked by hand, when the note turns red.
 - [ ] **Ticking an unmerged branch by hand** deletes it anyway; unticking a merged one keeps
-      it; "Close, delete nothing" keeps the worktree and every branch.
+      it; "Close only" keeps the worktree and every branch.
 - [ ] **The keys:** ↑↓ move through the list and the box, Space ticks, Enter closes and
       deletes, Esc cancels.
-- [ ] **"Don't ask when it's all merged and clean":** tick it and close; the next close of a
-      run whose worktree is clean and whose branches are all merged closes with nothing
-      shown, and one with a change or an unmerged branch shows the dialog. Settings show it
-      as "Closing a run", and unticking it there brings the dialog back.
+- [ ] **"Don't ask again":** tick it and close; the next close of a run whose worktree is
+      clean and whose branches are all merged closes with nothing shown, and one with a
+      change or an unmerged branch shows the dialog. Settings show it as "Closing a run",
+      with "Still asks when something isn't merged or clean" beside it, and unticking it
+      there brings the dialog back.
+- [ ] **The buttons fit in a narrow window:** close a run on a long branch name in the
+      default window, then in a window a little over 400 px wide. "Close only" and "Close and
+      delete" stay inside the dialog, each on one line, on the right; the key hint wraps
+      beside them, and in the narrow window moves to a line of its own above them. The
+      dialog itself stays inside the window, and a long branch name in the list wraps
+      rather than pushing its note out.
 - [ ] **The run in the workspace's checkout,** on a stack branch: the dialog offers the
       stack's other branches, not the one checked out.
 - [ ] **The notice** after a close names each branch kept that was ticked, with why, and
