@@ -1,0 +1,21 @@
+# The native-agent spike: an ACP client that drives a coding agent over
+# stdio. A project of its own, not part of any other workspace.
+[package]
+name = "native-agent-spike"
+version = "0.0.0"
+edition = "2024"
+publish = false
+license = "MIT"
+
+[workspace]
+
+[dependencies]
+agent-client-protocol = "=5.9.0"
+futures = "0.3"
+serde_json = "1"
+tokio = { version = "1", features = ["full"] }
+tokio-util = { version = "0.7", features = ["compat"] }
+
+[profile.release]
+opt-level = 3
+strip = true
