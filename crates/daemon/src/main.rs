@@ -1033,8 +1033,12 @@ fn handle(
             };
             let Some(tx) = attached else { return };
             std::thread::spawn(move || {
-                if let Some(worktree) = moved_worktree(&started, &cwd) {
-                    let _ = tx.send(Event::AgentMoved { session, worktree });
+                if let Some((worktree, branch)) = moved_worktree(&started, &cwd) {
+                    let _ = tx.send(Event::AgentMoved {
+                        session,
+                        worktree,
+                        branch,
+                    });
                 }
             });
         }
@@ -1088,11 +1092,17 @@ fn handle(
 
 /// The top of the worktree `cwd` is in, when it's a worktree of the same
 /// repository as `started`: an agent moving into another worktree, or back.
-/// Elsewhere, or outside git, none.
-fn moved_worktree(started: &str, cwd: &str) -> Option<String> {
+/// With the branch checked out there, none when its HEAD is detached, for
+/// the app to follow only onto the run's own branches. Elsewhere, or outside
+/// git, none.
+fn moved_worktree(started: &str, cwd: &str) -> Option<(String, Option<String>)> {
     let (_, repo) = worktree_of(started)?;
     let (top, common) = worktree_of(cwd)?;
-    (common == repo).then_some(top)
+    if common != repo {
+        return None;
+    }
+    let branch = git(&top, &["symbolic-ref", "--short", "-q", "HEAD"]).ok();
+    Some((top, branch))
 }
 
 /// The top of the worktree `path` is in, and its repository's git
@@ -3468,11 +3478,16 @@ mod tests {
         std::fs::create_dir_all(format!("{other}/src")).unwrap();
         let other = std::fs::canonicalize(&other).unwrap();
         let other = other.to_str().unwrap();
-        // Into a folder of another worktree: that worktree's top.
+        // Into a folder of another worktree: that worktree's top, with
+        // its branch.
         assert_eq!(
-            moved_worktree(repo, &format!("{other}/src")).as_deref(),
-            Some(other)
+            moved_worktree(repo, &format!("{other}/src")),
+            Some((other.into(), Some("feat/b".into())))
         );
+        // A detached HEAD there: no branch.
+        git(other, &["checkout", "-q", "--detach"]).unwrap();
+        assert_eq!(moved_worktree(repo, other), Some((other.into(), None)));
+        git(other, &["checkout", "-q", "feat/b"]).unwrap();
         // Outside git, or another repository: no move.
         assert_eq!(moved_worktree(repo, elsewhere.to_str().unwrap()), None);
         // A shell started in the checkout, now in the other worktree, with

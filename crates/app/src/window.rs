@@ -1313,9 +1313,10 @@ impl Root {
         self.save(cx);
     }
 
-    /// The run follows its agent into another worktree of its repository.
-    /// A run in a container stays: its agent's folders are the
-    /// container's, not the workspace host's, where the run's files are.
+    /// The run follows its agent into another worktree of its repository,
+    /// on one of the run's own branches. A run in a container stays: its
+    /// agent's folders are the container's, not the workspace host's, where
+    /// the run's files are.
     fn agent_moved(&mut self, host: Entity<Host>, ev: &AgentMoved, cx: &mut Context<Self>) {
         let found = self.workspaces.iter_mut().find_map(|ws| {
             let run =
@@ -1328,8 +1329,10 @@ impl Root {
         });
         let Some((ws, run)) = found else { return };
         // Only into the workspace's own places: not a scratch worktree
-        // elsewhere, which may be gone in a minute.
-        if !ws.follows_into(run, &ev.worktree) {
+        // elsewhere, which may be gone in a minute. And only onto the run's
+        // own branches: a `cd` into another worktree only to read a file
+        // there leaves the run where it is.
+        if !ws.follows_into(run, &ev.worktree, ev.branch.as_deref(), cx) {
             return;
         }
         if !ws.move_run(run, ev.worktree.clone(), cx) {

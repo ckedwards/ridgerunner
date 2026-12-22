@@ -567,10 +567,12 @@ pub enum Event {
         conversation: Option<String>,
     },
     /// The agent in that session moved into the worktree at `worktree`,
-    /// the top of the folder it went to, in the repository it started in.
+    /// the top of the folder it went to, in the repository it started in,
+    /// which has `branch` checked out, none when its HEAD is detached.
     AgentMoved {
         session: String,
         worktree: String,
+        branch: Option<String>,
     },
     /// What [`Request::Stack`] found: none for a branch in no stack.
     Stack {

@@ -468,16 +468,35 @@ fn left_behind(
     })
 }
 
-/// Whether a run follows its agent into the worktree at `worktree`: only
-/// into the workspace's own places, its checkout at `workspace` and the
-/// worktrees in `<workspace>.worktrees/` beside it, where the app makes
-/// them, or back to where the run began, at `began`. A worktree of the
-/// repository anywhere else, as a scratch one in `/tmp`, doesn't move it.
-fn follows_into(workspace: &str, began: &str, worktree: &str) -> bool {
+/// Whether a run follows its agent into the worktree at `worktree`, which
+/// has `branch` checked out: back to where the run began, at `began`, or
+/// into one of the workspace's own places, its checkout at `workspace` and
+/// the worktrees in `<workspace>.worktrees/` beside it, where the app makes
+/// them, while that has one of the run's own branches, `ours`: its branch,
+/// and its stack's others. A worktree of the repository anywhere else, as a
+/// scratch one in `/tmp`, doesn't move it, nor does one on another branch,
+/// as a `cd` only to read a file there.
+fn follows_into(
+    workspace: &str,
+    began: &str,
+    worktree: &str,
+    branch: Option<&str>,
+    ours: &[&str],
+) -> bool {
     let beside = (worktree.strip_prefix(workspace))
         .and_then(|rest| rest.strip_prefix(".worktrees/"))
         .is_some_and(|name| !name.is_empty());
-    worktree == workspace || worktree == began || beside
+    let own_branch = branch.is_some_and(|b| ours.contains(&b));
+    worktree == began || ((worktree == workspace || beside) && own_branch)
+}
+
+/// The run's own branches, which it follows its agent onto: the one checked
+/// out in its worktree, and the others in its stack, here or on GitHub.
+/// Only its branch until the stack is known, as just after the app starts,
+/// and none before that.
+fn own_branches<'a>(branch: Option<&'a str>, stack: Option<&'a [String]>) -> Vec<&'a str> {
+    let stack = stack.into_iter().flatten().map(String::as_str);
+    branch.into_iter().chain(stack).collect()
 }
 
 /// Where a run in `path`, begun in `began`, goes when the folder at
@@ -899,11 +918,18 @@ impl Workspace {
     }
 
     /// Whether the run with `id` follows its agent into the worktree at
-    /// `worktree`: only into the workspace's own places
-    /// ([`follows_into`]).
-    pub fn follows_into(&self, id: u32, worktree: &str) -> bool {
-        (self.runs.iter().find(|r| r.id == id))
-            .is_some_and(|run| follows_into(&self.path, &run.place.cwd, worktree))
+    /// `worktree`, which has `branch` checked out: only into the
+    /// workspace's own places, on one of the run's own branches
+    /// ([`follows_into`], [`own_branches`]).
+    pub fn follows_into(&self, id: u32, worktree: &str, branch: Option<&str>, cx: &App) -> bool {
+        let Some(run) = self.runs.iter().find(|r| r.id == id) else {
+            return false;
+        };
+        let host = self.host.read(cx);
+        let stack = (host.stack(&run.path).map(|s| s.branches.as_slice()))
+            .or_else(|| host.remote_stack(&run.path));
+        let ours = own_branches(host.branch(&run.path), stack);
+        follows_into(&self.path, &run.place.cwd, worktree, branch, &ours)
     }
 
     /// Takes each run that had moved to the folder at `removed`, gone now
@@ -1737,7 +1763,15 @@ mod tests {
 
     #[test]
     fn a_run_follows_its_agent_only_into_the_workspaces_own_places() {
-        let follows = |worktree| follows_into("/r/shop", "/r/shop.worktrees/a", worktree);
+        let follows = |worktree| {
+            follows_into(
+                "/r/shop",
+                "/r/shop.worktrees/a",
+                worktree,
+                Some("feat/b"),
+                &["feat/a", "feat/b"],
+            )
+        };
         // The checkout, and the worktrees the app makes beside it.
         assert!(follows("/r/shop"));
         assert!(follows("/r/shop.worktrees/a"));
@@ -1751,8 +1785,50 @@ mod tests {
         assert!(!follows("/r/shop.worktreesx/a"));
         // Back where the run began, though that's elsewhere, as a worktree
         // that existed when the run started on it.
-        assert!(follows_into("/r/shop", "/srv/old", "/srv/old"));
-        assert!(!follows_into("/r/shop", "/srv/old", "/srv/other"));
+        let ours = ["feat/a", "feat/b"];
+        assert!(follows_into("/r/shop", "/srv/old", "/srv/old", None, &[]));
+        let other = follows_into("/r/shop", "/srv/old", "/srv/other", Some("feat/b"), &ours);
+        assert!(!other);
+    }
+
+    #[test]
+    fn a_run_follows_its_agent_only_onto_its_own_branches() {
+        let began = "/r/shop.worktrees/commands";
+        // The Commands stack, from the bottom, with the run on its top.
+        let stack: Vec<String> = ["feat/fix-ci", "feat/sync-stack", "feat/commands"]
+            .map(String::from)
+            .into();
+        let ours = own_branches(Some("feat/commands"), Some(&stack));
+        let follows = |worktree, branch| follows_into("/r/shop", began, worktree, branch, &ours);
+        // A stack sibling's worktree.
+        assert!(follows(
+            "/r/shop.worktrees/sync-stack",
+            Some("feat/sync-stack")
+        ));
+        assert!(follows("/r/shop.worktrees/fix-ci", Some("feat/fix-ci")));
+        // An unrelated branch's worktree, as a `cd` there only to read.
+        assert!(!follows("/r/shop.worktrees/mockups", Some("test/mockups")));
+        // The checkout, on the trunk, which isn't one of the stack's.
+        assert!(!follows("/r/shop", Some("master")));
+        // A detached HEAD.
+        assert!(!follows("/r/shop.worktrees/old", None));
+        // Back where it began, from a sibling, whatever is known.
+        assert!(follows(began, Some("feat/commands")));
+        assert!(follows_into("/r/shop", began, began, None, &[]));
+
+        // A run in no stack: only its own branch, in the checkout too.
+        let ours = own_branches(Some("fix/x"), None);
+        let follows = |worktree, branch| follows_into("/r/shop", began, worktree, branch, &ours);
+        assert!(follows("/r/shop", Some("fix/x")));
+        assert!(!follows("/r/shop.worktrees/y", Some("fix/y")));
+
+        // Before the run's branch is known, as just after the app starts:
+        // only back where it began.
+        let ours = own_branches(None, None);
+        assert!(ours.is_empty());
+        let follows = |worktree, branch| follows_into("/r/shop", began, worktree, branch, &ours);
+        assert!(!follows("/r/shop.worktrees/y", Some("fix/y")));
+        assert!(follows(began, Some("feat/commands")));
     }
 
     #[test]

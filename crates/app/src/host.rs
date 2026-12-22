@@ -95,10 +95,12 @@ pub struct AgentChanged {
 impl gpui::EventEmitter<AgentChanged> for Host {}
 
 /// The agent in that session moved into another worktree of its
-/// repository, at `worktree`, as its hooks report.
+/// repository, at `worktree`, as its hooks report, which has `branch`
+/// checked out, none when its HEAD is detached.
 pub struct AgentMoved {
     pub session: String,
     pub worktree: String,
+    pub branch: Option<String>,
 }
 
 impl gpui::EventEmitter<AgentMoved> for Host {}
@@ -1435,8 +1437,16 @@ impl Host {
                 }
                 Err(e) => eprintln!("ridge: {path}: stack on GitHub: {e}"),
             },
-            Event::AgentMoved { session, worktree } => {
-                cx.emit(AgentMoved { session, worktree });
+            Event::AgentMoved {
+                session,
+                worktree,
+                branch,
+            } => {
+                cx.emit(AgentMoved {
+                    session,
+                    worktree,
+                    branch,
+                });
             }
             Event::Error { message } => eprintln!("ridged: {message}"),
             Event::Hello { .. } | Event::Watching { .. } => {}
