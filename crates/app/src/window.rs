@@ -1332,7 +1332,7 @@ impl Root {
         // elsewhere, which may be gone in a minute. And only onto the run's
         // own branches, its branch and its stack's: a worktree on any other
         // branch is another line of work, so the run stays where it is.
-        if !ws.follows_into(run, &ev.worktree, ev.branch.as_deref(), cx) {
+        if !ws.follows_into(run, ev, cx) {
             return;
         }
         if !ws.move_run(run, ev.worktree.clone(), cx) {

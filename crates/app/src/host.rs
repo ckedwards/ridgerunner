@@ -96,11 +96,13 @@ impl gpui::EventEmitter<AgentChanged> for Host {}
 
 /// The agent in that session moved into another worktree of its
 /// repository, at `worktree`, as its hooks report, which has `branch`
-/// checked out, none when its HEAD is detached.
+/// checked out, none when its HEAD is detached; `related` when that branch
+/// is on one line of history with the one the agent started on.
 pub struct AgentMoved {
     pub session: String,
     pub worktree: String,
     pub branch: Option<String>,
+    pub related: bool,
 }
 
 impl gpui::EventEmitter<AgentMoved> for Host {}
@@ -1441,11 +1443,13 @@ impl Host {
                 session,
                 worktree,
                 branch,
+                related,
             } => {
                 cx.emit(AgentMoved {
                     session,
                     worktree,
                     branch,
+                    related,
                 });
             }
             Event::Error { message } => eprintln!("ridged: {message}"),

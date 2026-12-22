@@ -1082,9 +1082,9 @@ many worktrees don't move it.
 
 - **From Claude Code's hooks:** the app's hooks include `CwdChanged`, which fires when a
   command in the main conversation changes its folder, never for a subagent's, and gives the
-  new one. `ridged hook` passes it on, with the branch checked out there, and the app moves
-  the run when the new folder is in another of the workspace's own worktrees, on one of the
-  run's own branches, at that worktree's top.
+  new one. `ridged hook` passes it on, with the branch checked out there and whether that's
+  in line with the run's history, and the app moves the run when the new folder is in another
+  of the workspace's own worktrees, on one of the run's own branches, at that worktree's top.
 - **Only onto the run's own branches:** its branch, or, for a run in a stack, any branch of
   that stack, here or on GitHub. A run is one line of work, and those are the only branches
   it works on: a worktree on any other branch is another line of work, such as an unrelated
@@ -1092,8 +1092,17 @@ many worktrees don't move it.
   a worktree on any other branch, or with a detached HEAD, is ignored and the run stays where
   it is. That covers the workspace's checkout too, which is usually on the trunk, not one of
   the stack's branches.
-  Until the run's stack is known, as just after the app starts, only its own branch counts,
-  and until its branch is known, none.
+- **Its stack, by `gh stack` or by history:** a branch counts as the stack's when `gh stack`
+  lists it, here or on GitHub, or when it's in line with the branch the agent started on:
+  one holds the other, as a stack's branches do, and both have commits of their own off the
+  trunk. `ridged` checks the history when the agent moves. That finds a stack made with plain
+  git, and a stack's branches before `gh stack`'s answer is in, as just after the app
+  starts. A fix made from the trunk beside the run isn't in line with it, nor is a branch
+  just made from the trunk, with nothing of its own yet, nor the trunk. A branch someone
+  built on top of the run's counts, as part of its line of work. A sibling whose line is
+  broken, as after the branch below was amended and before a rebase, counts only while
+  `gh stack` lists it. Until either knows, only the run's own branch counts, and until its
+  branch is known, none.
 - **Only into the workspace's own places:** its checkout, and the worktrees in the
   `<repo>.worktrees/` folder beside it, where the app makes them. A worktree of the repository
   anywhere else, such as a scratch one an agent makes in `/tmp` to run tests on an old commit,
@@ -1720,7 +1729,7 @@ one 908-byte version from January 2021, a library only, with no command and no r
 | 2026-12-21 | While a run waits to be restarted after an update, its sessions show the old screen, read only, with the agent's state, in place of only the state on an empty pane. The user's decision |
 | 2026-12-21 | A `ridged` server with no client and no session for 10 minutes exits. The user's decision |
 | 2026-12-21 | Whatever scrolls has gpui-kit's scrollbar, as the source view has, shown and colored as the theme has the editor's, everywhere in the app: the files tree, the open files, the overview, the new-run dialog's list and errors, the containers to pick from, a picture at its own size and the comparison with a file changed on disk. Where this document already says how a scrollbar shows, as for Settings' themes and the rows of tabs, it stays so. The user's decision |
-| 2026-12-22 | A run follows its agent only into a worktree on one of the run's own branches: its branch, or, for a run in a stack, any branch of that stack. A move into a worktree on any other branch is ignored and the run stays where it is; back into the worktree it began in still moves it. The user's decision: a run only ever works on its own branch or its stack's, and a worktree on any other branch, such as an unrelated fix, is another line of work. Made after the Commands stack's agent ran a `cd` into test/mockups's worktree, a branch in no part of that stack, and the run sat on test/mockups for two hours. Narrows: the run following its agent into any of the workspace's own worktrees |
+| 2026-12-22 | A run follows its agent only into a worktree on one of the run's own branches: its branch, or, for a run in a stack, any branch of that stack, by `gh stack`'s list or by the history, when one branch holds the other and both have commits off the trunk. A move into a worktree on any other branch is ignored and the run stays where it is; back into the worktree it began in still moves it. The user's decision: a run only ever works on its own branch or its stack's, and a worktree on any other branch, such as an unrelated fix, is another line of work. Made after the Commands stack's agent ran a `cd` into test/mockups's worktree, a branch in no part of that stack, and the run sat on test/mockups for two hours. Narrows: the run following its agent into any of the workspace's own worktrees |
 
 ## References
 

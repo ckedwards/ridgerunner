@@ -433,6 +433,9 @@ worktree and back, also across a restart. The rest needs clicks, GitHub or a rea
       `cd <repo>.worktrees/<another run's worktree> && ls`, on a branch in neither the run's
       stack nor its own, and the run's tab keeps its branch and files. The same for a run in
       no stack, with any other worktree, the checkout on the default branch included.
+- [ ] **A stack made with plain git:** with a run on a branch made with `git checkout -b` on
+      top of another branch that has a worktree of its own, and no `gh stack`, have the agent
+      `cd` into that other worktree: the run moves there.
 - [ ] **An unsaved edit** in the run when its agent moves: the run stays, and a notice says
       the agent moved.
 - [ ] **A worktree outside `<repo>.worktrees/`:** in a real Claude Code session, have the
