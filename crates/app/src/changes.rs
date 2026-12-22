@@ -16,6 +16,7 @@ use gpui::{
     MouseButton, MouseDownEvent, Pixels, Point, ScrollStrategy, SharedString,
     UniformListScrollHandle, Window, anchored, deferred, div, prelude::*, px, uniform_list,
 };
+use gpui_kit::component::scroll::Scrollbar;
 use proto::{Change, ChangeSet, DiffLine, LineKind, Mode, TreeEntry};
 use std::collections::{BTreeMap, HashMap, HashSet};
 
@@ -1483,6 +1484,10 @@ impl ChangesView {
                         .flex_col()
                         .child(list)
                         .children(pinned)
+                        // The source view's own: both ways, shown and colored
+                        // as the theme has the editor's. Last, so its thumb
+                        // stays over the pinned line.
+                        .child(Scrollbar::new(&self.diff_scroll).id("diff-scrollbar"))
                         .into_any_element()
                 }
             }

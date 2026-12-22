@@ -283,6 +283,9 @@ seen or clicked.
       with the resize cursor and the accent on hover; a click on an edge doesn't fold or select
       anything.
 - [ ] **The sizes** are the same in every run and come back after a restart.
+- [ ] **The Diff view's scrollbar** looks and behaves like the source view's: as wide, in the
+      same colors, shown at the same times; its thumb drags, a click on the track moves it, and
+      a diff wider than the pane has the sideways one too, the pinned `@@` line following it.
 
 ## Sticky lines
 
