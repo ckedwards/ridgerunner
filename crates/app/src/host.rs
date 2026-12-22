@@ -140,6 +140,9 @@ pub struct Host {
     wanted_removals: HashMap<String, Then<Result<(), String>>>,
     /// Branches being deleted, by repository and name.
     wanted_deletes: HashMap<(String, String), Then<Result<Option<String>, String>>>,
+    /// Sessions being ended, waited on: by the number their request gave.
+    wanted_ends: HashMap<u64, Box<dyn FnOnce(&mut App)>>,
+    next_end: u64,
     /// Stopped for good: its container is gone.
     stopped: bool,
     /// Questions with one answer each, by [`answer_key`], with the request
@@ -219,6 +222,8 @@ impl Host {
             wanted_dirty: HashMap::new(),
             wanted_removals: HashMap::new(),
             wanted_deletes: HashMap::new(),
+            wanted_ends: HashMap::new(),
+            next_end: 0,
             stopped: false,
             asked: HashMap::new(),
             watched: HashMap::new(),
@@ -261,13 +266,38 @@ impl Host {
         view
     }
 
-    /// Ends a session: its program is stopped.
+    /// Ends a session: its program is stopped, and everything it started.
     pub fn close_session(&mut self, name: &str) {
         if self.sessions.remove(name).is_some() {
             self.send(Request::PtyClose {
                 session: name.into(),
             });
         }
+    }
+
+    /// Ends sessions as [`Host::close_session`] does, and calls `then`
+    /// once everything they started has exited: a few seconds at most,
+    /// as `ridged` kills what's left after a grace period. Called at once
+    /// when the link is down, and when it drops meanwhile, as there's
+    /// nothing more to wait for then.
+    pub fn end_sessions(
+        &mut self,
+        names: &[String],
+        then: impl FnOnce(&mut App) + 'static,
+        cx: &mut Context<Self>,
+    ) {
+        let sessions: Vec<String> = (names.iter())
+            .filter(|name| self.sessions.remove(*name).is_some())
+            .cloned()
+            .collect();
+        if sessions.is_empty() || !self.is_up() {
+            cx.defer(then);
+            return;
+        }
+        self.next_end += 1;
+        let id = self.next_end;
+        self.send(Request::EndSessions { sessions, id });
+        self.wanted_ends.insert(id, Box::new(then));
     }
 
     pub fn session(&self, name: &str) -> Option<&Session> {
@@ -932,6 +962,9 @@ impl Host {
             let why = why.clone();
             cx.defer(move |cx| then(Err(why), cx));
         }
+        for (_, then) in self.wanted_ends.drain() {
+            cx.defer(then);
+        }
         for (_, then) in self.wanted_moves.drain() {
             let why = why.clone();
             cx.defer(move |cx| then(Err(why), cx));
@@ -1193,6 +1226,11 @@ impl Host {
             } => {
                 if let Some(then) = self.wanted_deletes.remove(&(path, branch)) {
                     cx.defer(move |cx| then(result, cx));
+                }
+            }
+            Event::SessionsEnded { id } => {
+                if let Some(then) = self.wanted_ends.remove(&id) {
+                    cx.defer(then);
                 }
             }
             Event::ContainerRemoved { id, result } => {
