@@ -68,6 +68,12 @@ pub struct Session {
     attach_only: bool,
     /// `ridged` had no such session to attach to: it starts when woken.
     pub asleep: bool,
+    /// Still in another build's `ridged`, as after an update, with its
+    /// agent's state there: shown from there, read only, until restarted
+    /// here with [`Host::restart_here`].
+    pub elsewhere: Option<Option<AgentState>>,
+    /// Being restarted here: ended in the other build's `ridged` first.
+    take_over: bool,
 }
 
 /// An agent's conversation changed, as its hooks report: a new one, or
@@ -119,6 +125,9 @@ impl gpui::EventEmitter<ToolCall> for Host {}
 pub struct Host {
     pub target: Target,
     daemon: Arc<Daemon>,
+    /// This app, by the id in its state file: its sessions are its own, and
+    /// another app's aren't shown from another build's `ridged`.
+    owner: String,
     tx: mpsc::UnboundedSender<Message>,
     generation: u64,
     pub link: LinkState,
@@ -189,7 +198,7 @@ fn answer_key(event: &Event) -> Option<String> {
 }
 
 impl Host {
-    pub fn new(target: Target, daemon: Arc<Daemon>, cx: &mut Context<Self>) -> Self {
+    pub fn new(target: Target, daemon: Arc<Daemon>, owner: String, cx: &mut Context<Self>) -> Self {
         let (tx, mut rx) = mpsc::unbounded::<Message>();
         cx.spawn(async move |this, cx| {
             while let Some(message) = rx.next().await {
@@ -221,6 +230,7 @@ impl Host {
                 attempt: 0,
                 last_error: None,
             },
+            owner,
             sessions: HashMap::new(),
             branches: HashMap::new(),
             stacks: HashMap::new(),
@@ -274,17 +284,21 @@ impl Host {
             agent: None,
             attach_only,
             asleep: false,
+            elsewhere: None,
+            take_over: false,
         };
         self.send_open(&name, &session);
         self.sessions.insert(name, session);
         view
     }
 
-    /// Ends a session: its program is stopped, and everything it started.
+    /// Ends a session: its program is stopped, and everything it started,
+    /// here or in another build's `ridged`.
     pub fn close_session(&mut self, name: &str) {
         if self.sessions.remove(name).is_some() {
             self.send(Request::PtyClose {
                 session: name.into(),
+                owner: self.owner.clone(),
             });
         }
     }
@@ -310,8 +324,29 @@ impl Host {
         }
         self.next_end += 1;
         let id = self.next_end;
-        self.send(Request::EndSessions { sessions, id });
+        let owner = self.owner.clone();
+        self.send(Request::EndSessions {
+            sessions,
+            owner,
+            id,
+        });
         self.wanted_ends.insert(id, Box::new(then));
+    }
+
+    /// Starts a session still in another build's `ridged` here, ending it
+    /// there first: its agent resumes its conversation, a shell starts
+    /// afresh.
+    pub fn restart_here(&mut self, name: &str) {
+        let Some(session) = self.sessions.get_mut(name) else {
+            return;
+        };
+        if session.elsewhere.take().is_none() {
+            return;
+        }
+        session.attach_only = false;
+        session.take_over = true;
+        let session = &self.sessions[name];
+        self.send_open(name, session);
     }
 
     pub fn session(&self, name: &str) -> Option<&Session> {
@@ -975,7 +1010,11 @@ impl Host {
             term: term::TERM.into(),
             cols,
             rows,
-            attach_only: session.attach_only,
+            // One in another build's `ridged` only attaches, as after the
+            // link is replaced, until restarted here.
+            attach_only: session.attach_only || session.elsewhere.is_some(),
+            owner: self.owner.clone(),
+            take_over: session.take_over,
         });
     }
 
@@ -1165,6 +1204,8 @@ impl Host {
                     // Attached, it starts again if `ridged` restarts.
                     session.attach_only = false;
                     session.asleep = false;
+                    session.elsewhere = None;
+                    session.take_over = false;
                     session.exited = None;
                     session.agent = agent.map(|(state, secs)| {
                         let at = Instant::now()
@@ -1188,10 +1229,51 @@ impl Host {
                     session.exited = Some(code);
                 }
             }
-            Event::PtyMissing { session } => {
-                if let Some(s) = self.sessions.get_mut(&session) {
+            Event::PtyMissing { session: name } => {
+                let Some(s) = self.sessions.get_mut(&name) else {
+                    return;
+                };
+                // Gone from another build's `ridged`, it starts here at once
+                // if its run has been shown; else when it is.
+                let shown = s.elsewhere.take().is_some() && !s.attach_only;
+                if shown {
+                    let s = &self.sessions[&name];
+                    self.send_open(&name, s);
+                } else {
                     s.asleep = true;
                 }
+            }
+            Event::PtyElsewhere {
+                session: name,
+                agent,
+                bytes,
+                reset,
+            } => {
+                let Some(s) = self.sessions.get_mut(&name) else {
+                    return;
+                };
+                if s.take_over {
+                    return;
+                }
+                let before = s.elsewhere.replace(agent);
+                s.asleep = false;
+                s.exited = None;
+                if s.agent.map(|(state, _)| state) != agent {
+                    s.agent = agent.map(|state| (state, Instant::now()));
+                    // A change while shown, not what it was found at.
+                    if let (Some(_), Some(state)) = (before, agent) {
+                        cx.emit(AgentChanged {
+                            session: name.clone(),
+                            state,
+                        });
+                    }
+                }
+                s.view.update(cx, |view, cx| {
+                    if reset {
+                        view.reset(cx);
+                    }
+                    view.replay(&bytes, cx);
+                });
             }
             Event::ToolCall {
                 session,
@@ -1495,5 +1577,122 @@ mod tests {
     fn a_worktree_on_a_branch_that_exists_brings_its_stack() {
         assert_eq!(stack_pull_after(None), Some(proto::StackMove::Pull));
         assert_eq!(stack_pull_after(Some("origin/main")), None);
+    }
+
+    use gpui::TestAppContext;
+    use term::Rgb;
+
+    fn colors() -> Colors {
+        let black = Rgb { r: 0, g: 0, b: 0 };
+        Colors {
+            foreground: black,
+            background: black,
+            cursor: black,
+            ansi: [black; 16],
+            dark: true,
+        }
+    }
+
+    /// A host that never connects: there's no `ridged` to deploy.
+    fn host(cx: &mut TestAppContext) -> Entity<Host> {
+        let target = Target::parse("local").unwrap();
+        let daemon = Arc::new(Daemon { builds: Vec::new() });
+        cx.new(|cx| Host::new(target, daemon, "me".into(), cx))
+    }
+
+    fn open(host: &Entity<Host>, name: &str, cx: &mut TestAppContext) {
+        host.update(cx, |h, cx| {
+            h.open_session(
+                name.into(),
+                vec!["/".into()],
+                None,
+                Vec::new(),
+                true,
+                colors(),
+                cx,
+            );
+        });
+    }
+
+    fn elsewhere(name: &str, agent: Option<AgentState>) -> Event {
+        Event::PtyElsewhere {
+            session: name.into(),
+            agent,
+            bytes: b"screen".to_vec(),
+            reset: true,
+        }
+    }
+
+    #[gpui::test]
+    fn a_session_in_another_build_waits_to_be_restarted_here(cx: &mut TestAppContext) {
+        let host = host(cx);
+        let changes = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let heard = changes.clone();
+        cx.update(|cx| {
+            cx.subscribe(&host, move |_, ev: &AgentChanged, _| {
+                heard.borrow_mut().push(ev.state)
+            })
+            .detach()
+        });
+        open(&host, "agent", cx);
+        host.update(cx, |h, cx| {
+            h.event(elsewhere("agent", Some(AgentState::Working)), cx);
+            let s = h.session("agent").unwrap();
+            assert_eq!(s.elsewhere, Some(Some(AgentState::Working)));
+            assert_eq!(s.agent.map(|(a, _)| a), Some(AgentState::Working));
+            assert!(!s.asleep);
+            // Shown, it doesn't start: it waits to be restarted here.
+            h.wake("agent");
+            assert!(h.session("agent").unwrap().elsewhere.is_some());
+            // Its agent finishing there is heard, as a hook would be.
+            h.event(elsewhere("agent", Some(AgentState::Done)), cx);
+        });
+        cx.run_until_parked();
+        assert_eq!(*changes.borrow(), [AgentState::Done]);
+        host.update(cx, |h, cx| {
+            h.restart_here("agent");
+            let s = h.session("agent").unwrap();
+            assert!(s.elsewhere.is_none() && s.take_over);
+            // One sent before the old server heard is dropped.
+            h.event(elsewhere("agent", Some(AgentState::Done)), cx);
+            assert!(h.session("agent").unwrap().elsewhere.is_none());
+            h.event(
+                Event::PtyOpened {
+                    session: "agent".into(),
+                    attached: false,
+                    replay: Vec::new(),
+                    agent: None,
+                    conversation: None,
+                },
+                cx,
+            );
+            assert!(!h.session("agent").unwrap().take_over);
+        });
+    }
+
+    #[gpui::test]
+    fn a_session_gone_from_another_build_starts_as_any_lost_one(cx: &mut TestAppContext) {
+        let host = host(cx);
+        open(&host, "hidden", cx);
+        open(&host, "shown", cx);
+        host.update(cx, |h, cx| {
+            h.event(elsewhere("hidden", None), cx);
+            h.event(elsewhere("shown", None), cx);
+            h.wake("shown");
+            for name in ["hidden", "shown"] {
+                h.event(
+                    Event::PtyMissing {
+                        session: name.into(),
+                    },
+                    cx,
+                );
+            }
+            // Its run not shown yet: asleep until it is.
+            let hidden = h.session("hidden").unwrap();
+            assert!(hidden.elsewhere.is_none() && hidden.asleep);
+            // Shown: started at once, not left asleep.
+            let shown = h.session("shown").unwrap();
+            assert!(shown.elsewhere.is_none() && !shown.asleep);
+        });
     }
 }

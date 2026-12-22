@@ -1054,12 +1054,7 @@ impl Workspace {
         let Some(run) = self.runs.get_mut(self.active_run) else {
             return;
         };
-        let sessions: Vec<String> = std::iter::once(run.agent.session.clone())
-            .chain(run.tabs.iter().filter_map(|t| match t {
-                Tab::Terminal(t) => Some(t.session.clone()),
-                Tab::File { .. } | Tab::Page { .. } | Tab::Agent { .. } => None,
-            }))
-            .collect();
+        let sessions = run.sessions();
         let asleep = sessions
             .iter()
             .any(|s| run.place.host.read(cx).session(s).is_some_and(|s| s.asleep));
@@ -1359,6 +1354,24 @@ impl Run {
     /// was left behind by the run's last move.
     pub fn left_behind<'a>(&self, tab: &'a Terminal) -> Option<&'a Behind> {
         (tab.behind.as_ref()).filter(|b| b.path == self.path && self.place.container.is_none())
+    }
+
+    /// Its sessions in `ridged`: the agent's, then each shell's.
+    pub fn sessions(&self) -> Vec<String> {
+        std::iter::once(self.agent.session.clone())
+            .chain(self.tabs.iter().filter_map(|t| match t {
+                Tab::Terminal(t) => Some(t.session.clone()),
+                Tab::File { .. } | Tab::Page { .. } | Tab::Agent { .. } => None,
+            }))
+            .collect()
+    }
+
+    /// Its sessions still in another build's `ridged`, as after an update.
+    pub fn elsewhere(&self, cx: &App) -> Vec<String> {
+        let host = self.place.host.read(cx);
+        (self.sessions().into_iter())
+            .filter(|s| host.session(s).is_some_and(|s| s.elsewhere.is_some()))
+            .collect()
     }
 
     pub fn has_terminal(&self, session: &str) -> bool {

@@ -93,6 +93,8 @@ pub struct Root {
     /// Every host reached, shared by the workspaces on it.
     hosts: Vec<Entity<Host>>,
     daemon: Arc<Daemon>,
+    /// This app's id, from the state file, which its sessions are kept with.
+    app: String,
     /// Places added before, most recent first.
     recent: Vec<String>,
     closing: Option<Closing>,
@@ -348,6 +350,7 @@ impl Root {
             add_workspace: None,
             hosts: Vec::new(),
             daemon,
+            app: state.app,
             recent: state.recent,
             closing: None,
             close_quietly: state.close_quietly,
@@ -524,7 +527,8 @@ impl Root {
             return host.clone();
         }
         let daemon = self.daemon.clone();
-        let host = cx.new(|cx| Host::new(target, daemon, cx));
+        let app = self.app.clone();
+        let host = cx.new(|cx| Host::new(target, daemon, app, cx));
         cx.observe(&host, |this, host, cx| {
             // A run is named after its branch once that's known.
             let mut named = false;
@@ -617,6 +621,7 @@ impl Root {
             .chain((self.unread.iter()).map(|v| state::Kept::Unread(v.clone(), String::new())))
             .collect();
         State {
+            app: self.app.clone(),
             workspaces,
             active: self.active,
             recent: self.recent.clone(),
@@ -1215,6 +1220,69 @@ impl Root {
             }
             AgentState::Done if self.sounds => attention::play(Sound::Done),
             _ => {}
+        }
+    }
+
+    /// Across the window while any run is still in another build's
+    /// `ridged`, as after an update: how many, with Restart all.
+    fn elsewhere_bar(&self, t: &Theme, cx: &mut Context<Self>) -> Option<Div> {
+        let runs = (self.workspaces.iter())
+            .flat_map(|ws| ws.runs.iter())
+            .filter(|run| !run.elsewhere(cx).is_empty())
+            .count();
+        if runs == 0 {
+            return None;
+        }
+        let text = match runs {
+            1 => "A run is still running in another version of Ridgerunner, until restarted here."
+                .to_string(),
+            n => format!(
+                "{n} runs are still running in another version of Ridgerunner, until restarted here."
+            ),
+        };
+        Some(
+            div()
+                .flex_none()
+                .flex()
+                .items_center()
+                .gap(px(14.))
+                .px(px(12.))
+                .py(px(4.))
+                .bg(t.chrome)
+                .border_b_1()
+                .border_color(t.border)
+                .text_size(px(12.))
+                .text_color(t.input)
+                .child(div().flex_1().child(text))
+                .child(
+                    div()
+                        .id("restart-all")
+                        .cursor_pointer()
+                        .text_color(t.bright)
+                        .hover(|s| s.text_color(t.input))
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.restart_all_here(cx);
+                            this.focus_active(window, cx);
+                            cx.notify();
+                        }))
+                        .child("Restart all"),
+                ),
+        )
+    }
+
+    /// Restarts here every session still in another build's `ridged`.
+    fn restart_all_here(&mut self, cx: &mut Context<Self>) {
+        let waiting: Vec<(Entity<Host>, Vec<String>)> = (self.workspaces.iter())
+            .flat_map(|ws| ws.runs.iter())
+            .map(|run| (run.place.host.clone(), run.elsewhere(cx)))
+            .filter(|(_, sessions)| !sessions.is_empty())
+            .collect();
+        for (host, sessions) in waiting {
+            host.update(cx, |h, _| {
+                for session in &sessions {
+                    h.restart_here(session);
+                }
+            });
         }
     }
 
@@ -2883,6 +2951,13 @@ impl Root {
                         ))
                     }),
             )
+            .children(session_elsewhere_bar(
+                &run.place.host,
+                &agent.session,
+                true,
+                t,
+                cx,
+            ))
             .child(div().flex_1().min_h_0().child(agent.view.clone()))
             // Last, so it's over the agent's terminal.
             .when(!wide, |d| {
@@ -3013,6 +3088,7 @@ impl Root {
                     ))),
             );
         }
+        root = root.children(self.elsewhere_bar(&t, cx));
         if self.overview {
             return root.child(self.overview(&t, cx));
         }
@@ -3076,6 +3152,13 @@ impl Root {
                     run.left_behind(tab)
                         .map(|b| behind_bar(&tab.session, b, &t, cx)),
                 )
+                .children(session_elsewhere_bar(
+                    &run.place.host,
+                    &tab.session,
+                    false,
+                    &t,
+                    cx,
+                ))
                 .child(div().flex_1().min_h_0().child(tab.view.clone())),
             (false, Some(Tab::File { view, .. })) => div().size_full().children(view.clone()),
             (false, Some(Tab::Page { view: Some(v), .. } | Tab::Agent { view: Some(v), .. })) => {
@@ -4409,6 +4492,67 @@ fn checkbox(
                 .when(on, |d| d.bg(t.accent)),
         )
         .child(label.to_string())
+}
+
+/// Across the top of a session still in another build's `ridged`, as after
+/// an update, whose screen there shows below it, read only: Restart here
+/// ends it there and starts it here. `None` for any other session.
+fn session_elsewhere_bar(
+    host: &Entity<Host>,
+    session: &str,
+    agent: bool,
+    t: &Theme,
+    cx: &mut Context<Root>,
+) -> Option<Div> {
+    let state = host.read(cx).session(session)?.elsewhere?;
+    let text = match (agent, state) {
+        (true, Some(state)) => format!(
+            "Still running in another version of Ridgerunner, read only here: {}. \
+             Restart here resumes its conversation.",
+            match state {
+                AgentState::Working => "working",
+                AgentState::NeedsYou => "needs you",
+                AgentState::Done => "done",
+            }
+        ),
+        (true, None) => "Still running in another version of Ridgerunner, read only here. \
+                         Restart here resumes its conversation."
+            .into(),
+        (false, _) => "Still running in another version of Ridgerunner, read only here. \
+                       Restart here starts a new shell, ending what runs in this one."
+            .into(),
+    };
+    let (host, session) = (host.clone(), session.to_string());
+    Some(
+        div()
+            .min_h(px(30.))
+            .flex_none()
+            .flex()
+            .items_center()
+            .gap(px(14.))
+            .px(px(12.))
+            .py(px(4.))
+            .border_b_1()
+            .border_color(t.border)
+            .bg(t.chrome)
+            .text_size(px(12.))
+            .text_color(t.input)
+            .child(div().flex_1().min_w_0().child(text))
+            .child(
+                div()
+                    .id(SharedString::from(format!("restart-here {session}")))
+                    .flex_none()
+                    .cursor_pointer()
+                    .text_color(t.bright)
+                    .hover(|s| s.text_color(t.input))
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        host.update(cx, |h, _| h.restart_here(&session));
+                        this.focus_active(window, cx);
+                        cx.notify();
+                    }))
+                    .child("Restart here"),
+            ),
+    )
 }
 
 /// A small "×" that closes something, without selecting what it sits on.

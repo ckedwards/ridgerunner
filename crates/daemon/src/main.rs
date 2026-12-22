@@ -14,8 +14,10 @@
 //!   relays each call to the app attached to its session (`mcp.rs`).
 //!
 //! Each build runs a server of its own, on a socket named by its build id, so
-//! the app's copy always talks to a server of the same build.
+//! the app's copy always talks to a server of the same build. Servers of
+//! different builds speak to each other only through `builds.rs`.
 
+mod builds;
 mod changes;
 mod mcp;
 mod tree;
@@ -26,7 +28,7 @@ use proto::{
     read_frame, write_frame,
 };
 use std::{
-    collections::{HashMap, VecDeque},
+    collections::{HashMap, HashSet, VecDeque},
     io::{Read, Write},
     os::unix::{
         fs::DirBuilderExt,
@@ -46,6 +48,12 @@ use std::{
 /// How much of a session's output is kept, to replay to a client that
 /// attaches.
 const REPLAY_BYTES: usize = 1024 * 1024;
+
+/// How long a server waits with no client and no session before it exits.
+const IDLE: Duration = Duration::from_secs(10 * 60);
+
+/// How often a session shown from another build's server is looked at again.
+const ELSEWHERE_EVERY: Duration = Duration::from_secs(1);
 
 fn main() {
     let build = proto::build_id(&own_executable().expect("read own executable"));
@@ -292,11 +300,47 @@ fn start_server(build: &str) {
 
 struct Server {
     build: String,
+    /// Where its sockets are, and other builds' servers'.
+    dir: PathBuf,
     sessions: Mutex<HashMap<String, Arc<Session>>>,
     next_client: AtomicU64,
+    /// The clients connected now.
+    clients: Mutex<HashSet<u64>>,
+    /// When it last had a client or a session.
+    busy: Mutex<Instant>,
+    /// Sessions each client is shown from another build's server, until
+    /// taken over or closed.
+    elsewhere: Mutex<HashSet<(u64, String)>>,
     /// Browser calls waiting on the app, by number: where each answer goes.
     calls: Mutex<HashMap<u64, Sender<Event>>>,
     next_call: AtomicU64,
+}
+
+impl Server {
+    fn new(build: &str, dir: PathBuf) -> Self {
+        Self {
+            build: build.into(),
+            dir,
+            sessions: Mutex::default(),
+            next_client: AtomicU64::new(1),
+            clients: Mutex::default(),
+            busy: Mutex::new(Instant::now()),
+            elsewhere: Mutex::default(),
+            calls: Mutex::default(),
+            next_call: AtomicU64::new(1),
+        }
+    }
+
+    /// How long it has had no client and no session, as of `now`.
+    fn idle_for(&self, now: Instant) -> Duration {
+        let busy =
+            !self.clients.lock().unwrap().is_empty() || !self.sessions.lock().unwrap().is_empty();
+        let mut since = self.busy.lock().unwrap();
+        if busy {
+            *since = now;
+        }
+        now.saturating_duration_since(*since)
+    }
 }
 
 struct Session {
@@ -314,6 +358,10 @@ struct Session {
 #[derive(Default)]
 struct SessionState {
     replay: VecDeque<u8>,
+    /// How many bytes of output it has had, the replay's last among them.
+    total: u64,
+    /// The app that started it, by the id in its state file.
+    owner: String,
     /// The agent's last reported state, and when it entered it.
     agent: Option<(AgentState, Instant)>,
     /// The agent's conversation, as last reported.
@@ -342,13 +390,31 @@ fn serve(build: &str) {
         socket.display(),
         std::process::id()
     );
-    let server = Arc::new(Server {
-        build: build.to_string(),
-        sessions: Mutex::default(),
-        next_client: AtomicU64::new(1),
-        calls: Mutex::default(),
-        next_call: AtomicU64::new(1),
-    });
+    let server = Arc::new(Server::new(build, runtime_dir()));
+    let control = builds::socket(&server.dir, build);
+    let _ = std::fs::remove_file(&control);
+    match UnixListener::bind(&control) {
+        Ok(listener) => {
+            let server = server.clone();
+            std::thread::spawn(move || answer_builds(&server, listener));
+        }
+        Err(e) => eprintln!("ridged: can't listen on {}: {e}", control.display()),
+    }
+    // Once nothing needs it: no app of a later build connects to it.
+    {
+        let server = server.clone();
+        std::thread::spawn(move || {
+            loop {
+                std::thread::sleep(Duration::from_secs(30));
+                if server.idle_for(Instant::now()) >= IDLE {
+                    let _ = std::fs::remove_file(&socket);
+                    let _ = std::fs::remove_file(&control);
+                    eprintln!("ridged {}: idle, exiting", server.build);
+                    std::process::exit(0);
+                }
+            }
+        });
+    }
     for stream in listener.incoming().flatten() {
         let server = server.clone();
         std::thread::spawn(move || client(&server, stream));
@@ -364,6 +430,7 @@ fn serve(build: &str) {
 /// block on a write goes to a thread of its own.
 fn client(server: &Arc<Server>, stream: UnixStream) {
     let id = server.next_client.fetch_add(1, Ordering::Relaxed);
+    server.clients.lock().unwrap().insert(id);
     let (tx, rx) = mpsc::channel::<Event>();
     let mut writer = stream.try_clone().expect("clone socket");
     let writing = std::thread::spawn(move || {
@@ -395,6 +462,12 @@ fn client(server: &Arc<Server>, stream: UnixStream) {
             state.attached = None;
         }
     }
+    server
+        .elsewhere
+        .lock()
+        .unwrap()
+        .retain(|(client, _)| *client != id);
+    server.clients.lock().unwrap().remove(&id);
     drop(tx);
     let _ = writing.join();
 }
@@ -599,19 +672,34 @@ fn handle(
             cols,
             rows,
             attach_only,
+            owner,
+            take_over,
         } => {
-            if let Err(e) = pty_open(
-                server,
-                client,
-                tx,
-                &session,
-                &cwd,
+            let open = Open {
+                session,
+                cwd,
                 command,
                 env,
-                &term,
-                (cols, rows),
+                term,
+                size: (cols, rows),
                 attach_only,
-            ) {
+                owner,
+            };
+            let here = server.sessions.lock().unwrap().contains_key(&open.session);
+            if take_over && !here {
+                // Ended there first, so its agent never runs twice; which
+                // takes a moment, and pings go on meanwhile.
+                (server.elsewhere.lock().unwrap()).remove(&(client, open.session.clone()));
+                let (server, tx) = (server.clone(), tx.clone());
+                std::thread::spawn(move || {
+                    end_elsewhere(&server, &open.owner, &open.session);
+                    if let Err(e) = pty_open(&server, client, &tx, open) {
+                        let _ = tx.send(Event::Error {
+                            message: format!("can't start the terminal: {e}"),
+                        });
+                    }
+                });
+            } else if let Err(e) = pty_open(server, client, tx, open) {
                 send(Event::Error {
                     message: format!("can't start the terminal: {e}"),
                 });
@@ -659,15 +747,33 @@ fn handle(
             });
         }
         // Ending takes up to a few seconds, as what it started is given
-        // time to exit.
-        Request::PtyClose { session } => {
+        // time to exit. Ended in another build's server too, where a run's
+        // sessions stay after an update until restarted.
+        Request::PtyClose { session, owner } => {
+            (server.elsewhere.lock().unwrap()).remove(&(client, session.clone()));
             let server = server.clone();
-            std::thread::spawn(move || end_sessions(&server, &[session]));
+            std::thread::spawn(move || {
+                end_sessions(&server, std::slice::from_ref(&session));
+                end_elsewhere(&server, &owner, &session);
+            });
         }
-        Request::EndSessions { sessions, id } => {
+        Request::EndSessions {
+            sessions,
+            owner,
+            id,
+        } => {
+            {
+                let mut elsewhere = server.elsewhere.lock().unwrap();
+                for session in &sessions {
+                    elsewhere.remove(&(client, session.clone()));
+                }
+            }
             let (server, tx) = (server.clone(), tx.clone());
             std::thread::spawn(move || {
                 end_sessions(&server, &sessions);
+                for session in &sessions {
+                    end_elsewhere(&server, &owner, session);
+                }
                 let _ = tx.send(Event::SessionsEnded { id });
             });
         }
@@ -1355,18 +1461,35 @@ fn start_folder(folders: &[String]) -> String {
         .map_or_else(|| "/".into(), String::clone)
 }
 
+/// What a `PtyOpen` asks for.
+struct Open {
+    session: String,
+    cwd: Vec<String>,
+    command: Option<String>,
+    env: Vec<(String, String)>,
+    term: String,
+    size: (u16, u16),
+    attach_only: bool,
+    owner: String,
+}
+
 fn pty_open(
     server: &Arc<Server>,
     client: u64,
     tx: &Sender<Event>,
-    name: &str,
-    cwd: &[String],
-    line: Option<String>,
-    env: Vec<(String, String)>,
-    term: &str,
-    (cols, rows): (u16, u16),
-    attach_only: bool,
+    open: Open,
 ) -> Result<(), Box<dyn std::error::Error>> {
+    let Open {
+        session: name,
+        cwd,
+        command: line,
+        env,
+        term,
+        size: (cols, rows),
+        attach_only,
+        owner,
+    } = open;
+    let name = name.as_str();
     // Attach to it if it exists: its replay first, under the lock, so no
     // output is lost or sent twice.
     if let Some(session) = server.sessions.lock().unwrap().get(name).cloned() {
@@ -1387,12 +1510,17 @@ fn pty_open(
         return Ok(());
     }
     if attach_only {
-        let _ = tx.send(Event::PtyMissing {
-            session: name.into(),
-        });
+        // Missing, unless another build's server still has it, as after an
+        // update: shown from there until taken over.
+        let key = (client, name.to_string());
+        server.elsewhere.lock().unwrap().insert(key);
+        let (server, tx, name) = (server.clone(), tx.clone(), name.to_string());
+        std::thread::spawn(move || follow_elsewhere(&server, client, &tx, &name, &owner));
         return Ok(());
     }
 
+    // Started here: no longer shown from another build's server.
+    (server.elsewhere.lock().unwrap()).remove(&(client, name.to_string()));
     let pty = native_pty_system().openpty(size(cols, rows))?;
     // The user's login shell, for the environment a login gives, running
     // the command if there is one.
@@ -1405,14 +1533,14 @@ fn pty_open(
         command.arg("-c");
         command.arg(format!("exec {line}"));
     }
-    command.env("TERM", term);
+    command.env("TERM", &term);
     // For the agent's hooks: which session this is, and how to report.
     command.env("RIDGE_SESSION", name);
     if let Ok(exe) = std::env::current_exe() {
         command.env("RIDGED", exe);
     }
     command.env("COLORTERM", "truecolor");
-    let cwd = start_folder(cwd);
+    let cwd = start_folder(&cwd);
     command.cwd(&cwd);
     let mut child = pty.slave.spawn_command(command)?;
     drop(pty.slave);
@@ -1433,6 +1561,8 @@ fn pty_open(
         master: Mutex::new(pty.master),
         state: Mutex::new(SessionState {
             replay: VecDeque::new(),
+            total: 0,
+            owner,
             agent: None,
             conversation: None,
             attached: Some((client, tx.clone())),
@@ -1462,6 +1592,7 @@ fn pty_open(
                 Ok(n) => {
                     let mut state = session.state.lock().unwrap();
                     state.replay.extend(&buffer[..n]);
+                    state.total += n as u64;
                     let excess = state.replay.len().saturating_sub(REPLAY_BYTES);
                     state.replay.drain(..excess);
                     if let Some((_, tx)) = &state.attached {
@@ -1512,6 +1643,162 @@ fn end_sessions(server: &Server, names: &[String]) {
             .collect()
     };
     tree::end(&leaders, tree::GRACE);
+}
+
+// ---------------------------------------------------------------------------
+// other builds' servers (builds.rs)
+// ---------------------------------------------------------------------------
+
+/// Answers servers of other builds, one ask a connection.
+fn answer_builds(server: &Arc<Server>, listener: UnixListener) {
+    for stream in listener.incoming().flatten() {
+        let server = server.clone();
+        std::thread::spawn(move || {
+            let Some(ask) = builds::read_ask(&stream) else {
+                return;
+            };
+            let (answer, output) = match ask {
+                builds::Ask::Look {
+                    owner,
+                    session,
+                    from,
+                } => look(&server, &owner, &session, from),
+                builds::Ask::End { owner, session } => (end(&server, &owner, &session), Vec::new()),
+            };
+            let _ = builds::write_answer(&stream, answer, &output);
+        });
+    }
+}
+
+/// The session `name` of app `owner`, unless an app is attached to it: a
+/// session of another app, or one in use, isn't to be shown or ended.
+fn detached(server: &Server, owner: &str, name: &str) -> Result<Arc<Session>, builds::Status> {
+    let session = server.sessions.lock().unwrap().get(name).cloned();
+    let session = session.ok_or(builds::Status::Missing)?;
+    let state = session.state.lock().unwrap();
+    if owner.is_empty() || state.owner != owner {
+        return Err(builds::Status::Missing);
+    }
+    if state.attached.is_some() {
+        return Err(builds::Status::Attached);
+    }
+    drop(state);
+    Ok(session)
+}
+
+/// How a session is, with its output since byte `from`, or all it keeps if
+/// it no longer has that.
+fn look(server: &Server, owner: &str, name: &str, from: u64) -> (builds::Answer, Vec<u8>) {
+    let session = match detached(server, owner, name) {
+        Ok(session) => session,
+        Err(status) => return (builds::Answer::status(status), Vec::new()),
+    };
+    let state = session.state.lock().unwrap();
+    let start = state.total - state.replay.len() as u64;
+    let (reset, skip) = match from.checked_sub(start) {
+        Some(skip) if from <= state.total => (false, skip as usize),
+        _ => (true, 0),
+    };
+    let output: Vec<u8> = state.replay.iter().skip(skip).copied().collect();
+    let answer = builds::Answer {
+        status: builds::Status::Detached.word().into(),
+        agent: state.agent.map(|(agent, _)| agent.word().into()),
+        to: state.total,
+        reset,
+        bytes: 0,
+    };
+    (answer, output)
+}
+
+/// Ends a session no app is attached to and everything it started, as
+/// `PtyClose` does, and returns once they've exited, so a new one in its
+/// place, as its agent resumed, never runs beside it.
+fn end(server: &Server, owner: &str, name: &str) -> builds::Answer {
+    let session = match detached(server, owner, name) {
+        Ok(session) => session,
+        Err(status) => return builds::Answer::status(status),
+    };
+    {
+        let mut sessions = server.sessions.lock().unwrap();
+        if sessions.get(name).is_some_and(|s| Arc::ptr_eq(s, &session)) {
+            sessions.remove(name);
+        }
+    }
+    if let Some(pid) = session.pid {
+        tree::end(&[pid as libc::pid_t], tree::GRACE);
+    }
+    builds::Answer::status(builds::Status::Ended)
+}
+
+/// Ends session `name` of app `owner` in every other build's server that
+/// has it.
+fn end_elsewhere(server: &Server, owner: &str, name: &str) {
+    if owner.is_empty() {
+        return;
+    }
+    for socket in builds::others(&server.dir, &server.build) {
+        let ask = builds::Ask::End {
+            owner: owner.into(),
+            session: name.into(),
+        };
+        let _ = builds::ask(&socket, &ask);
+    }
+}
+
+/// Shows a client session `name` from another build's server, as it goes
+/// on there: `PtyElsewhere` while it does, then `PtyMissing` once no other
+/// server has it, or at once if none did. Until the client takes it over,
+/// closes it or goes.
+fn follow_elsewhere(server: &Server, client: u64, tx: &Sender<Event>, name: &str, owner: &str) {
+    let key = (client, name.to_string());
+    // Where it was last seen, and how far its output was read there.
+    let mut seen: Option<(PathBuf, u64)> = None;
+    let mut agent = None;
+    loop {
+        let found = (!owner.is_empty())
+            .then(|| builds::others(&server.dir, &server.build))
+            .into_iter()
+            .flatten()
+            .find_map(|socket| {
+                let from = match &seen {
+                    Some((at, from)) if *at == socket => *from,
+                    // Anything past its end, for all it keeps.
+                    _ => u64::MAX,
+                };
+                let ask = builds::Ask::Look {
+                    owner: owner.into(),
+                    session: name.into(),
+                    from,
+                };
+                let (answer, output) = builds::ask(&socket, &ask)?;
+                (builds::Status::of(&answer) == builds::Status::Detached)
+                    .then_some((socket, answer, output))
+            });
+        // Sent under the lock, so nothing goes out once it's taken over.
+        let mut elsewhere = server.elsewhere.lock().unwrap();
+        if !elsewhere.contains(&key) {
+            return;
+        }
+        let Some((socket, answer, output)) = found else {
+            elsewhere.remove(&key);
+            let _ = tx.send(Event::PtyMissing {
+                session: name.into(),
+            });
+            return;
+        };
+        let now = answer.agent.as_deref().and_then(AgentState::from_word);
+        if seen.is_none() || answer.reset || !output.is_empty() || now != agent {
+            let _ = tx.send(Event::PtyElsewhere {
+                session: name.into(),
+                agent: now,
+                bytes: output,
+                reset: answer.reset,
+            });
+        }
+        drop(elsewhere);
+        (seen, agent) = (Some((socket, answer.to)), now);
+        std::thread::sleep(ELSEWHERE_EVERY);
+    }
 }
 
 /// The user's shell: `SHELL`, else the password database's, as `docker exec`
@@ -3423,15 +3710,261 @@ mod tests {
         worktree_remove(&format!("{}.worktrees/mine", repo.path())).unwrap();
     }
 
-    /// A server of no build, for driving [`client`] in tests.
+    /// A server of no build, for driving [`client`] in tests, with no other
+    /// builds' servers: its folder isn't there.
     fn test_server() -> Arc<Server> {
-        Arc::new(Server {
-            build: "test".into(),
-            sessions: Mutex::default(),
-            next_client: AtomicU64::new(1),
-            calls: Mutex::default(),
-            next_call: AtomicU64::new(1),
-        })
+        let dir = temp_dir().join(format!("ridged-none-{}", std::process::id()));
+        Arc::new(Server::new("test", dir))
+    }
+
+    /// A folder for servers' sockets, removed when dropped.
+    struct Sockets(PathBuf);
+
+    impl Sockets {
+        fn new(name: &str) -> Self {
+            let dir = temp_dir().join(format!("ridged-{name}-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(&dir).unwrap();
+            Self(dir)
+        }
+    }
+
+    impl Drop for Sockets {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    /// A server of build `build` with its sockets in `dir`, answering other
+    /// builds' servers there.
+    fn server_in(dir: &Path, build: &str) -> Arc<Server> {
+        let server = Arc::new(Server::new(build, dir.to_path_buf()));
+        let listener = UnixListener::bind(builds::socket(dir, build)).unwrap();
+        let answering = server.clone();
+        std::thread::spawn(move || answer_builds(&answering, listener));
+        server
+    }
+
+    fn open(session: &str, command: Option<&str>, owner: &str, how: &str) -> Request {
+        Request::PtyOpen {
+            session: session.into(),
+            cwd: vec!["/".into()],
+            command: command.map(str::to_string),
+            env: Vec::new(),
+            term: "xterm-256color".into(),
+            cols: 80,
+            rows: 24,
+            attach_only: how == "attach",
+            owner: owner.into(),
+            take_over: how == "take over",
+        }
+    }
+
+    /// The first event `wanted` takes, within ten seconds.
+    fn wait_for(events: &mpsc::Receiver<Event>, mut wanted: impl FnMut(&Event) -> bool) -> Event {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while let Some(left) = deadline.checked_duration_since(Instant::now()) {
+            match events.recv_timeout(left) {
+                Ok(event) if wanted(&event) => return event,
+                Ok(_) => {}
+                Err(_) => break,
+            }
+        }
+        panic!("no such event in time");
+    }
+
+    fn until(what: &str, done: impl Fn() -> bool) {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !done() {
+            assert!(Instant::now() < deadline, "not in time: {what}");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+
+    fn has(bytes: &[u8], text: &str) -> bool {
+        String::from_utf8_lossy(bytes).contains(text)
+    }
+
+    /// An app of the old build starts session `s`, and quits.
+    fn left_by_old_app(old: &Arc<Server>) -> Arc<Session> {
+        let (app, events) = connected(old);
+        let command = "sh -c 'printf before; exec cat'";
+        write_frame(&mut &app, &open("s", Some(command), "me", "start")).unwrap();
+        wait_for(
+            &events,
+            |e| matches!(e, Event::PtyOutput { bytes, .. } if has(bytes, "before")),
+        );
+        app.shutdown(std::net::Shutdown::Both).unwrap();
+        let session = old.sessions.lock().unwrap()["s"].clone();
+        until("detached", || {
+            session.state.lock().unwrap().attached.is_none()
+        });
+        session
+    }
+
+    fn gone(pid: Option<u32>) -> bool {
+        unsafe { libc::kill(pid.unwrap() as libc::pid_t, 0) != 0 }
+    }
+
+    #[test]
+    fn after_an_update_a_session_is_shown_from_the_old_server_until_taken_over() {
+        let dir = Sockets::new("update");
+        let (old, new) = (server_in(&dir.0, "old"), server_in(&dir.0, "new"));
+        let left = left_by_old_app(&old);
+
+        // Another app's: not shown.
+        let (other, other_events) = connected(&new);
+        write_frame(&mut &other, &open("s", None, "someone-else", "attach")).unwrap();
+        wait_for(&other_events, |e| matches!(e, Event::PtyMissing { .. }));
+
+        // The new app attaches: shown from the old server, all it kept,
+        // then what comes after.
+        let (app, events) = connected(&new);
+        write_frame(&mut &app, &open("s", None, "me", "attach")).unwrap();
+        let Event::PtyElsewhere { bytes, reset, .. } =
+            wait_for(&events, |e| matches!(e, Event::PtyElsewhere { .. }))
+        else {
+            unreachable!()
+        };
+        assert!(reset && has(&bytes, "before"), "{bytes:?}");
+        left.input.send(b"after\n".to_vec()).unwrap();
+        wait_for(&events, |e| {
+            matches!(e, Event::PtyElsewhere { bytes, reset: false, .. }
+                if has(bytes, "after") && !has(bytes, "before"))
+        });
+
+        // Taken over: gone from the old server before it starts here.
+        write_frame(&mut &app, &open("s", Some("cat"), "me", "take over")).unwrap();
+        wait_for(&events, |e| {
+            matches!(
+                e,
+                Event::PtyOpened {
+                    attached: false,
+                    ..
+                }
+            )
+        });
+        assert!(old.sessions.lock().unwrap().is_empty());
+        assert!(gone(left.pid), "the old session's program still runs");
+        // And no longer shown from there.
+        std::thread::sleep(ELSEWHERE_EVERY * 2);
+        assert!(
+            !(events.try_iter()).any(|e| matches!(e, Event::PtyElsewhere { .. })),
+            "still shown from the old server"
+        );
+        end_sessions(&new, &["s".into()]);
+    }
+
+    #[test]
+    fn a_session_in_use_isnt_shown_from_the_old_server() {
+        let dir = Sockets::new("in-use");
+        let (old, new) = (server_in(&dir.0, "old"), server_in(&dir.0, "new"));
+        let (old_app, old_events) = connected(&old);
+        write_frame(&mut &old_app, &open("s", Some("cat"), "me", "start")).unwrap();
+        wait_for(&old_events, |e| matches!(e, Event::PtyOpened { .. }));
+        let (app, events) = connected(&new);
+        write_frame(&mut &app, &open("s", None, "me", "attach")).unwrap();
+        wait_for(&events, |e| matches!(e, Event::PtyMissing { .. }));
+        // Nor is it ended by a close from another build.
+        write_frame(
+            &mut &app,
+            &Request::PtyClose {
+                session: "s".into(),
+                owner: "me".into(),
+            },
+        )
+        .unwrap();
+        std::thread::sleep(Duration::from_millis(500));
+        assert!(
+            old.sessions.lock().unwrap().contains_key("s"),
+            "ended in use"
+        );
+        end_sessions(&old, &["s".into()]);
+    }
+
+    #[test]
+    fn closing_a_session_ends_it_in_the_old_server() {
+        let dir = Sockets::new("close");
+        let (old, new) = (server_in(&dir.0, "old"), server_in(&dir.0, "new"));
+        let left = left_by_old_app(&old);
+        let (app, events) = connected(&new);
+        write_frame(&mut &app, &open("s", None, "me", "attach")).unwrap();
+        wait_for(&events, |e| matches!(e, Event::PtyElsewhere { .. }));
+        write_frame(
+            &mut &app,
+            &Request::PtyClose {
+                session: "s".into(),
+                owner: "me".into(),
+            },
+        )
+        .unwrap();
+        until("ended", || {
+            old.sessions.lock().unwrap().is_empty() && gone(left.pid)
+        });
+    }
+
+    #[test]
+    fn ending_a_session_for_another_build_ends_what_it_started() {
+        let dir = Sockets::new("end-tree");
+        let old = server_in(&dir.0, "old");
+        let (app, events) = connected(&old);
+        // What it started holds the terminal open, and shrugs off a hangup.
+        let command =
+            "sh -c '(trap \"\" HUP; exec sleep 30) & printf \"started %s.\" $!; exec cat'";
+        write_frame(&mut &app, &open("s", Some(command), "me", "start")).unwrap();
+        let mut output = Vec::new();
+        wait_for(&events, |e| {
+            if let Event::PtyOutput { bytes, .. } = e {
+                output.extend_from_slice(bytes);
+            }
+            has(&output, ".")
+        });
+        let text = String::from_utf8_lossy(&output);
+        let started: u32 = (text.split("started ").nth(1))
+            .and_then(|rest| rest.split('.').next())
+            .and_then(|pid| pid.parse().ok())
+            .unwrap_or_else(|| panic!("no pid in {text:?}"));
+        app.shutdown(std::net::Shutdown::Both).unwrap();
+        let session = old.sessions.lock().unwrap()["s"].clone();
+        until("detached", || {
+            session.state.lock().unwrap().attached.is_none()
+        });
+        let begun = Instant::now();
+        let ask = builds::Ask::End {
+            owner: "me".into(),
+            session: "s".into(),
+        };
+        let (answer, _) = builds::ask(&builds::socket(&dir.0, "old"), &ask).unwrap();
+        assert_eq!(builds::Status::of(&answer), builds::Status::Ended);
+        assert!(begun.elapsed() < tree::GRACE * 2, "{:?}", begun.elapsed());
+        until("all of it gone", || {
+            gone(session.pid) && gone(Some(started))
+        });
+    }
+
+    #[test]
+    fn a_session_ended_in_the_old_server_goes_missing() {
+        let dir = Sockets::new("ends");
+        let (old, new) = (server_in(&dir.0, "old"), server_in(&dir.0, "new"));
+        let left = left_by_old_app(&old);
+        let (app, events) = connected(&new);
+        write_frame(&mut &app, &open("s", None, "me", "attach")).unwrap();
+        wait_for(&events, |e| matches!(e, Event::PtyElsewhere { .. }));
+        // Its program ends there, as an agent quit.
+        left.input.send(vec![4]).unwrap();
+        wait_for(&events, |e| matches!(e, Event::PtyMissing { .. }));
+    }
+
+    #[test]
+    fn a_server_is_idle_only_with_no_client_and_no_session() {
+        let server = test_server();
+        let start = Instant::now();
+        assert!(server.idle_for(start + IDLE) >= IDLE);
+        server.clients.lock().unwrap().insert(1);
+        assert_eq!(server.idle_for(start + IDLE * 2), Duration::ZERO);
+        server.clients.lock().unwrap().remove(&1);
+        let later = start + IDLE * 2 + Duration::from_secs(5);
+        assert_eq!(server.idle_for(later), Duration::from_secs(5));
     }
 
     /// A client of `server` over a socket pair, as the app is: requests go
@@ -3590,6 +4123,8 @@ mod tests {
             cols: 80,
             rows: 24,
             attach_only: false,
+            owner: String::new(),
+            take_over: false,
         };
         write_frame(&mut app, &open).unwrap();
         for part in ["ri", "dge", "run", "ner\n"] {
@@ -3627,6 +4162,8 @@ mod tests {
             cols: 80,
             rows: 24,
             attach_only: false,
+            owner: String::new(),
+            take_over: false,
         };
         write_frame(&mut app, &open).unwrap();
         // Far more than the terminal's input buffer holds, in lines, with
@@ -3664,6 +4201,8 @@ mod tests {
             cols: 80,
             rows: 24,
             attach_only: false,
+            owner: String::new(),
+            take_over: false,
         };
         write_frame(app, &open).unwrap();
     }
@@ -3671,7 +4210,12 @@ mod tests {
     /// Asks for `sessions` to end, and waits for the answer that they have.
     fn end_and_wait(app: &mut UnixStream, events: &mpsc::Receiver<Event>, sessions: &[&str]) {
         let sessions = sessions.iter().map(|s| s.to_string()).collect();
-        write_frame(app, &Request::EndSessions { sessions, id: 7 }).unwrap();
+        let end = Request::EndSessions {
+            sessions,
+            owner: String::new(),
+            id: 7,
+        };
+        write_frame(app, &end).unwrap();
         let deadline = Instant::now() + Duration::from_secs(10);
         while let Some(left) = deadline.checked_duration_since(Instant::now()) {
             if let Ok(Event::SessionsEnded { id: 7 }) = events.recv_timeout(left) {

@@ -11,8 +11,10 @@
 # RIDGERUNNER_HOME, XDG_BIN_HOME and XDG_DATA_HOME move these. Deleting the
 # three removes it; the state is apart, in ~/.local/state/ridgerunner.
 #
-# An update that changes ridged starts a server of its own: runs' agents
-# resume their conversations in it, and their shells start afresh.
+# An update that changes ridged starts a server of its own. Runs' sessions
+# stay in the old one until restarted from the app, at a stopping place: an
+# agent then resumes its conversation in the new one, and a shell starts
+# afresh.
 set -eu
 
 [ "$(uname -s)" = Linux ] || { echo "install-from-source.sh: Linux only for now" >&2; exit 1; }

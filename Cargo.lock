@@ -1533,6 +1533,7 @@ dependencies = [
  "notify 8.2.2",
  "portable-pty",
  "proto",
+ "serde",
  "serde_json",
 ]
 
