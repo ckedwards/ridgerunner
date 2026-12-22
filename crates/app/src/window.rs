@@ -367,6 +367,22 @@ impl Root {
             }
         })
         .detach();
+        // A running command's time, in its output's header, moves on by the
+        // second while it's on screen.
+        cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor().timer(Duration::from_secs(1)).await;
+                let tick = |r: &mut Self, cx: &mut Context<Self>| {
+                    if r.command_on_screen_running() {
+                        cx.notify()
+                    }
+                };
+                if this.update(cx, tick).is_err() {
+                    return;
+                }
+            }
+        })
+        .detach();
         // Whether the shell on screen was left behind by its run.
         cx.spawn(async move |this, cx| {
             loop {

@@ -220,6 +220,7 @@ fn answer_key(event: &Event) -> Option<String> {
         Event::SessionCwd { session, .. } => format!("cwd {session}"),
         Event::ShellWorktree { session, path, .. } => format!("shell worktree {session}\0{path}"),
         Event::FileWritten { path, .. } => format!("write {path}"),
+        Event::FileCreated { path, .. } => format!("create {path}"),
         Event::PullRequest { path, .. } => format!("pr {path}"),
         Event::StackPullRequests { path, .. } => format!("stack prs {path}"),
         Event::DirListing { path, .. } => format!("ls {path}"),
@@ -675,6 +676,21 @@ impl Host {
         }
         let entry = self.asked.entry(key).or_insert((request, Vec::new()));
         entry.1.push(Box::new(then));
+    }
+
+    /// Makes a file that isn't there yet.
+    pub fn create_file(
+        &mut self,
+        path: String,
+        text: String,
+        then: impl FnOnce(Result<(), String>, &mut App) + 'static,
+    ) {
+        let key = format!("create {path}");
+        self.ask(key, Request::CreateFile { path, text }, move |event, cx| {
+            if let Event::FileCreated { result, .. } = event {
+                then(result, cx)
+            }
+        });
     }
 
     /// Writes a file over the one with digest `base`. Asked again on a new
@@ -1654,6 +1670,7 @@ impl Host {
             | Event::SessionCwd { .. }
             | Event::ShellWorktree { .. }
             | Event::FileWritten { .. }
+            | Event::FileCreated { .. }
             | Event::PullRequest { .. }
             | Event::StackPullRequests { .. }
             | Event::DirListing { .. }

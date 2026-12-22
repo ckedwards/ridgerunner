@@ -1020,6 +1020,10 @@ fn handle(
                 let _ = tx.send(Event::PullRequest { path, result });
             });
         }
+        Request::CreateFile { path, text } => {
+            let result = changes::create_file(&path, &text);
+            let _ = tx.send(Event::FileCreated { path, result });
+        }
         Request::WriteFile { path, text, base } => {
             let tx = tx.clone();
             std::thread::spawn(move || {

@@ -224,6 +224,21 @@ pub fn read_bytes(path: &str, unless: Option<u64>) -> Result<proto::FileBytes> {
 /// new connection, is saved. Written beside it and renamed over it, keeping
 /// its permissions, so a crash leaves the old file or the new one; through
 /// a link, the file it links to.
+/// Makes a file that isn't there yet; one that is is left as it is.
+pub fn create_file(path: &str, text: &str) -> std::result::Result<(), String> {
+    use std::io::Write;
+    let mut file = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(path)
+        .map_err(|e| match e.kind() {
+            std::io::ErrorKind::AlreadyExists => format!("{path} is there already"),
+            _ => format!("{path}: {e}"),
+        })?;
+    file.write_all(text.as_bytes())
+        .map_err(|e| format!("{path}: {e}"))
+}
+
 pub fn write_file(path: &str, text: &str, base: u64) -> std::result::Result<u64, WriteRefused> {
     let failed = |e: std::io::Error| WriteRefused::Failed(format!("{path}: {e}"));
     let target = std::fs::canonicalize(path).map_err(failed)?;
@@ -575,6 +590,20 @@ impl Tree {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_file_is_made_only_where_there_is_none() {
+        let dir = std::env::temp_dir().join(format!("create-file-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join(".ridgerunner.yaml");
+        let path = path.to_str().unwrap();
+        assert_eq!(create_file(path, "commands: {}\n"), Ok(()));
+        assert_eq!(std::fs::read_to_string(path).unwrap(), "commands: {}\n");
+        let again = create_file(path, "other").unwrap_err();
+        assert!(again.ends_with("is there already"), "{again}");
+        assert_eq!(std::fs::read_to_string(path).unwrap(), "commands: {}\n");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 
     #[test]
     fn name_status() {

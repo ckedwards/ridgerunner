@@ -166,6 +166,12 @@ pub enum Request {
     ReadFile {
         path: String,
     },
+    /// Make a file that isn't there yet, with `text` in it: refused if
+    /// there's one, its folder having to be there.
+    CreateFile {
+        path: String,
+        text: String,
+    },
     /// A file's bytes, to show it as an image: none if they still have
     /// digest `unless`, the image the app already shows.
     ReadBytes {
@@ -632,6 +638,11 @@ pub enum Event {
     FileWritten {
         path: String,
         result: Result<u64, WriteRefused>,
+    },
+    /// A [`Request::CreateFile`] done, or why not.
+    FileCreated {
+        path: String,
+        result: Result<(), String>,
     },
     /// The sessions of an [`Request::EndSessions`] have ended, and all
     /// they started.
