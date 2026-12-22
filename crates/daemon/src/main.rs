@@ -3864,8 +3864,10 @@ mod tests {
         session
     }
 
+    /// Exited, though maybe not reaped yet: a session ends once its
+    /// processes have exited, and the old server reaps its shell after.
     fn gone(pid: Option<u32>) -> bool {
-        unsafe { libc::kill(pid.unwrap() as libc::pid_t, 0) != 0 }
+        !tree::alive(pid.unwrap() as libc::pid_t)
     }
 
     #[test]
