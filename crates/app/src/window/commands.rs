@@ -1718,8 +1718,14 @@ impl Root {
             .is_some_and(|e| e.key == key);
         let dim = note.as_ref().is_some_and(|(_, _, dim)| *dim) && running.is_none();
         let (session, stop) = (running.clone(), running.clone());
+        let name = Clipped::new(name);
+        let (note, color) = match note {
+            Some((text, color, _)) => (Clipped::new(text), color),
+            None => (Clipped::new(""), t.muted),
+        };
         div()
             .id(id)
+            .tooltip(clipped::tooltip_of(vec![name.clone(), note.clone()]))
             .group("command-row")
             .h(px(26.))
             .flex_none()
@@ -1741,22 +1747,18 @@ impl Root {
             }))
             .child(play_mark(running.is_some(), t))
             .child(
-                div()
+                name.text()
                     .flex_none()
                     .max_w(relative(0.6))
-                    .truncate()
-                    .when(dim, |d| d.opacity(0.5))
-                    .child(name),
+                    .when(dim, |d| d.opacity(0.5)),
             )
             .child(ai_tag(t))
             .child(
-                div()
+                note.text()
                     .flex_1()
-                    .min_w_0()
-                    .truncate()
                     .text_size(px(12.))
-                    .when(dim, |d| d.opacity(0.5))
-                    .children(note.map(|(text, color, _)| div().text_color(color).child(text))),
+                    .text_color(color)
+                    .when(dim, |d| d.opacity(0.5)),
             )
             .children(failure.map(|e| failure_mark(e, t)))
             .children(stop.map(|stop| {
@@ -2013,7 +2015,11 @@ impl Root {
             }
             menu
         });
-        div().relative().child(select).children(menu)
+        // Deferred, so it paints over what comes after it in the popover.
+        div()
+            .relative()
+            .child(select)
+            .children(menu.map(|menu| gpui::deferred(menu).with_priority(1)))
     }
 
     /// Sync stack's steps so far, from its output: the plain step, the
@@ -2190,11 +2196,12 @@ impl Root {
                 (false, true) => "Its steps, from the agent's stream of events. ⌄ Its whole output",
                 (false, false) => "⌄ Its whole output",
             });
-        div()
+        let body = div()
             .id("sync-body")
             .flex_1()
             .min_h_0()
             .overflow_y_scroll()
+            .track_scroll(&run.commands.sync_scroll)
             .flex()
             .flex_col()
             .child(steps)
@@ -2202,7 +2209,15 @@ impl Root {
             .child(toggle)
             .when(raw, |d| {
                 d.child(div().flex_none().h(px(320.)).children(terminal))
-            })
+            });
+        div()
+            .relative()
+            .flex_1()
+            .min_h_0()
+            .flex()
+            .flex_col()
+            .child(body)
+            .child(Scrollbar::vertical(&run.commands.sync_scroll).id("sync-body-scrollbar"))
             .into_any_element()
     }
 

@@ -129,6 +129,9 @@ pub struct Panel {
     pub sync_text: Option<(String, String)>,
     /// Sync stack's whole output is shown under its steps.
     pub sync_raw: bool,
+    /// Where Sync stack's steps and card are scrolled to, for their
+    /// scrollbar.
+    pub sync_scroll: gpui::ScrollHandle,
     /// When the tab was last looked at, in seconds since the epoch: a
     /// failure since is marked on it.
     pub seen: u64,
