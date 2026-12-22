@@ -54,6 +54,7 @@ enum Step {
         /// None while they're listed.
         list: Option<Result<Vec<RunningContainer>, String>>,
         pick: usize,
+        scroll: ScrollHandle,
     },
     Folder(Folder),
 }
@@ -287,6 +288,7 @@ impl Root {
             host: host.clone(),
             list: None,
             pick: 0,
+            scroll: ScrollHandle::new(),
         };
         self.add_step(step, cx);
         let this = cx.entity().downgrade();
@@ -933,9 +935,9 @@ impl Root {
         let card = match &dialog.step {
             Step::Where { pick } => self.where_step(t, card, *pick, cx),
             Step::Host { field, pick, known } => self.host_step(t, card, field, *pick, known, cx),
-            Step::Container { list, pick, .. } => {
-                self.container_step(t, card, list.as_ref(), *pick, cx)
-            }
+            Step::Container {
+                list, pick, scroll, ..
+            } => self.container_step(t, card, list.as_ref(), *pick, scroll, cx),
             Step::Folder(folder) => self.folder_step(t, card, folder, cx),
         };
         let browser = match &dialog.step {
@@ -1071,6 +1073,7 @@ impl Root {
         card: Div,
         list: Option<&Result<Vec<RunningContainer>, String>>,
         pick: usize,
+        scroll: &ScrollHandle,
         cx: &mut Context<Self>,
     ) -> Div {
         let body = match list {
@@ -1087,6 +1090,7 @@ impl Root {
                 let mut rows = div()
                     .id("containers")
                     .max_h(px(300.))
+                    .track_scroll(scroll)
                     .overflow_y_scroll()
                     .flex()
                     .flex_col();
@@ -1107,7 +1111,11 @@ impl Root {
                             .child(small(t, container.engine.clone())),
                     );
                 }
-                rows.into_any_element()
+                div()
+                    .relative()
+                    .child(rows)
+                    .child(Scrollbar::vertical(scroll).id("containers-scrollbar"))
+                    .into_any_element()
             }
         };
         card.child(note(t, "Which container? Those running on this machine."))
