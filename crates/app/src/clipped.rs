@@ -1,7 +1,7 @@
 //! Text that may be cut off with "…", and its full value in a tooltip on
 //! hover, as macOS's expansion tooltips and Chrome's tabs show it. The
-//! tooltip comes only while the text is cut: one repeating text that's all
-//! there is noise. Whether it's cut is known from the layout: the text's
+//! tooltip comes only while the text is cut: one repeating what's on screen
+//! already is noise. Whether it's cut is known from the layout: the text's
 //! shaped width against its box's, after prepaint. See `docs/design.md`,
 //! "The look".
 
@@ -130,14 +130,14 @@ fn text_width(text: &str, window: &mut Window) -> f32 {
 /// Whether text `text` wide is cut off in a box `room` wide. A box sized to
 /// its text is as wide as the text rounded up, so any width over the box's
 /// is cut; the slack is for floating point, not for guessing.
-pub fn cut_off(text: f32, room: f32) -> bool {
+fn cut_off(text: f32, room: f32) -> bool {
     text > room + 0.01
 }
 
 /// `text` with a place to break after each `/`, `-` and `_` within it, so a
 /// path or branch name too long for a tooltip's line wraps between its parts
 /// rather than in the middle of one. The breaks are zero-width spaces.
-pub fn break_points(text: &str) -> String {
+fn break_points(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     let mut chars = text.chars().peekable();
     while let Some(c) = chars.next() {
@@ -163,7 +163,7 @@ mod tests {
     impl Render for Texts {
         fn render(&mut self, _: &mut Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
             let [own, narrow, wide] = &self.0;
-            let row = |w: f32| div().w(px(w)).flex().text_size(px(12.5));
+            let row = |w: f32| div().w(px(w)).h(px(20.)).flex().text_size(px(12.5));
             div()
                 .flex()
                 .flex_col()
@@ -173,7 +173,10 @@ mod tests {
         }
     }
 
-    fn laid_out(cx: &mut gpui::TestAppContext, texts: [&str; 3]) -> [Clipped; 3] {
+    fn window<'a>(
+        cx: &'a mut gpui::TestAppContext,
+        texts: [&str; 3],
+    ) -> ([Clipped; 3], &'a mut gpui::VisualTestContext) {
         cx.update(gpui_kit::init);
         let texts = texts.map(Clipped::new);
         let shown = texts.clone();
@@ -183,7 +186,54 @@ mod tests {
         });
         cx.simulate_resize(gpui::size(px(900.), px(600.)));
         cx.run_until_parked();
-        texts
+        (texts, cx)
+    }
+
+    fn laid_out(cx: &mut gpui::TestAppContext, texts: [&str; 3]) -> [Clipped; 3] {
+        window(cx, texts).0
+    }
+
+    /// The box painted over the window once the mouse has rested on the
+    /// row `row` long enough for a tooltip, if any: the widest quad that
+    /// wasn't there before, in pixels.
+    fn tooltip_after_hovering(
+        row: f32,
+        cx: &mut gpui::VisualTestContext,
+    ) -> Option<gpui::Size<f32>> {
+        let quads = |cx: &mut gpui::VisualTestContext| cx.update(|w, _| w.painted_quads());
+        let before: Vec<_> = quads(cx).iter().map(|q| q.bounds).collect();
+        cx.simulate_mouse_move(
+            gpui::point(px(60.), px(row * 20. + 10.)),
+            None,
+            Default::default(),
+        );
+        cx.executor()
+            .advance_clock(std::time::Duration::from_secs(1));
+        cx.run_until_parked();
+        let scale = cx.update(|w, _| w.scale_factor());
+        quads(cx)
+            .into_iter()
+            .filter(|q| !before.contains(&q.bounds))
+            .map(|q| q.bounds.size)
+            .max_by(|a, b| a.width.0.total_cmp(&b.width.0))
+            .map(|size| gpui::size(size.width.0 / scale, size.height.0 / scale))
+    }
+
+    #[gpui::test]
+    fn hovering_cut_text_shows_it_whole_and_wrapped(cx: &mut gpui::TestAppContext) {
+        let longer = format!("{LONG}, {LONG}");
+        let ([_, narrow, _], cx) = window(cx, ["fits", &longer, "fits"]);
+        assert!(narrow.cut.get());
+        let tooltip = tooltip_after_hovering(1., cx).expect("a tooltip");
+        assert!(tooltip.width <= TOOLTIP_MAX, "{tooltip:?}");
+        assert!(tooltip.height > 30., "long text wraps: {tooltip:?}");
+    }
+
+    #[gpui::test]
+    fn hovering_text_that_fits_shows_nothing(cx: &mut gpui::TestAppContext) {
+        let ([own, ..], cx) = window(cx, [LONG, "short", "short"]);
+        assert!(!own.cut.get());
+        assert_eq!(tooltip_after_hovering(0., cx), None);
     }
 
     #[gpui::test]
