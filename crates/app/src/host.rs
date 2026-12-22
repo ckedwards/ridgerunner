@@ -237,6 +237,8 @@ fn answer_key(event: &Event) -> Option<String> {
             conversation,
             ..
         } => format!("model {agent} {conversation}"),
+        Event::FailedChecks { path, .. } => format!("failed checks {path}"),
+        Event::ReviewThreads { path, url, .. } => format!("threads {path} {url}"),
         _ => return None,
     })
 }
@@ -432,6 +434,40 @@ impl Host {
                 then(result, cx)
             }
         });
+    }
+
+    /// The failing checks of the pull request at `path`, with their logs'
+    /// last lines.
+    pub fn failed_checks(
+        &mut self,
+        path: String,
+        then: impl FnOnce(Result<Vec<proto::FailedCheck>, String>, &mut App) + 'static,
+    ) {
+        let key = format!("failed checks {path}");
+        self.ask(key, Request::FailedChecks { path }, move |event, cx| {
+            if let Event::FailedChecks { result, .. } = event {
+                then(result, cx)
+            }
+        });
+    }
+
+    /// How many review threads of the pull request at `url` aren't resolved.
+    pub fn review_threads(
+        &mut self,
+        path: String,
+        url: String,
+        then: impl FnOnce(Result<u32, String>, &mut App) + 'static,
+    ) {
+        let key = format!("threads {path} {url}");
+        self.ask(
+            key,
+            Request::ReviewThreads { path, url },
+            move |event, cx| {
+                if let Event::ReviewThreads { result, .. } = event {
+                    then(result, cx)
+                }
+            },
+        );
     }
 
     /// The model an agent has in a conversation here.
@@ -1728,7 +1764,9 @@ impl Host {
             | Event::CommandOutput { .. }
             | Event::FreePort { .. }
             | Event::SyncState { .. }
-            | Event::AgentModel { .. }) => {
+            | Event::AgentModel { .. }
+            | Event::FailedChecks { .. }
+            | Event::ReviewThreads { .. }) => {
                 let key = answer_key(&event).unwrap();
                 if let Some((_, waiting)) = self.asked.remove(&key) {
                     let mut waiting = waiting.into_iter();

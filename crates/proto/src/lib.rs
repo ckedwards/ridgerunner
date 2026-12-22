@@ -326,7 +326,35 @@ pub enum Request {
         agent: String,
         conversation: String,
     },
+    /// The failing checks of the pull request of the branch checked out at
+    /// `path`, with the last lines of their logs, for Fix CI.
+    FailedChecks {
+        path: String,
+    },
+    /// How many review threads of the pull request at `url` aren't
+    /// resolved, asked in the worktree at `path`, for Address review
+    /// comments.
+    ReviewThreads {
+        path: String,
+        url: String,
+    },
 }
+
+/// A failing check, as [`Request::FailedChecks`] found it.
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
+pub struct FailedCheck {
+    pub name: String,
+    /// Its workflow, for a GitHub Actions job: `CI`.
+    pub workflow: String,
+    /// Its page.
+    pub link: String,
+    /// The last lines of its failed steps' logs, without their timestamps;
+    /// empty for a check that isn't an Actions job, or whose log didn't read.
+    pub log: String,
+}
+
+/// The lines of a failing job's log [`Request::FailedChecks`] keeps.
+pub const LOG_LINES: usize = 200;
 
 /// What [`Request::SyncState`] found.
 #[derive(Serialize, Deserialize, Debug, Clone, Default, PartialEq, Eq)]
@@ -761,6 +789,15 @@ pub enum Event {
         agent: String,
         conversation: String,
         model: Option<String>,
+    },
+    FailedChecks {
+        path: String,
+        result: Result<Vec<FailedCheck>, String>,
+    },
+    ReviewThreads {
+        path: String,
+        url: String,
+        result: Result<u32, String>,
     },
     PtyOutput {
         session: String,

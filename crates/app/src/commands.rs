@@ -132,6 +132,14 @@ pub struct Panel {
     /// Where Sync stack's steps and card are scrolled to, for their
     /// scrollbar.
     pub sync_scroll: gpui::ScrollHandle,
+    /// Fix CI's or Address review comments' options, open in a popover
+    /// under its row.
+    pub fix: Option<crate::fixes::Options>,
+    /// The pull request's failing checks with their logs, asked as Fix CI's
+    /// options open.
+    pub failed_checks: Option<Result<Vec<proto::FailedCheck>, String>>,
+    /// How many of the pull request's review threads aren't resolved.
+    pub threads: Option<u32>,
     /// When the tab was last looked at, in seconds since the epoch: a
     /// failure since is marked on it.
     pub seen: u64,

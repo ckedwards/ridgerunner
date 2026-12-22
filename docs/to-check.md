@@ -1177,3 +1177,29 @@ stack`; the clicks are untried.
 - [ ] **With rerere on,** a conflict git resolves from a past resolution still stops the
       rebase with no files listed, and the agent goes on.
 - [ ] **Offline,** the fetch fails and it says so in a red card, changing nothing.
+
+## Fix CI and Address review comments
+
+Seen in the app on #45, with no checks failing and no threads open; the messages, the
+separate agent's script and `ridged`'s parsing of `gh` were tested, and the clicks are
+untried.
+
+- [ ] **The rows:** "Fix CI" with "1 check failing on #48" in red while its checks fail, else
+      dimmed with "Checks pass on #48"; "Address review comments" with "3 unresolved on #48"
+      in yellow while threads are open, else dimmed with "No unresolved comments"; with no
+      open pull request both are dimmed and say so; `hide:` takes `builtin:ci` and
+      `builtin:review`.
+- [ ] **Their options** open in a popover under the row: Fix CI lists the failing checks,
+      saying which have no log; Address review comments gives "3 unresolved threads on #48 ·
+      read them on GitHub ↗", which opens the pull request in a page tab. "Who takes them":
+      the run's agent, or a separate agent, with a model menu; Cancel, or a click beside it,
+      closes it.
+- [ ] **Send to Claude** sends the run's agent the message, with each failing log's last 200
+      lines for Fix CI, or the `gh api graphql` line to read the threads, and shows its tab;
+      it addresses them without replying or resolving.
+- [ ] **A separate agent** (Start) runs as a command with the chosen model, its steps shown;
+      it can edit, commit and push, and read the logs and threads with `gh`; what else it
+      runs, as a build or tests, is what your own settings for Claude or Copilot allow. Done,
+      ↻ Again reopens the options.
+- [ ] **The count follows GitHub:** resolving a thread there lowers it once the pull request
+      is asked again.

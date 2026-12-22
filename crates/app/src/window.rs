@@ -942,6 +942,7 @@ impl Root {
                                 waiting: false,
                             };
                             ws.pull_requests.insert(path.clone(), entry);
+                            root.pull_request_known(ws_id, &path, cx);
                             if let (Some(old), Some(new)) = (last_page, page)
                                 && old != new
                             {

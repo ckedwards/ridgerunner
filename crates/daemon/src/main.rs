@@ -23,6 +23,7 @@ mod builds;
 mod changes;
 mod commands;
 mod mcp;
+mod pull;
 mod sync;
 mod tree;
 
@@ -972,6 +973,20 @@ fn handle(
                     conversation,
                     model,
                 });
+            });
+        }
+        Request::FailedChecks { path } => {
+            let tx = tx.clone();
+            std::thread::spawn(move || {
+                let result = pull::failed_checks(&path);
+                let _ = tx.send(Event::FailedChecks { path, result });
+            });
+        }
+        Request::ReviewThreads { path, url } => {
+            let tx = tx.clone();
+            std::thread::spawn(move || {
+                let result = pull::review_threads(&path, &url);
+                let _ = tx.send(Event::ReviewThreads { path, url, result });
             });
         }
         Request::FreePort { port, next } => {
