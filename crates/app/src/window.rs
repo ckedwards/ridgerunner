@@ -54,6 +54,7 @@ use gpui::{
     relative, svg,
 };
 use gpui_kit::component::input::{IndentInline, InputState, MoveDown, MoveLeft, MoveRight, MoveUp};
+use gpui_kit::component::scroll::Scrollbar;
 use proto::{AgentState, Container, Place};
 use std::{
     cell::Cell,
@@ -79,6 +80,7 @@ pub struct Root {
     active: usize,
     /// The overview tab is open, rather than the active workspace.
     overview: bool,
+    overview_scroll: ScrollHandle,
     agent_open: bool,
     /// The agent fills the run, its tabs hidden, rather than being a
     /// sidebar.
@@ -244,7 +246,11 @@ struct NewRun {
     fetch: new_run::Fetch,
     /// The new branch's name.
     name: Field,
+    /// Where the setup's list is scrolled.
+    bases_scroll: ScrollHandle,
     error: Option<String>,
+    /// Where a long error is scrolled, on either page: only one shows.
+    error_scroll: ScrollHandle,
     busy: bool,
     credentials: Option<Credentials>,
     /// The second page's option with the keys: the SSH agent or `gh`.
@@ -342,6 +348,7 @@ impl Root {
             workspaces: Vec::new(),
             active: 0,
             overview: false,
+            overview_scroll: ScrollHandle::new(),
             agent_open: state.agent != AgentPane::Collapsed,
             agent_wide: state.agent == AgentPane::Wide,
             focus: cx.focus_handle(),
@@ -1861,7 +1868,9 @@ impl Root {
                 name.chars()
                     .all(|c| c.is_alphanumeric() || "-_./".contains(c))
             }),
+            bases_scroll: ScrollHandle::new(),
             error: None,
+            error_scroll: ScrollHandle::new(),
             busy: false,
             credentials: None,
             pick: 0,
@@ -3232,6 +3241,7 @@ impl Root {
         let mut page = div()
             .id("overview-page")
             .size_full()
+            .track_scroll(&self.overview_scroll)
             .overflow_y_scroll()
             .flex()
             .flex_col()
@@ -3298,7 +3308,12 @@ impl Root {
                     .child(list),
             );
         }
-        div().flex_1().min_h_0().child(page)
+        div()
+            .relative()
+            .flex_1()
+            .min_h_0()
+            .child(page)
+            .child(Scrollbar::vertical(&self.overview_scroll).id("overview-scrollbar"))
     }
 }
 
@@ -3403,6 +3418,7 @@ impl Root {
             let mut list = div()
                 .id("bases")
                 .max_h(px(150.))
+                .track_scroll(&dialog.bases_scroll)
                 .overflow_y_scroll()
                 .flex()
                 .flex_col()
@@ -3453,6 +3469,10 @@ impl Root {
                 (Setup::Branch, _) => "Branch".into(),
                 _ => "Worktree".into(),
             };
+            let list = div()
+                .relative()
+                .child(list)
+                .child(Scrollbar::vertical(&dialog.bases_scroll).id("bases-scrollbar"));
             card = card.child(label(heading)).child(list);
             if dialog.setup == Setup::NewBranch {
                 card = card
@@ -3472,12 +3492,18 @@ impl Root {
         if let Some(error) = &dialog.error {
             card = card.child(
                 div()
-                    .id("run-error")
-                    .max_h(px(160.))
-                    .overflow_y_scroll()
-                    .text_color(t.error)
-                    .text_size(px(12.))
-                    .child(error.clone()),
+                    .relative()
+                    .child(
+                        div()
+                            .id("run-error")
+                            .max_h(px(160.))
+                            .track_scroll(&dialog.error_scroll)
+                            .overflow_y_scroll()
+                            .text_color(t.error)
+                            .text_size(px(12.))
+                            .child(error.clone()),
+                    )
+                    .child(Scrollbar::vertical(&dialog.error_scroll).id("run-error-scrollbar")),
             );
         }
         card =
@@ -3604,12 +3630,20 @@ impl Root {
         if let Some(error) = &dialog.error {
             card = card.child(
                 div()
-                    .id("container-error")
-                    .max_h(px(160.))
-                    .overflow_y_scroll()
-                    .text_color(t.error)
-                    .text_size(px(12.))
-                    .child(error.clone()),
+                    .relative()
+                    .child(
+                        div()
+                            .id("container-error")
+                            .max_h(px(160.))
+                            .track_scroll(&dialog.error_scroll)
+                            .overflow_y_scroll()
+                            .text_color(t.error)
+                            .text_size(px(12.))
+                            .child(error.clone()),
+                    )
+                    .child(
+                        Scrollbar::vertical(&dialog.error_scroll).id("container-error-scrollbar"),
+                    ),
             );
         }
         card = card.child(

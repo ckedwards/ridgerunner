@@ -13,7 +13,7 @@ use crate::state;
 use crate::theme::Theme;
 use gpui::{
     App, ClickEvent, Context, DragMoveEvent, Entity, FocusHandle, FontWeight, KeyDownEvent,
-    MouseButton, MouseDownEvent, Pixels, Point, ScrollStrategy, SharedString,
+    MouseButton, MouseDownEvent, Pixels, Point, ScrollHandle, ScrollStrategy, SharedString,
     UniformListScrollHandle, Window, anchored, deferred, div, prelude::*, px, uniform_list,
 };
 use gpui_kit::component::scroll::Scrollbar;
@@ -55,6 +55,7 @@ pub struct ChangesView {
     diff: Option<Result<Vec<DiffLine>, String>>,
     pub focus: FocusHandle,
     tree_scroll: UniformListScrollHandle,
+    open_scroll: ScrollHandle,
     diff_scroll: UniformListScrollHandle,
     /// A look is under way; `again` asks for another after it, as the
     /// worktree changed meanwhile.
@@ -132,6 +133,7 @@ impl ChangesView {
             diff: None,
             focus: cx.focus_handle(),
             tree_scroll: UniformListScrollHandle::new(),
+            open_scroll: ScrollHandle::new(),
             diff_scroll: UniformListScrollHandle::new(),
             looking: false,
             again: false,
@@ -1274,15 +1276,22 @@ impl Render for ChangesView {
                 cx.listener(|v, _, window, cx| window.focus(&v.focus, cx)),
             )
         };
-        let tree = div().id("tree").flex_1().min_h_0().py(px(4.)).child(
-            uniform_list(
-                "tree",
-                self.rows.len(),
-                cx.processor(|v, range, _, cx| v.tree_rows(range, cx)),
+        let tree = div()
+            .id("tree")
+            .relative()
+            .flex_1()
+            .min_h_0()
+            .py(px(4.))
+            .child(
+                uniform_list(
+                    "tree",
+                    self.rows.len(),
+                    cx.processor(|v, range, _, cx| v.tree_rows(range, cx)),
+                )
+                .track_scroll(&self.tree_scroll)
+                .size_full(),
             )
-            .track_scroll(&self.tree_scroll)
-            .size_full(),
-        );
+            .child(Scrollbar::vertical(&self.tree_scroll).id("tree-scrollbar"));
         let sizes = Sizes::get(cx);
         let both = !self.tree_folded && !self.open_folded;
         let open_header = section_header(&t, "open-fold", "Open", self.open_folded)
@@ -1309,6 +1318,7 @@ impl Render for ChangesView {
                 None => d.max_h(px(ROW * 7. + 8.)),
             })
             .when(self.tree_folded, |d| d.flex_1().min_h_0())
+            .track_scroll(&self.open_scroll)
             .overflow_y_scroll()
             .py(px(4.))
             .flex()
@@ -1353,7 +1363,13 @@ impl Render for ChangesView {
                 d.child(self.mode_rows(&t, cx)).child(tree)
             })
             .child(open_header)
-            .when(!self.open_folded, |d| d.child(open_list))
+            // The list's scrollbar is the panel's, beside it rather than in
+            // a box around it, which would take its height in place of the
+            // panel's: it's drawn over the list's bounds all the same.
+            .when(!self.open_folded, |d| {
+                d.child(open_list)
+                    .child(Scrollbar::vertical(&self.open_scroll).id("open-files-scrollbar"))
+            })
             // Last, so it's over the rows.
             .child(split::handle("tree-edge", TreeEdge, true, &t).right_0());
         div()

@@ -15,14 +15,15 @@ use crate::state;
 use crate::theme::Theme;
 use browser::{Engine, PageEvent, PageView};
 use gpui::{
-    AnyWindowHandle, App, Context, Entity, FocusHandle, Focusable, KeyBinding, Window, actions,
-    div, prelude::*, px, uniform_list,
+    AnyWindowHandle, App, Context, Entity, FocusHandle, Focusable, KeyBinding, ScrollHandle,
+    UniformListScrollHandle, Window, actions, div, prelude::*, px, uniform_list,
 };
 use gpui_kit::component::highlighter::SyntaxHighlighter;
 use gpui_kit::component::input::{
     Editor, EditorState, GutterColumn, GutterDecoration, GutterDecorationCollection, InputEvent,
     InputHitArea, Position, ReplaceAll, ReplaceNext, Rope, RopeExt, TabSize,
 };
+use gpui_kit::component::scroll::Scrollbar;
 use proto::{FileText, WriteRefused};
 use std::sync::Arc;
 
@@ -70,6 +71,8 @@ pub struct FileView {
     picture: Option<Picture>,
     /// An image shown at its own size, scrolled, rather than fitted.
     actual_size: bool,
+    /// Where the picture at its own size is scrolled.
+    picture_scroll: ScrollHandle,
     /// The rendered markdown, while shown, and the engine it is a page in.
     page: Option<Entity<PageView>>,
     engine: Entity<Engine>,
@@ -92,6 +95,7 @@ pub struct FileView {
     save_again: bool,
     /// The buffer against the file on disk, while shown.
     diff: Option<Vec<(char, String)>>,
+    diff_scroll: UniformListScrollHandle,
     /// The last save's trouble.
     message: Option<String>,
     /// What its unsaved edits are kept under, across a quit.
@@ -272,6 +276,7 @@ impl FileView {
             format,
             picture: None,
             actual_size: false,
+            picture_scroll: ScrollHandle::new(),
             page: None,
             engine,
             folder,
@@ -284,6 +289,7 @@ impl FileView {
             saving: None,
             save_again: false,
             diff: None,
+            diff_scroll: UniformListScrollHandle::new(),
             message: None,
             key,
             keeping: None,
@@ -434,24 +440,37 @@ impl FileView {
             .on_click(toggle);
         match self.actual_size {
             // Centered while it's smaller than the tab, scrolled once larger.
-            true => area
-                .overflow_scroll()
+            true => div()
+                .relative()
+                .flex_1()
+                .min_h_0()
+                .flex()
+                .flex_col()
                 .child(
-                    div()
-                        .min_w_full()
-                        .min_h_full()
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .p(px(12.))
+                    area.track_scroll(&self.picture_scroll)
+                        .overflow_scroll()
                         .child(
                             div()
-                                .relative()
-                                .flex_none()
-                                .children(decoded.map(|_| checks(None).absolute().size_full()))
-                                .child(image),
+                                .min_w_full()
+                                .min_h_full()
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .p(px(12.))
+                                .child(
+                                    div()
+                                        .relative()
+                                        .flex_none()
+                                        .children(
+                                            decoded.map(|_| checks(None).absolute().size_full()),
+                                        )
+                                        .child(image),
+                                ),
                         ),
                 )
+                // Beside the picture rather than in it, so a click on it
+                // doesn't fit the picture again.
+                .child(Scrollbar::new(&self.picture_scroll).id("picture-scrollbar"))
                 .into_any_element(),
             false => area
                 .p(px(12.))
@@ -1149,6 +1168,7 @@ impl Render for FileView {
             (Some(rows), _) => {
                 let rows = rows.clone();
                 div()
+                    .relative()
                     .flex_1()
                     .min_h_0()
                     .flex()
@@ -1188,8 +1208,10 @@ impl Render for FileView {
                                     .collect()
                             }),
                         )
+                        .track_scroll(&self.diff_scroll)
                         .flex_1(),
                     )
+                    .child(Scrollbar::vertical(&self.diff_scroll).id("conflict-scrollbar"))
                     .into_any_element()
             }
             (None, _) if picture.is_some() => picture.unwrap(),
