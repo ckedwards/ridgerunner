@@ -352,6 +352,11 @@ struct Session {
     /// Its shell's, or the program's it became: the terminal's foreground
     /// process while the shell is at its prompt.
     pid: Option<u32>,
+    /// What the shell left in its session when it exited, such as a job
+    /// started with `&`, found before the shell was reaped; None while it
+    /// runs. Once reaped, its pid may be another process's. Held while the
+    /// session is ended, so the shell isn't reaped meanwhile.
+    left: Mutex<Option<Vec<(libc::pid_t, u64)>>>,
     state: Mutex<SessionState>,
 }
 
@@ -1558,6 +1563,7 @@ fn pty_open(
     let session = Arc::new(Session {
         input,
         pid: child.process_id(),
+        left: Mutex::new(None),
         master: Mutex::new(pty.master),
         state: Mutex::new(SessionState {
             replay: VecDeque::new(),
@@ -1582,6 +1588,20 @@ fn pty_open(
         conversation: None,
     });
 
+    // The shell is reaped as soon as it exits, though a job it left may
+    // hold the terminal, and the session, open for days.
+    let waiter = {
+        let session = session.clone();
+        std::thread::spawn(move || {
+            if let Some(pid) = child.process_id()
+                && wait_exited(pid)
+            {
+                *session.left.lock().unwrap() = Some(tree::in_session(pid as libc::pid_t));
+            }
+            child.wait().ok().map(|status| status.exit_code())
+        })
+    };
+
     let server = server.clone();
     let name = name.to_string();
     std::thread::spawn(move || {
@@ -1604,7 +1624,9 @@ fn pty_open(
                 }
             }
         }
-        let code = child.wait().ok().map(|status| status.exit_code());
+        // The session ends at EOF, when the last process holding the
+        // terminal lets it go, with its shell's exit code.
+        let code = waiter.join().ok().flatten();
         // Only this one: a closed session's name may name a new one by now.
         {
             let mut sessions = server.sessions.lock().unwrap();
@@ -1631,18 +1653,54 @@ fn pty_open(
 /// name, as when the agent is switched, is a new one rather than the one
 /// dying.
 fn end_sessions(server: &Server, names: &[String]) {
-    let leaders: Vec<libc::pid_t> = {
+    let ended: Vec<Arc<Session>> = {
         let mut sessions = server.sessions.lock().unwrap();
         (names.iter())
             .filter_map(|name| sessions.remove(name))
-            .filter_map(|s| {
-                s.state.lock().unwrap().attached = None;
-                s.pid
-            })
-            .map(|pid| pid as libc::pid_t)
+            .inspect(|s| s.state.lock().unwrap().attached = None)
             .collect()
     };
-    tree::end(&leaders, tree::GRACE);
+    end_all(&ended);
+}
+
+/// Ends `sessions` and everything they started, as in [`tree::end`]: from
+/// each one's shell while it runs, else from what it left in its session.
+fn end_all(sessions: &[Arc<Session>]) {
+    // Held throughout, so no shell is reaped meanwhile: its pid stays its own.
+    let shells: Vec<_> = (sessions.iter())
+        .map(|s| (s.pid, s.left.lock().unwrap()))
+        .collect();
+    let (mut leaders, mut left) = (Vec::new(), Vec::new());
+    for (pid, shell) in &shells {
+        match shell.as_deref() {
+            None => leaders.extend(pid.map(|pid| pid as libc::pid_t)),
+            Some(processes) => left.extend_from_slice(processes),
+        }
+    }
+    tree::end(&leaders, &left, tree::GRACE);
+}
+
+/// Waits for a child to exit, without reaping it, so its pid can't name
+/// another process yet. False if it can't be waited for so.
+fn wait_exited(pid: u32) -> bool {
+    let mut info = std::mem::MaybeUninit::<libc::siginfo_t>::zeroed();
+    loop {
+        // SAFETY: info is a siginfo_t for waitid to fill.
+        let result = unsafe {
+            libc::waitid(
+                libc::P_PID,
+                pid as libc::id_t,
+                info.as_mut_ptr(),
+                libc::WEXITED | libc::WNOWAIT,
+            )
+        };
+        if result == 0 {
+            return true;
+        }
+        if std::io::Error::last_os_error().kind() != std::io::ErrorKind::Interrupted {
+            return false;
+        }
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -1724,9 +1782,7 @@ fn end(server: &Server, owner: &str, name: &str) -> builds::Answer {
             sessions.remove(name);
         }
     }
-    if let Some(pid) = session.pid {
-        tree::end(&[pid as libc::pid_t], tree::GRACE);
-    }
+    end_all(&[session]);
     builds::Answer::status(builds::Status::Ended)
 }
 
@@ -4603,5 +4659,75 @@ done
         write_frame(&mut app, &Request::Watch { path, all: false }).unwrap();
         watching(&events);
         assert!(open_now().0 > before.0, "not watched again");
+    }
+
+    /// A process's state and parent, from `/proc/<pid>/stat`.
+    #[cfg(target_os = "linux")]
+    fn state_and_parent(pid: u32) -> Option<(char, u32)> {
+        let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+        // After the command's name, which may hold spaces and parentheses.
+        let mut fields = stat[stat.rfind(')')? + 1..].split_whitespace();
+        let state = fields.next()?.chars().next()?;
+        let parent = fields.next()?.parse().ok()?;
+        Some((state, parent))
+    }
+
+    /// The shell is reaped as soon as it exits, and the job it left is
+    /// still ended with its session.
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn a_shell_that_exits_is_reaped_while_its_job_holds_the_terminal() {
+        let server = test_server();
+        let (mut app, events) = connected(&server);
+        // The job ignores the hangup the shell's exit sends, and keeps the
+        // terminal open, as `sleep 1000 &` at a prompt does.
+        let open = Request::PtyOpen {
+            session: "left".into(),
+            cwd: vec!["/".into()],
+            command: Some(r#"sh -c "trap '' HUP; sleep 30 & exit 0""#.into()),
+            env: Vec::new(),
+            term: "xterm-256color".into(),
+            cols: 80,
+            rows: 24,
+            attach_only: false,
+            owner: String::new(),
+            take_over: false,
+        };
+        write_frame(&mut app, &open).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while let Some(left) = deadline.checked_duration_since(Instant::now()) {
+            if let Ok(Event::PtyOpened { .. }) = events.recv_timeout(left) {
+                break;
+            }
+        }
+        let shell = (server.sessions.lock().unwrap().get("left"))
+            .and_then(|s| s.pid)
+            .unwrap();
+        let ours = std::process::id();
+        let zombie = || state_and_parent(shell) == Some(('Z', ours));
+        let wait = |done: &dyn Fn() -> bool, secs| {
+            let deadline = Instant::now() + Duration::from_secs(secs);
+            while !done() && Instant::now() < deadline {
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            done()
+        };
+        // Exited, reaped or not, after a login shell's profile.
+        let exited = wait(&|| zombie() || state_and_parent(shell).is_none(), 10);
+        let reaped = wait(&|| !zombie(), 2);
+        // The job, still in the shell's session, which pins its pid.
+        let job = tree::in_session(shell as libc::pid_t);
+        end_sessions(&server, &["left".into()]);
+        let ended = job.iter().all(|&(pid, _)| !tree::alive(pid));
+        for &(pid, _) in &job {
+            if tree::alive(pid) {
+                // SAFETY: a signal to the job this test started.
+                unsafe { libc::kill(pid, libc::SIGKILL) };
+            }
+        }
+        assert!(exited, "the shell, {shell}, didn't exit");
+        assert!(reaped, "the shell, {shell}, is left a zombie");
+        assert!(!job.is_empty(), "the shell left no job");
+        assert!(ended, "the job outlived its session");
     }
 }

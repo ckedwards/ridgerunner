@@ -38,29 +38,38 @@ pub(crate) struct Process {
     zombie: bool,
 }
 
-/// Ends the sessions led by `leaders` and everything they started: stops
-/// them all, so nothing new is started meanwhile, then sends SIGHUP and
-/// SIGTERM and lets them go on, and SIGKILL after `grace` to what's left.
-/// Returns once all of it has exited, or about a second after SIGKILL to
-/// what wouldn't, such as a process stuck on a dead mount.
-pub(crate) fn end(leaders: &[pid_t], grace: Duration) {
-    if leaders.is_empty() {
+/// Ends the sessions led by `leaders` and everything they started, and the
+/// processes `left` and what they started: stops them all, so nothing new is
+/// started meanwhile, then sends SIGHUP and SIGTERM and lets them go on, and
+/// SIGKILL after `grace` to what's left. Returns once all of it has exited,
+/// or about a second after SIGKILL to what wouldn't, such as a process stuck
+/// on a dead mount.
+///
+/// `left` is a session whose leader has been reaped, as [`in_session`] found
+/// it: by pid and start time, as the leader's pid may be another process's.
+pub(crate) fn end(leaders: &[pid_t], left: &[(pid_t, u64)], grace: Duration) {
+    if leaders.is_empty() && left.is_empty() {
         return;
     }
-    let mut members = HashMap::new();
+    let mut members: HashMap<pid_t, u64> = left.iter().copied().collect();
     // Stopped, it can't start anything more: look again until nothing new
     // has been started since the last look. The leaders and their sessions
     // count only in the first look: once a leader is reaped, its pid may be
     // another process's. Whatever joins a session later is started by one of
     // its members, and so is a member's child.
     let mut from = leaders;
-    for _ in 0..50 {
+    for look in 0..50 {
         let new = gather(from, &mut members, &processes());
         from = &[];
-        if new.is_empty() {
+        // The first look stops what was left too, as still there.
+        let stop = match look {
+            0 => members.keys().copied().collect(),
+            _ => new,
+        };
+        if stop.is_empty() {
             break;
         }
-        signal(&new, libc::SIGSTOP);
+        signal(&stop, libc::SIGSTOP);
     }
     let all: Vec<pid_t> = members.keys().copied().collect();
     for sig in [libc::SIGHUP, libc::SIGTERM, libc::SIGCONT] {
@@ -90,6 +99,16 @@ pub(crate) fn end(leaders: &[pid_t], grace: Duration) {
         }
         std::thread::sleep(POLL);
     }
+}
+
+/// What's in the session `leader` led, and hasn't exited, by pid and start
+/// time, for [`end`] once the leader is reaped. Asked while the leader is
+/// unreaped, so its pid is still its own and names its session.
+pub(crate) fn in_session(leader: pid_t) -> Vec<(pid_t, u64)> {
+    (processes().iter())
+        .filter(|p| p.sid == leader && !p.zombie)
+        .map(|p| (p.pid, p.start))
+        .collect()
 }
 
 /// Brings `members` up to date with `table`, by pid with the time each
