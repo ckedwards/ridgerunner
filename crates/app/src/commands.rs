@@ -115,6 +115,10 @@ pub struct Panel {
     pub seen: u64,
     /// The ▾ list of earlier ones is open.
     pub menu: bool,
+    /// Where the list of commands is scrolled to, for its scrollbar.
+    pub list_scroll: gpui::ScrollHandle,
+    /// Where the ▾ list is scrolled to, for its scrollbar.
+    pub menu_scroll: gpui::ScrollHandle,
     /// Its commands asked of `ridged` since the run was opened.
     pub loaded: bool,
     /// Its list read, and its worktree watched for changes to it.

@@ -5,9 +5,11 @@
 //! worked out in `crate::commands`.
 
 use super::*;
+use crate::clipped::{self, Clipped};
 use crate::commands::{self as cmds, Blocked, Command, Pane, Source};
 use crate::host::SessionEnded;
 use crate::split::CommandsEdge;
+use gpui_kit::component::scroll::Scrollbar;
 use proto::{CommandEntry, Record};
 
 /// The list's height until dragged, and the least of each.
@@ -570,9 +572,8 @@ impl Root {
                 d.child(
                     div()
                         .pl(px(10.))
-                        .truncate()
-                        .text_color(t.muted)
-                        .child(status),
+                        .min_w_0()
+                        .child(Clipped::new(status).el("agent-status").text_color(t.muted)),
                 )
             })
     }
@@ -646,11 +647,22 @@ impl Root {
         let list_height = Sizes::get(cx).commands;
         let list = self.command_list(ws, run, t, cx);
         let empty = panel.list.as_ref().is_some_and(|l| l.commands.is_empty());
+        // Its scrollbar beside it rather than in it, so it stays put as the
+        // rows scroll, and last, so it's drawn over them.
+        let scrolled = |list: Stateful<Div>| {
+            div()
+                .relative()
+                .flex_none()
+                .flex()
+                .flex_col()
+                .child(list.track_scroll(&panel.list_scroll).flex_1().min_h_0())
+                .child(Scrollbar::vertical(&panel.list_scroll).id("command-list-scrollbar"))
+        };
         let list = match (list_height, empty) {
-            (Some(h), false) => list.flex_none().h(px(h)),
-            (None, false) => list.flex_none().h(relative(LIST_SHARE)),
+            (Some(h), false) => scrolled(list).h(px(h)).into_any_element(),
+            (None, false) => scrolled(list).h(relative(LIST_SHARE)).into_any_element(),
             // The empty list's words take what they need.
-            (_, true) => list.flex_none(),
+            (_, true) => list.flex_none().into_any_element(),
         };
         div()
             .id("commands")
@@ -704,12 +716,10 @@ impl Root {
             .whitespace_nowrap()
             .child(title.to_uppercase())
             .children(source.map(|source| {
-                div()
-                    .min_w_0()
-                    .truncate()
+                Clipped::new(source)
+                    .el(SharedString::from(format!("group-source-{title}")))
                     .font_weight(FontWeight::NORMAL)
                     .font_family(theme::mono())
-                    .child(source)
             }))
     }
 
@@ -782,8 +792,15 @@ impl Root {
             let stop = session.clone();
             let selected = shown_key.as_deref() == Some(&command.key);
             let found = matches!(command.source, Source::Found(_));
+            let name = Clipped::new(command.name.clone());
+            let line = Clipped::new(if found {
+                String::new()
+            } else {
+                command.run.clone()
+            });
             let row = div()
                 .id(("command", i))
+                .tooltip(clipped::tooltip_of(vec![name.clone(), line.clone()]))
                 .group("command-row")
                 .h(px(26.))
                 .flex_none()
@@ -818,23 +835,14 @@ impl Root {
                                 .child("▶"),
                         }),
                 )
-                .child(
-                    div()
-                        .flex_none()
-                        .max_w(relative(0.6))
-                        .truncate()
-                        .child(command.name.clone()),
-                )
+                .child(name.text().flex_none().max_w(relative(0.6)))
                 .when(command.long_running, |d| d.child(tag("stays up", t)))
                 .child(
-                    div()
+                    line.text()
                         .flex_1()
-                        .min_w_0()
-                        .truncate()
                         .font_family(theme::mono())
                         .text_size(px(11.5))
-                        .text_color(t.faint)
-                        .when(!found, |d| d.child(command.run.clone())),
+                        .text_color(t.faint),
                 )
                 .children(failure.filter(|_| running.is_none()).map(|e| {
                     div()
@@ -1050,7 +1058,11 @@ impl Root {
                 }))
                 .children(mark.map(|m| mark_view(m, t)))
                 .child(div().flex_none().child(name))
-                .child(div().min_w_0().truncate().text_color(t.muted).child(meta))
+                .child(
+                    Clipped::new(meta)
+                        .el("commands-pick-meta")
+                        .text_color(t.muted),
+                )
                 .child(
                     div()
                         .flex_none()
@@ -1276,23 +1288,12 @@ impl Root {
         let now = cmds::now();
         let mut menu = div()
             .id("commands-menu")
-            .absolute()
-            .top(px(32.))
-            .left(px(8.))
-            .right(px(8.))
-            .max_w(px(560.))
             .max_h(px(360.))
             .overflow_y_scroll()
-            .occlude()
+            .track_scroll(&run.commands.menu_scroll)
             .flex()
             .flex_col()
             .p(px(4.))
-            .bg(t.raised)
-            .border_1()
-            .border_color(t.border)
-            .rounded(px(8.))
-            .shadow_lg()
-            .text_size(px(12.5))
             .child(
                 div()
                     .px(px(8.))
@@ -1341,7 +1342,11 @@ impl Root {
                             .flex_none()
                             .child(mark_view(cmds::mark(e), t)),
                     )
-                    .child(div().flex_1().min_w_0().truncate().child(e.name.clone()))
+                    .child(
+                        Clipped::new(e.name.clone())
+                            .el(("earlier-name", i))
+                            .flex_1(),
+                    )
                     .child(
                         div()
                             .flex_none()
@@ -1351,7 +1356,26 @@ impl Root {
                     ),
             );
         }
-        menu.into_any_element()
+        div()
+            .id("commands-menu-box")
+            .absolute()
+            .top(px(32.))
+            .left(px(8.))
+            .right(px(8.))
+            .max_w(px(560.))
+            .occlude()
+            .flex()
+            .flex_col()
+            .bg(t.raised)
+            .border_1()
+            .border_color(t.border)
+            .rounded(px(8.))
+            .shadow_lg()
+            .overflow_hidden()
+            .text_size(px(12.5))
+            .child(menu)
+            .child(Scrollbar::vertical(&run.commands.menu_scroll).id("commands-menu-scrollbar"))
+            .into_any_element()
     }
 }
 

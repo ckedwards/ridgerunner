@@ -1114,6 +1114,10 @@ clicks are untried.
 - [ ] **On an SSH host and in a container,** commands run there, in the worktree, and their
       output is kept there under `~/.local/state/ridged/commands/`.
 - [ ] **The edge** between the list and the output drags, and keeps its height.
+- [ ] **Scrollbars:** a list of commands taller than its part, and a long ▾ list, have the
+      source view's scrollbar, shown as the theme has it; its thumb drags.
+- [ ] **Cut-off text shows whole on hover:** in a narrow sidebar, a long command line, a long
+      name, the ▾ button's meta, and an earlier run's name.
 - [ ] **Editing `.ridgerunner.yaml`** updates the list without reopening; a mistake in it
       shows as a red line naming it, with the rest of the list still there.
 - [ ] **With fish or zsh as the login shell,** a command with `&&`, a pipe and `$PORT` runs
