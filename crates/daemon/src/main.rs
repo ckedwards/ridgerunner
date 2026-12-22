@@ -3536,6 +3536,47 @@ mod tests {
         assert!(until(&removed));
     }
 
+    /// Whether an inotify instance of this process watches the folder at
+    /// `path`: each instance's watches are in its fd's `fdinfo`, by inode.
+    #[cfg(target_os = "linux")]
+    fn inotify_watches(path: &Path) -> bool {
+        use std::os::unix::fs::MetadataExt;
+        let wanted = format!(" ino:{:x} ", std::fs::metadata(path).unwrap().ino());
+        std::fs::read_dir("/proc/self/fdinfo")
+            .unwrap()
+            .flatten()
+            .filter_map(|fd| std::fs::read_to_string(fd.path()).ok())
+            .flat_map(|info| info.lines().map(String::from).collect::<Vec<_>>())
+            .any(|line| line.starts_with("inotify ") && line.contains(&wanted))
+    }
+
+    /// A client's watches end when it goes, though nothing in them changes
+    /// again. They used to last until the next change: a server whose app
+    /// had reconnected now and then held hundreds of watchers, an inotify
+    /// instance and two threads each, for folders nobody looked at, until
+    /// it had no files left to open and turned new clients away.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_clients_watches_end_when_it_goes() {
+        let repo = Repo::new("watch-ends");
+        let (mut app, events) = connected(&test_server());
+        let path = repo.path().to_string();
+        write_frame(&mut app, &Request::Watch { path, all: false }).unwrap();
+        watching(&events);
+        assert!(inotify_watches(&repo.0), "not watched");
+
+        // As `ridged connect` leaves when the app does.
+        app.shutdown(std::net::Shutdown::Both).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while inotify_watches(&repo.0) && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert!(
+            !inotify_watches(&repo.0),
+            "still watched after the client went"
+        );
+    }
+
     #[test]
     fn typing_reaches_a_terminal_in_order() {
         let server = test_server();
