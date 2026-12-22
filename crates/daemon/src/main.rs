@@ -508,16 +508,23 @@ fn handle(
         // Walking a big worktree takes seconds, and more on macOS.
         Request::Watch { path, all } => {
             let (tx, watchers) = (tx.clone(), watchers.clone());
-            std::thread::spawn(move || match watch(&path, all, tx.clone()) {
-                Ok(watcher) => {
-                    if let Some(watchers) = watchers.lock().unwrap().as_mut() {
-                        watchers.push(watcher);
-                    }
+            std::thread::spawn(move || {
+                // As when its worktree was removed while the app was away.
+                if !Path::new(&path).exists() {
+                    let _ = tx.send(Event::Removed { root: path });
+                    return;
                 }
-                Err(e) => {
-                    let _ = tx.send(Event::Error {
-                        message: format!("can't watch {path}: {e}"),
-                    });
+                match watch(&path, all, tx.clone()) {
+                    Ok(watcher) => {
+                        if let Some(watchers) = watchers.lock().unwrap().as_mut() {
+                            watchers.push(watcher);
+                        }
+                    }
+                    Err(e) => {
+                        let _ = tx.send(Event::Error {
+                            message: format!("can't watch {path}: {e}"),
+                        });
+                    }
                 }
             });
         }
@@ -2482,8 +2489,21 @@ fn watch(
                 }
                 let _ = adding.commit();
             }
+            let gone = !root.exists();
             let root = root.to_string_lossy().into_owned();
-            if !paths.is_empty() && tx.send(Event::Changed { root, paths }).is_err() {
+            if !paths.is_empty()
+                && tx
+                    .send(Event::Changed {
+                        root: root.clone(),
+                        paths,
+                    })
+                    .is_err()
+            {
+                break;
+            }
+            // Removed, as with its worktree: nothing under it is watched now.
+            if gone {
+                let _ = tx.send(Event::Removed { root });
                 break;
             }
         }
@@ -3402,6 +3422,40 @@ mod tests {
         let made = root.join("made");
         std::fs::create_dir(&made).unwrap();
         assert!(heard(&made.join("file")));
+    }
+
+    /// A watched worktree removed says so, for the app to take a run that
+    /// had moved there back where it began; so does one asked for once it's
+    /// gone, as after a restart.
+    #[test]
+    fn a_removed_worktree_is_told_of() {
+        let repo = Repo::new("removed-watch");
+        let worktree = worktree_add(repo.path(), "feat/gone", "main").unwrap();
+        let (mut app, events) = connected(&test_server());
+        let watch = Request::Watch {
+            path: worktree.clone(),
+            all: false,
+        };
+        write_frame(&mut app, &watch).unwrap();
+        let until = |wanted: &dyn Fn(&Event) -> bool| {
+            let deadline = Instant::now() + Duration::from_secs(30);
+            while let Some(left) = deadline.checked_duration_since(Instant::now()) {
+                match events.recv_timeout(left) {
+                    Ok(event) if wanted(&event) => return true,
+                    Ok(_) => {}
+                    Err(_) => break,
+                }
+            }
+            false
+        };
+        assert!(until(&|e| matches!(e, Event::Watching { .. })));
+
+        repo.git(&["worktree", "remove", "--force", "--force", &worktree]);
+        let removed = |e: &Event| matches!(e, Event::Removed { root } if *root == worktree);
+        assert!(until(&removed));
+
+        write_frame(&mut app, &watch).unwrap();
+        assert!(until(&removed));
     }
 
     #[test]

@@ -30,7 +30,9 @@ use crate::{
     attention::{self, Sound},
     changes::{ChangesView, FilesEvent},
     field::{self, Field},
-    host::{AgentChanged, AgentMoved, Branches, ConversationChanged, Host, ToolCall},
+    host::{
+        AgentChanged, AgentMoved, Branches, ConversationChanged, FolderRemoved, Host, ToolCall,
+    },
     link::{Daemon, Target, parse_place},
     look,
     split::{self, AgentEdge, Sizes},
@@ -548,6 +550,10 @@ impl Root {
         .detach();
         cx.subscribe(&host, |this, host, ev: &AgentMoved, cx| {
             this.agent_moved(host, ev, cx)
+        })
+        .detach();
+        cx.subscribe(&host, |this, host, ev: &FolderRemoved, cx| {
+            this.folder_removed(host, ev, cx)
         })
         .detach();
         self.hosts.push(host.clone());
@@ -1245,10 +1251,32 @@ impl Root {
             here.then_some((ws, id))
         });
         let Some((ws, run)) = found else { return };
+        // Only into the workspace's own places: not a scratch worktree
+        // elsewhere, which may be gone in a minute.
+        if !ws.follows_into(run, &ev.worktree) {
+            return;
+        }
         if !ws.move_run(run, ev.worktree.clone(), cx) {
             self.notice = Some(format!(
                 "The agent moved to {}; the run stays, with unsaved edits here",
                 ev.worktree
+            ));
+        }
+        self.save(cx);
+        cx.notify();
+    }
+
+    /// A folder watched on `host` is gone: each run that had moved to it,
+    /// as its agent went there, goes back to the worktree it began in.
+    fn folder_removed(&mut self, host: Entity<Host>, ev: &FolderRemoved, cx: &mut Context<Self>) {
+        let mut stayed = false;
+        for ws in self.workspaces.iter_mut().filter(|ws| ws.host == host) {
+            stayed |= !ws.folder_removed(&ev.path, cx).is_empty();
+        }
+        if stayed {
+            self.notice = Some(format!(
+                "{} was removed; the run stays there, with unsaved edits",
+                ev.path
             ));
         }
         self.save(cx);

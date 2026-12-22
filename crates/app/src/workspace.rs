@@ -468,6 +468,25 @@ fn left_behind(
     })
 }
 
+/// Whether a run follows its agent into the worktree at `worktree`: only
+/// into the workspace's own places, its checkout at `workspace` and the
+/// worktrees in `<workspace>.worktrees/` beside it, where the app makes
+/// them, or back to where the run began, at `began`. A worktree of the
+/// repository anywhere else, as a scratch one in `/tmp`, doesn't move it.
+fn follows_into(workspace: &str, began: &str, worktree: &str) -> bool {
+    let beside = (worktree.strip_prefix(workspace))
+        .and_then(|rest| rest.strip_prefix(".worktrees/"))
+        .is_some_and(|name| !name.is_empty());
+    worktree == workspace || worktree == began || beside
+}
+
+/// Where a run in `path`, begun in `began`, goes when the folder at
+/// `removed` is gone: back where it began, when it had moved there. One
+/// that began there stays as it is.
+fn way_back<'a>(path: &str, began: &'a str, removed: &str) -> Option<&'a str> {
+    (path == removed && began != removed).then_some(began)
+}
+
 /// One of a run's tabs, after its files tab.
 #[derive(Clone)]
 pub enum Tab {
@@ -877,6 +896,30 @@ impl Workspace {
         run.changes = view;
         run.path = worktree;
         true
+    }
+
+    /// Whether the run with `id` follows its agent into the worktree at
+    /// `worktree`: only into the workspace's own places
+    /// ([`follows_into`]).
+    pub fn follows_into(&self, id: u32, worktree: &str) -> bool {
+        (self.runs.iter().find(|r| r.id == id))
+            .is_some_and(|run| follows_into(&self.path, &run.place.cwd, worktree))
+    }
+
+    /// Takes each run that had moved to the folder at `removed`, gone now
+    /// as with its worktree, back to the worktree it began in, through
+    /// [`Workspace::move_run`]. A run that began there stays, and so does
+    /// one in a container, which never moves. The runs that stayed for
+    /// unsaved edits are returned.
+    pub fn folder_removed(&mut self, removed: &str, cx: &mut App) -> Vec<u32> {
+        let back: Vec<(u32, String)> = (self.runs.iter())
+            .filter(|r| r.place.container.is_none() && r.place.host == self.host)
+            .filter_map(|r| Some((r.id, way_back(&r.path, &r.place.cwd, removed)?.to_string())))
+            .collect();
+        (back.into_iter())
+            .filter(|(id, began)| !self.move_run(*id, began.clone(), cx))
+            .map(|(id, _)| id)
+            .collect()
     }
 
     pub fn add_shell(&mut self, colors: Colors, cx: &mut App) {
@@ -1677,6 +1720,38 @@ mod tests {
         assert_eq!(left_behind(&in_c, None, None, "/r/b"), None);
         let cc = removed(Some("/r/c"), "/r/cc");
         assert_eq!(left_behind(&cc, None, None, "/r/b"), None);
+    }
+
+    #[test]
+    fn a_run_follows_its_agent_only_into_the_workspaces_own_places() {
+        let follows = |worktree| follows_into("/r/shop", "/r/shop.worktrees/a", worktree);
+        // The checkout, and the worktrees the app makes beside it.
+        assert!(follows("/r/shop"));
+        assert!(follows("/r/shop.worktrees/a"));
+        assert!(follows("/r/shop.worktrees/feat-b"));
+        // A worktree of the repository elsewhere, as a scratch one.
+        assert!(!follows("/tmp/claude-1000/scratchpad/old"));
+        // Only named like the workspace's places.
+        assert!(!follows("/r/shop2"));
+        assert!(!follows("/r/shop.worktrees"));
+        assert!(!follows("/r/shop.worktrees/"));
+        assert!(!follows("/r/shop.worktreesx/a"));
+        // Back where the run began, though that's elsewhere, as a worktree
+        // that existed when the run started on it.
+        assert!(follows_into("/r/shop", "/srv/old", "/srv/old"));
+        assert!(!follows_into("/r/shop", "/srv/old", "/srv/other"));
+    }
+
+    #[test]
+    fn a_run_whose_worktree_is_removed_goes_back_where_it_began() {
+        let began = "/r/shop.worktrees/a";
+        // Moved to b, and b removed: back to a.
+        let b = "/r/shop.worktrees/b";
+        assert_eq!(way_back(b, began, b), Some(began));
+        // Another folder removed: it stays.
+        assert_eq!(way_back(b, began, "/r/shop.worktrees/c"), None);
+        // Removed where it began: left as it is.
+        assert_eq!(way_back(began, began, began), None);
     }
 
     #[test]
