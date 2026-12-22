@@ -1112,4 +1112,6 @@ commands; the keys and clicks are untried.
       as written: its line goes to `sh` in a variable, with nothing quoted.
 - [ ] **Your own file** in `~/.config/ridgerunner/repos/` with `match: remote:` adds its
       commands under Yours; one without `match:` says so.
+- [ ] **Closing a run** with a dev server running ends the server before its worktree is
+      removed, and the command shows as stopped.
 
