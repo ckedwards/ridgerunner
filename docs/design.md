@@ -1086,10 +1086,12 @@ many worktrees don't move it.
   the run when the new folder is in another of the workspace's own worktrees, on one of the
   run's own branches, at that worktree's top.
 - **Only onto the run's own branches:** its branch, or, for a run in a stack, any branch of
-  that stack, here or on GitHub. A move into a worktree on any other branch, or with a
-  detached HEAD, is ignored and the run stays where it is, so an agent's `cd` into another
-  worktree only to read a file there can't take the run off its branches. That covers the
-  workspace's checkout too, which is usually on the trunk, not one of the stack's branches.
+  that stack, here or on GitHub. A run is one line of work, and those are the only branches
+  it works on: a worktree on any other branch is another line of work, such as an unrelated
+  fix, and the run has no business there, whatever the agent went there for. So a move into
+  a worktree on any other branch, or with a detached HEAD, is ignored and the run stays where
+  it is. That covers the workspace's checkout too, which is usually on the trunk, not one of
+  the stack's branches.
   Until the run's stack is known, as just after the app starts, only its own branch counts,
   and until its branch is known, none.
 - **Only into the workspace's own places:** its checkout, and the worktrees in the
@@ -1718,7 +1720,7 @@ one 908-byte version from January 2021, a library only, with no command and no r
 | 2026-12-21 | While a run waits to be restarted after an update, its sessions show the old screen, read only, with the agent's state, in place of only the state on an empty pane. The user's decision |
 | 2026-12-21 | A `ridged` server with no client and no session for 10 minutes exits. The user's decision |
 | 2026-12-21 | Whatever scrolls has gpui-kit's scrollbar, as the source view has, shown and colored as the theme has the editor's, everywhere in the app: the files tree, the open files, the overview, the new-run dialog's list and errors, the containers to pick from, a picture at its own size and the comparison with a file changed on disk. Where this document already says how a scrollbar shows, as for Settings' themes and the rows of tabs, it stays so. The user's decision |
-| 2026-12-22 | A run follows its agent only into a worktree on one of the run's own branches: its branch, or, for a run in a stack, any branch of that stack. A move into a worktree on any other branch is ignored and the run stays where it is; back into the worktree it began in still moves it. The user's decision, after an agent's `cd` into an unrelated worktree, only to read a file, took the Commands stack's run onto that worktree's branch for two hours. Narrows: the run following its agent into any of the workspace's own worktrees |
+| 2026-12-22 | A run follows its agent only into a worktree on one of the run's own branches: its branch, or, for a run in a stack, any branch of that stack. A move into a worktree on any other branch is ignored and the run stays where it is; back into the worktree it began in still moves it. The user's decision: a run only ever works on its own branch or its stack's, and a worktree on any other branch, such as an unrelated fix, is another line of work. Made after the Commands stack's agent ran a `cd` into test/mockups's worktree, a branch in no part of that stack, and the run sat on test/mockups for two hours. Narrows: the run following its agent into any of the workspace's own worktrees |
 
 ## References
 

@@ -1330,8 +1330,8 @@ impl Root {
         let Some((ws, run)) = found else { return };
         // Only into the workspace's own places: not a scratch worktree
         // elsewhere, which may be gone in a minute. And only onto the run's
-        // own branches: a `cd` into another worktree only to read a file
-        // there leaves the run where it is.
+        // own branches, its branch and its stack's: a worktree on any other
+        // branch is another line of work, so the run stays where it is.
         if !ws.follows_into(run, &ev.worktree, ev.branch.as_deref(), cx) {
             return;
         }

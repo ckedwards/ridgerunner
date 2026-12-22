@@ -474,8 +474,8 @@ fn left_behind(
 /// the worktrees in `<workspace>.worktrees/` beside it, where the app makes
 /// them, while that has one of the run's own branches, `ours`: its branch,
 /// and its stack's others. A worktree of the repository anywhere else, as a
-/// scratch one in `/tmp`, doesn't move it, nor does one on another branch,
-/// as a `cd` only to read a file there.
+/// scratch one in `/tmp`, doesn't move it, nor does one on any other
+/// branch, which is another line of work, whatever the agent went there for.
 fn follows_into(
     workspace: &str,
     began: &str,
@@ -1806,7 +1806,7 @@ mod tests {
             Some("feat/sync-stack")
         ));
         assert!(follows("/r/shop.worktrees/fix-ci", Some("feat/fix-ci")));
-        // An unrelated branch's worktree, as a `cd` there only to read.
+        // An unrelated branch's worktree, in no part of the stack.
         assert!(!follows("/r/shop.worktrees/mockups", Some("test/mockups")));
         // The checkout, on the trunk, which isn't one of the stack's.
         assert!(!follows("/r/shop", Some("master")));
