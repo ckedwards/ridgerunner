@@ -301,8 +301,9 @@ opens a menu of a shell (Ctrl+Shift+T) or a page ([Pages](#pages)).
 A run closes from the "×" on its place in the run strip, or, with one run and so no strip,
 "close run" beside "+ run"; a workspace from the "×" on its tab, which closes every run in it.
 
-- **What ends:** the run's agent and terminals, and its container, unless another run shares
-  it, as the runs in a devcontainer workspace's checkout do.
+- **What ends:** the run's agent and terminals, with everything they started, and its
+  container, unless another run shares it, as the runs in a devcontainer workspace's checkout
+  do. Its worktree is removed only once all of that has exited.
 - **What can go, ticked when it's safe:** the dialog lists, top to bottom, the run's worktree
   with how many uncommitted changes it has, then each of its branches from the top of its
   stack down: every branch of the run's stack, not only the one checked out, as a run walks

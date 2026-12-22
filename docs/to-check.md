@@ -617,6 +617,15 @@ are from GitHub's docs, untried.
 - [ ] **The agent closing a stacked run** with `delete_branch`: the stack's other merged
       branches go too, an unmerged one is kept and named in the answer, and the window shows
       no notice for it.
+- [ ] **A run closed while its agent builds:** have the run's agent start `cargo build
+      --release` in its worktree, then close the run with its worktree ticked while the build
+      runs. The worktree's folder goes, with no notice, its ticked branches are deleted, and
+      `pgrep -af cargo` lists no cargo or rustc of that worktree. The same with the build run
+      by `scripts/dev.sh` in one of the run's terminals.
+- [ ] **What a closed terminal tab or a switched agent started ends with it:** run
+      `sleep 600 &` and `setsid sleep 600` in a terminal tab, then close the tab: `pgrep -af
+      "sleep 600"` lists neither. The same for a command the agent left running in the
+      background, after switching the run's agent, and after closing the workspace.
 
 ## Starting a run on what exists
 

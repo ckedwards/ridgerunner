@@ -3772,14 +3772,12 @@ impl Root {
             Some((c, _)) if !shared(c) => Some(c.clone()),
             _ => None,
         };
-        run.place.host.update(cx, |h, _| {
-            h.close_session(&run.agent.session);
-            for tab in &run.tabs {
-                if let Tab::Terminal(tab) = tab {
-                    h.close_session(&tab.session);
-                }
-            }
-        });
+        let sessions: Vec<String> = std::iter::once(run.agent.session.clone())
+            .chain(run.tabs.iter().filter_map(|tab| match tab {
+                Tab::Terminal(tab) => Some(tab.session.clone()),
+                _ => None,
+            }))
+            .collect();
         // Its files' unsaved edits go with it, as the dialog said.
         let target = host.read(cx).target.to_string();
         let open: Vec<String> = (run.changes.read(cx).open_paths())
@@ -3798,8 +3796,14 @@ impl Root {
         let worktree = (removing.worktree && run.path != checkout).then(|| run.path.clone());
         let branches = removing.branches;
         match container {
+            // Removing the container ends everything in it.
             Some(container) => {
-                run.place.host.update(cx, |h, _| h.stop());
+                run.place.host.update(cx, |h, _| {
+                    for session in &sessions {
+                        h.close_session(session);
+                    }
+                    h.stop();
+                });
                 let this = cx.entity().downgrade();
                 let host2 = host.clone();
                 host.update(cx, |h, cx| {
@@ -3820,7 +3824,25 @@ impl Root {
                     )
                 });
             }
-            None => self.clear_away(&host, &checkout, worktree, branches, done, cx),
+            // What its sessions started has exited before its worktree goes,
+            // so no build of theirs is still writing into it as it's
+            // removed, as one did, leaving the folder behind.
+            None => {
+                let this = cx.entity().downgrade();
+                let host2 = host.clone();
+                run.place.host.update(cx, |h, cx| {
+                    h.end_sessions(
+                        &sessions,
+                        move |cx| {
+                            let _ = this.update(cx, |root, cx| {
+                                root.clear_away(&host2, &checkout, worktree, branches, done, cx);
+                                cx.notify();
+                            });
+                        },
+                        cx,
+                    )
+                });
+            }
         }
         self.drop_unused_hosts(cx);
     }
@@ -3861,8 +3883,13 @@ impl Root {
                 move |result, cx| {
                     if let Err(e) = result {
                         let mut e = format!("{name} wasn't removed: {e}");
+                        if !e.ends_with('.') {
+                            e.push('.');
+                        }
                         if !branches.is_empty() {
-                            e.push_str(" Its branches were kept.");
+                            e.push_str(
+                                " Its branches weren't deleted, as its folder is still there.",
+                            );
                         }
                         let _ = this.update(cx, |root, cx| {
                             root.tell(e.clone());

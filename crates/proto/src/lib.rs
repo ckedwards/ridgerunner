@@ -64,8 +64,17 @@ pub enum Request {
         cols: u16,
         rows: u16,
     },
+    /// Ends a session and everything it started, without waiting for it.
     PtyClose {
         session: String,
+    },
+    /// Ends sessions as `PtyClose` does, and answers with
+    /// [`Event::SessionsEnded`] once all they started has exited: before
+    /// their worktree is removed, so nothing of theirs writes into it as it
+    /// goes.
+    EndSessions {
+        sessions: Vec<String>,
+        id: u64,
     },
     /// What is at `path`, for adding it as a workspace; `~` at its start is
     /// the user's home there.
@@ -494,6 +503,11 @@ pub enum Event {
     FileWritten {
         path: String,
         result: Result<u64, WriteRefused>,
+    },
+    /// The sessions of an [`Request::EndSessions`] have ended, and all
+    /// they started.
+    SessionsEnded {
+        id: u64,
     },
     WorktreeRemoved {
         path: String,

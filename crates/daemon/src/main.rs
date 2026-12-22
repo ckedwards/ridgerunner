@@ -18,8 +18,9 @@
 
 mod changes;
 mod mcp;
+mod tree;
 
-use portable_pty::{ChildKiller, CommandBuilder, MasterPty, PtySize, native_pty_system};
+use portable_pty::{CommandBuilder, MasterPty, PtySize, native_pty_system};
 use proto::{
     AgentState, Container, Entry, Event, GitEntry, Kind, Listing, Place, Request, RunningContainer,
     read_frame, write_frame,
@@ -304,7 +305,6 @@ struct Session {
     /// input buffer is full, and only that thread may wait on it.
     input: Sender<Vec<u8>>,
     master: Mutex<Box<dyn MasterPty + Send>>,
-    killer: Mutex<Box<dyn ChildKiller + Send + Sync>>,
     /// Its shell's, or the program's it became: the terminal's foreground
     /// process while the shell is at its prompt.
     pid: Option<u32>,
@@ -589,14 +589,18 @@ fn handle(
                 });
             });
         }
-        // Gone from the table at once, and no one told of its exit, so a
-        // session opened next under the same name, as when the agent is
-        // switched, is a new one rather than the one dying.
+        // Ending takes up to a few seconds, as what it started is given
+        // time to exit.
         Request::PtyClose { session } => {
-            if let Some(s) = server.sessions.lock().unwrap().remove(&session) {
-                s.state.lock().unwrap().attached = None;
-                let _ = s.killer.lock().unwrap().kill();
-            }
+            let server = server.clone();
+            std::thread::spawn(move || end_sessions(&server, &[session]));
+        }
+        Request::EndSessions { sessions, id } => {
+            let (server, tx) = (server.clone(), tx.clone());
+            std::thread::spawn(move || {
+                end_sessions(&server, &sessions);
+                let _ = tx.send(Event::SessionsEnded { id });
+            });
         }
         Request::Agents => {
             let tx = tx.clone();
@@ -1356,7 +1360,6 @@ fn pty_open(
     });
     let session = Arc::new(Session {
         input,
-        killer: Mutex::new(child.clone_killer()),
         pid: child.process_id(),
         master: Mutex::new(pty.master),
         state: Mutex::new(SessionState {
@@ -1420,6 +1423,26 @@ fn pty_open(
         }
     });
     Ok(())
+}
+
+/// Ends the sessions named and everything they started, as in [`tree::end`],
+/// returning once all of it has exited. They're gone from the table at once,
+/// and no one is told of their exit, so a session opened next under the same
+/// name, as when the agent is switched, is a new one rather than the one
+/// dying.
+fn end_sessions(server: &Server, names: &[String]) {
+    let leaders: Vec<libc::pid_t> = {
+        let mut sessions = server.sessions.lock().unwrap();
+        (names.iter())
+            .filter_map(|name| sessions.remove(name))
+            .filter_map(|s| {
+                s.state.lock().unwrap().attached = None;
+                s.pid
+            })
+            .map(|pid| pid as libc::pid_t)
+            .collect()
+    };
+    tree::end(&leaders, tree::GRACE);
 }
 
 /// The user's shell: `SHELL`, else the password database's, as `docker exec`
@@ -1877,8 +1900,97 @@ fn worktree_remove(path: &str) -> Result<(), String> {
             false => Err(String::from_utf8_lossy(&output.stderr).trim().to_string()),
         }
     };
+    let listed = || {
+        let output = git_command()
+            .arg("--git-dir")
+            .arg(&common)
+            .args(["worktree", "list", "--porcelain"])
+            .stdin(Stdio::null())
+            .output();
+        let text = output.map(|o| String::from_utf8_lossy(&o.stdout).into_owned());
+        (parse_worktrees(&text.unwrap_or_default()).iter())
+            .filter_map(|w| std::fs::canonicalize(&w.path).ok())
+            .collect::<Vec<_>>()
+    };
+    let before = listed();
     let _ = in_repo(&["worktree", "unlock", path]);
-    in_repo(&["worktree", "remove", "--force", path])
+    let Err(e) = in_repo(&["worktree", "remove", "--force", path]) else {
+        return Ok(());
+    };
+    // Something still writing into it as git deleted it, as a build that
+    // outlived its session did, leaves it not empty. git has let go of the
+    // worktree by then, so what's left is a folder, removed after a moment
+    // for whatever made it to have stopped.
+    let Some(folder) = leftover(path, &before, &listed()) else {
+        return Err(e);
+    };
+    std::thread::sleep(Duration::from_millis(500));
+    if std::fs::remove_dir_all(&folder).is_ok() || !folder.exists() {
+        return Ok(());
+    }
+    Err(format!(
+        "{e}; still in it after trying again: {}",
+        left_in(&folder)
+    ))
+}
+
+/// The folder of the worktree at `path` if git has let go of it, listed
+/// `before` its removal but not `after`, and it's in a worktrees folder:
+/// `<checkout>.worktrees/`, beside the repository's checkout or one of its
+/// worktrees, where new worktrees are made. Nothing elsewhere, which may be
+/// anyone's, and nothing git never had as a worktree.
+fn leftover(path: &str, before: &[PathBuf], after: &[PathBuf]) -> Option<PathBuf> {
+    let folder = std::fs::canonicalize(path).ok()?;
+    if !before.contains(&folder) || after.contains(&folder) {
+        return None;
+    }
+    let worktrees = folder.parent()?;
+    let checkout = worktrees
+        .file_name()?
+        .to_str()?
+        .strip_suffix(".worktrees")?;
+    if checkout.is_empty() {
+        return None;
+    }
+    after
+        .contains(&worktrees.with_file_name(checkout))
+        .then_some(folder)
+}
+
+/// What's in `folder`, for saying why it couldn't be removed: its first few
+/// files, by their paths inside it, and how many more, counted up to a
+/// point, as a build's output can hold a great many.
+fn left_in(folder: &Path) -> String {
+    const SHOWN: usize = 3;
+    const COUNTED: usize = 10_000;
+    let mut files = Vec::new();
+    let mut more = 0;
+    let mut stack = vec![folder.to_path_buf()];
+    while let Some(dir) = stack.pop() {
+        if more >= COUNTED {
+            break;
+        }
+        let Ok(entries) = std::fs::read_dir(&dir) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if entry.file_type().is_ok_and(|t| t.is_dir()) {
+                stack.push(path);
+            } else if files.len() < SHOWN {
+                let inside = path.strip_prefix(folder).unwrap_or(&path);
+                files.push(inside.to_string_lossy().into_owned());
+            } else {
+                more += 1;
+            }
+        }
+    }
+    match (files.len(), more) {
+        (0, _) => "empty folders".into(),
+        (_, 0) => files.join(", "),
+        (_, more) if more >= COUNTED => format!("{} and many more", files.join(", ")),
+        (_, more) => format!("{} and {more} more", files.join(", ")),
+    }
 }
 
 /// Runs git in `path`, for its output, or what it said on failing.
@@ -3324,9 +3436,7 @@ mod tests {
                 }
             }
         }
-        if let Some(s) = server.sessions.lock().unwrap().remove("typed") {
-            let _ = s.killer.lock().unwrap().kill();
-        }
+        end_sessions(&server, &["typed".into()]);
         let output = String::from_utf8_lossy(&output);
         assert!(output.contains("ridgerunner"), "{output:?}");
     }
@@ -3363,10 +3473,156 @@ mod tests {
                 break;
             }
         }
-        if let Some(s) = server.sessions.lock().unwrap().remove("stuck") {
-            let _ = s.killer.lock().unwrap().kill();
-        }
+        end_sessions(&server, &["stuck".into()]);
         assert!(ponged, "no Pong while the terminal's input was blocked");
+    }
+
+    /// Opens a session named `name` in `cwd` running `script` with `sh`,
+    /// from a file of its own there.
+    fn open_script(app: &mut UnixStream, name: &str, cwd: &Path, script: &str) {
+        let file = cwd.join(format!("{name}.sh"));
+        std::fs::write(&file, script).unwrap();
+        let open = Request::PtyOpen {
+            session: name.into(),
+            cwd: vec![cwd.to_string_lossy().into_owned()],
+            command: Some(format!("sh '{}'", file.display())),
+            env: Vec::new(),
+            term: "xterm-256color".into(),
+            cols: 80,
+            rows: 24,
+            attach_only: false,
+        };
+        write_frame(app, &open).unwrap();
+    }
+
+    /// Asks for `sessions` to end, and waits for the answer that they have.
+    fn end_and_wait(app: &mut UnixStream, events: &mpsc::Receiver<Event>, sessions: &[&str]) {
+        let sessions = sessions.iter().map(|s| s.to_string()).collect();
+        write_frame(app, &Request::EndSessions { sessions, id: 7 }).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while let Some(left) = deadline.checked_duration_since(Instant::now()) {
+            if let Ok(Event::SessionsEnded { id: 7 }) = events.recv_timeout(left) {
+                return;
+            }
+        }
+        panic!("the sessions didn't end");
+    }
+
+    /// The pid a script wrote to `file`, once it has.
+    fn pid_in(file: &Path) -> libc::pid_t {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while Instant::now() < deadline {
+            let text = std::fs::read_to_string(file).unwrap_or_default();
+            if let Ok(pid) = text.trim().parse() {
+                return pid;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        panic!("no pid in {}", file.display());
+    }
+
+    /// A session's background job, a child in a session of its own and an
+    /// orphan left in its session all end with it, as they didn't when
+    /// only its shell was signaled.
+    #[test]
+    fn ending_a_session_ends_everything_it_started() {
+        let dir = Repo::new("ends-all");
+        let (mut app, events) = connected(&test_server());
+        let script = r#"
+own() {
+    if command -v setsid >/dev/null; then setsid "$@"
+    else perl -MPOSIX -e 'POSIX::setsid(); exec @ARGV' "$@"; fi
+}
+sleep 60 &
+echo $! > background
+own sh -c 'echo $$ > own; exec sleep 60' &
+(sleep 60 & echo $! > orphan)
+wait
+"#;
+        open_script(&mut app, "ends-all", &dir.0, script);
+        let pids: Vec<_> = ["background", "own", "orphan"]
+            .map(|file| pid_in(&dir.0.join(file)))
+            .into();
+        for pid in &pids {
+            assert!(tree::alive(*pid), "{pid} isn't running");
+        }
+        end_and_wait(&mut app, &events, &["ends-all"]);
+        for pid in &pids {
+            assert!(!tree::alive(*pid), "{pid} is still running");
+        }
+    }
+
+    /// A worktree that something its run started writes into, as a build
+    /// remaking its lock file does, is removed whole once its sessions
+    /// have ended, even when the writer shrugs off SIGHUP and SIGTERM.
+    #[test]
+    fn a_worktree_being_written_to_goes_once_its_sessions_have_ended() {
+        let repo = Repo::new("busy-worktree");
+        let folder = worktree_add(repo.path(), "busy", "main").unwrap();
+        let (mut app, events) = connected(&test_server());
+        let script = r#"
+trap '' HUP TERM
+echo $$ > ../busy.pid
+while :; do
+    mkdir -p target/release && : > target/release/.cargo-build-lock
+    sleep 0.01
+done
+"#;
+        open_script(&mut app, "busy", Path::new(&folder), script);
+        let writer = pid_in(&Path::new(&folder).join("../busy.pid"));
+        assert!(tree::alive(writer));
+        end_and_wait(&mut app, &events, &["busy"]);
+        assert!(!tree::alive(writer));
+        worktree_remove(&folder).unwrap();
+        assert!(!Path::new(&folder).exists());
+    }
+
+    #[test]
+    fn only_a_folder_git_let_go_of_in_a_worktrees_folder_is_left_over() {
+        let repo = Repo::new("leftover");
+        let listed = || -> Vec<PathBuf> {
+            let text = repo.git(&["worktree", "list", "--porcelain"]);
+            (parse_worktrees(&text).iter())
+                .map(|w| std::fs::canonicalize(&w.path).unwrap())
+                .collect()
+        };
+        let kept = worktree_add(repo.path(), "kept", "main").unwrap();
+        let gone = worktree_add(repo.path(), "gone", "main").unwrap();
+        // In a worktrees folder of a checkout git doesn't know.
+        let elsewhere = format!("{}/elsewhere.worktrees/x", repo.path());
+        std::fs::create_dir_all(&elsewhere).unwrap();
+        repo.git(&["worktree", "add", "-q", &elsewhere, "-b", "x"]);
+        let worktrees = format!("{}.worktrees", repo.path());
+        let never = format!("{worktrees}/never");
+        std::fs::create_dir_all(&never).unwrap();
+        let before = listed();
+        for path in [&gone, &elsewhere] {
+            let _ = git(repo.path(), &["worktree", "unlock", path]);
+            repo.git(&["worktree", "remove", "--force", path]);
+            std::fs::create_dir_all(format!("{path}/target")).unwrap();
+        }
+        let after = listed();
+
+        assert_eq!(leftover(&gone, &before, &after), Some(PathBuf::from(&gone)));
+        assert_eq!(leftover(&kept, &before, &after), None);
+        assert_eq!(leftover(&elsewhere, &before, &after), None);
+        assert_eq!(leftover(&never, &before, &after), None);
+        assert_eq!(leftover(&worktrees, &before, &after), None);
+        assert_eq!(leftover(repo.path(), &before, &after), None);
+    }
+
+    #[test]
+    fn what_is_left_in_a_folder_is_named() {
+        let repo = Repo::new("left-in");
+        let target = repo.0.join("w/target/release");
+        std::fs::create_dir_all(&target).unwrap();
+        std::fs::write(target.join(".cargo-build-lock"), "").unwrap();
+        assert_eq!(
+            left_in(&repo.0.join("w")),
+            "target/release/.cargo-build-lock"
+        );
+        std::fs::create_dir_all(repo.0.join("v/empty")).unwrap();
+        assert_eq!(left_in(&repo.0.join("v")), "empty folders");
     }
 
     /// The files and threads open in this process.
