@@ -738,3 +738,20 @@ nothing open shows it: no run's files tab, and no file tab from it.
       with `<pid>` from `pgrep -f "ridged.* serve"`).
 - [ ] **A run moved to another worktree** stops watching the one it left, and its files tab
       still shows changes in the new one.
+
+## Full text on hover
+
+Tested: whether text is cut off, from its shaped width against its box's, and where a path or
+branch name breaks in the tooltip. The hovering itself is untried.
+
+- [ ] **Cut-off text shows whole on hover,** after a moment, in a narrow window: the stack
+      panel's pull request titles and branches, the chip's branch, a long workspace name, a
+      tab's title, the files tree's names, an open file's name or folder (its whole path), the
+      file header over a diff, and a long command in the chip panel's note.
+- [ ] **Text that fits shows no tooltip,** in the same places with the window wide.
+- [ ] **The tooltip looks like the app's:** the raised color and border, small text, at most
+      about 420 px wide with long text wrapping, a path or branch breaking after a `/`, `-` or
+      `_`, and kept inside the window near its right edge.
+- [ ] **Rows still work under it:** a click on a stack panel row moves along the stack, a click
+      on its `#number` opens the pull request, the files tree's and open files' rows open and
+      close as before, with their hover color, and tabs still show, drag and close.

@@ -421,6 +421,7 @@ impl Root {
         let alert = problem.is_some() || stack.as_ref().is_some_and(|s| s.needs_rebase);
         let (ws_id, run_id) = (ws.id, run.id);
         let open = (self.chip_panel).is_some_and(|o| o.ws == ws_id && o.run == run_id);
+        let branch = Clipped::new(branch);
         Some(
             div()
                 .id("run-chip")
@@ -442,6 +443,7 @@ impl Root {
                 .text_color(t.text)
                 .cursor_pointer()
                 .hover(|s| s.border_color(t.faint))
+                .tooltip(branch.tooltip())
                 .on_mouse_down(
                     MouseButton::Left,
                     cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
@@ -452,7 +454,7 @@ impl Root {
                 .when(alert, |d| {
                     d.child(div().flex_none().text_color(t.input).child("⚠"))
                 })
-                .child(div().min_w(px(40.)).truncate().child(branch))
+                .child(branch.text().min_w(px(40.)))
                 .children(stack.map(|s| {
                     (div().flex_none().text_color(t.muted)).child(format!(
                         "{}/{}",
@@ -714,7 +716,11 @@ impl Root {
                                     }))
                             })
                             .child(branch_mark(t, pr.as_ref()))
-                            .child(pull_request_lines(t, b, pr.as_ref(), ws_id, run_id, cx)),
+                            .map(|row| {
+                                let (lines, texts) =
+                                    pull_request_lines(t, b, pr.as_ref(), ws_id, run_id, cx);
+                                row.tooltip(clipped::tooltip_of(texts)).child(lines)
+                            }),
                     );
                 }
                 panel = panel.child(
@@ -762,7 +768,11 @@ impl Root {
                     Some(pr) => panel.child(
                         row("pull-request".into(), false)
                             .child(branch_mark(t, Some(&pr)))
-                            .child(pull_request_lines(t, &branch, Some(&pr), ws_id, run_id, cx)),
+                            .map(|row| {
+                                let (lines, texts) =
+                                    pull_request_lines(t, &branch, Some(&pr), ws_id, run_id, cx);
+                                row.tooltip(clipped::tooltip_of(texts)).child(lines)
+                            }),
                     ),
                     None => panel.child(footer(t, "No pull request yet")),
                 };
@@ -827,14 +837,12 @@ fn note(t: &Theme, title: &str, why: &str, fix: &str, buttons: Vec<Stateful<Div>
                 .rounded(px(5.))
                 .bg(t.chrome)
                 .child(
-                    div()
+                    Clipped::new(fix.to_string())
+                        .el(SharedString::from(format!("note-{fix}")))
                         .flex_1()
-                        .min_w_0()
-                        .truncate()
                         .font_family(theme::mono())
                         .text_size(px(12.))
-                        .text_color(t.bright)
-                        .child(fix.to_string()),
+                        .text_color(t.bright),
                 )
                 .children(buttons),
         )
@@ -878,7 +886,8 @@ fn branch_mark(t: &Theme, pr: Option<&PullRequest>) -> Div {
 
 /// A branch's two lines in the panel: its pull request's title, or the
 /// branch's name when it has none; then its number, which opens its page,
-/// the branch, and its marks.
+/// the branch, and its marks. With the texts that may be cut, for the row's
+/// tooltip.
 fn pull_request_lines(
     t: &Theme,
     branch: &str,
@@ -886,8 +895,9 @@ fn pull_request_lines(
     ws: u64,
     run: u32,
     cx: &mut Context<Root>,
-) -> Div {
-    let title = pr.map_or(branch.to_string(), |p| p.title.clone());
+) -> (Div, Vec<Clipped>) {
+    let title = Clipped::new(pr.map_or(branch.to_string(), |p| p.title.clone()));
+    let mut texts = vec![title.clone()];
     let mut second = div()
         .flex()
         .items_center()
@@ -895,6 +905,8 @@ fn pull_request_lines(
         .text_size(px(12.))
         .text_color(t.muted);
     if let Some(pr) = pr {
+        let branch = Clipped::new(branch.to_string());
+        texts.push(branch.clone());
         let url = pr.url.clone();
         second = second
             .child(
@@ -910,15 +922,16 @@ fn pull_request_lines(
                     }))
                     .child(format!("#{}", pr.number)),
             )
-            .child(div().child(branch.to_string()))
+            .child(branch.text())
             .children(pull_request_marks(pr, t));
     }
-    div()
+    let lines = div()
         .flex()
         .flex_col()
         .min_w_0()
-        .child(div().text_color(t.bright).truncate().child(title))
-        .when(pr.is_some(), |d| d.child(second))
+        .child(title.text().text_color(t.bright))
+        .when(pr.is_some(), |d| d.child(second));
+    (lines, texts)
 }
 
 /// `url` is the pull request page at `page`, or one of its tabs, such as

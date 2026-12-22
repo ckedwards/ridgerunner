@@ -36,6 +36,8 @@ CI (`.github/workflows/`) checks each pull request: the layout, the build and te
 
 rustfmt decides the layout, with its defaults. A pre-commit hook checks the staged Rust files; `cargo fmt` fixes what it reports.
 
+Text that can be cut off with "…" is drawn with `Clipped` (`crates/app/src/clipped.rs`), not `.truncate()`, so it shows its full value in a tooltip on hover when it's cut. The user can always read what the window shortened.
+
 ## Dependencies
 
 Ridgerunner is to be MIT-licensed. Don't add a dependency under the GPL or AGPL: of Zed's crates only GPUI is Apache-2.0, and the rest, its editor among them, are GPL. MIT, Apache-2.0 and BSD are fine.
