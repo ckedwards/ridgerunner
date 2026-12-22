@@ -200,6 +200,11 @@ on one page (`identity/index.html`), with the files.
   theme's; an empty
   view shows layered ridges; a theme has one accent, for where you are and what you'd press,
   such as the line along the top of the selected tab.
+- **Text cut off:** text with no room is cut with "…" at its end, and hovering it shows its full
+  value in a tooltip after a moment: a whole path where only a file's name and folder were
+  shown. The tooltip comes only while the text is cut, as macOS's and Chrome's do, in the
+  theme's raised color, at most about 420 px wide, with long text wrapping, and a path or
+  branch name breaking after a `/`, `-` or `_`.
 
 ### Settings
 
@@ -1666,6 +1671,7 @@ one 908-byte version from January 2021, a library only, with no command and no r
 | 2026-12-21 | The close dialog's buttons are "Close and delete", which Enter presses, and "Close only", in place of "Close and delete selected" and "Close, delete nothing", which ran past the dialog's edge: the title asks "Close …?" already, so the labels say only what happens to the worktree and branches. The box is "Don't ask again", in the dialog and in Settings, in place of "Don't ask when it's all merged and clean", and works as before; Settings says beside it that it still asks when something isn't merged or clean. The user's decision: shorter labels and "Don't ask again"; the pair of labels picked from the user's examples |
 | 2026-12-21 | A run follows its agent only into the workspace's own places: its checkout and the worktrees in `<repo>.worktrees/` beside it. A worktree of the repository anywhere else doesn't move it. When the worktree a run has moved to is removed, the run goes back to the worktree it began in, through the same move, so its files tab, watch and pull request follow. Both the user's decisions, after an agent's scratch worktree in `/tmp` took its run along and was then removed, leaving the run on a folder that was gone. Reverses: the run following its agent into any worktree of the repository |
 | 2026-12-21 | A folder's watch ends when nothing in the app needs it, or when the folder is removed; asked for by the user |
+| 2026-12-21 | Text cut off with "…" shows its full value in a tooltip on hover, only while it's cut, at most about 420 px wide and wrapping, everywhere in the app. The user's decision; the width and showing it only when cut were proposed with it |
 
 ## References
 
