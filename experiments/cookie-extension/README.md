@@ -112,8 +112,10 @@ The run is under way; what it has shown so far:
   - So the app's side of the design works as far as the socket: something outside the
     browser asks, and the extension carries out the sign-in and hands the session over.
   - Two earlier tries had sent too early (see "How it got there").
-- **Another site behind the work sign-in, already signed in in Firefox:** the tab loaded and
-  `ask` waited forever. That led to the rules above; to try again.
+- **Another site behind the work sign-in, already signed in in Firefox:** the tab loaded at
+  the address opened and stayed. The first try waited forever, which led to the rules above.
+  With them, the extension asked, and *Signed in: send now* sent the session. The live path
+  would make that question unneeded (see "Send first" there).
 - **Setup:** `cookie-host install` didn't find Firefox at first, and `install --browser firefox`
   registered it. `install` now also looks for each browser's app in `/Applications`.
 - **Still to try:** keeping alive, the prompts' wording, and Chrome or Edge.
@@ -371,8 +373,15 @@ would go like this, with the pieces above unchanged.
      `status` does.
    - If no helper is running, no browser has the extension, and the app falls back to opening
      the URL in the default browser, with #65's file copy for Firefox.
-   - When the tab stays at the address opened, the app, not the extension's badge, would be
-     the natural place to ask "signed in?": a bar over the pane's page.
+   - **Send first, sign in only if that wasn't enough.** The app asks only because the pane
+     was sent to the identity provider. So it first has the extension send the browser's
+     cookies for the site as they are, with no tab, and reloads the page.
+     - If the pane gets in, the browser was signed in and nothing more is needed.
+     - If the pane is sent to the identity provider again, the cookies weren't enough (a
+       lapsed organization SSO on GitHub, say). Only then does the app have the extension
+       open the sign-in tab and watch it.
+     - That needs no site knowledge, and leaves no case for the spike's "Signed in: send
+       now". The tab that sits on the address opened is then always a page to click through.
 3. **The app gives them to the pane:** a new message, `ToHost::SetCookies = 30`, carries the
    site's URL and one `Set-Cookie` line per cookie in `protocol.rs`'s encoding (a `u32` count,
    then strings). It goes to no view in particular, as `ColorScheme` does. The app writes each
@@ -439,8 +448,7 @@ extension could ask for the host alone, and miss cookies set on the parent.
 
 ## Left open
 
-- The rest of the Mac run: the already-signed-in site again, keeping alive, the prompts,
-  Chrome or Edge.
+- The rest of the Mac run: keeping alive, the prompts, Chrome or Edge.
 - Renewals: the extension could forward later changes of a site's cookies
   (`cookies.onChanged`) to keep the pane's session fresh. That only makes sense with the live
   path, since the jar can't be written while the app runs. Not built.
