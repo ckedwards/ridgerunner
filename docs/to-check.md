@@ -433,8 +433,17 @@ worktree and back, also across a restart. The rest needs clicks, GitHub or a rea
       included.
 - [ ] **GitHub's stack menu** in that tab, and Shift+J and Shift+K, go to the other pull
       requests and leave the run on its branch.
-- [ ] **The agent's own `cd`** into another worktree of the repository moves the run there,
-      in a real Claude Code session; a subagent working in another worktree doesn't.
+- [ ] **The agent's own `cd`** into a stack sibling's worktree moves the run there, in a real
+      Claude Code session on a run in a stack: have the agent `cd` into the worktree of another
+      branch of its stack, and the run's tab shows that branch and its files. A subagent
+      working there doesn't move it.
+- [ ] **A `cd` into an unrelated worktree** leaves the run where it is: have the agent run
+      `cd <repo>.worktrees/<another run's worktree> && ls`, on a branch in neither the run's
+      stack nor its own, and the run's tab keeps its branch and files. The same for a run in
+      no stack, with any other worktree, the checkout on the default branch included.
+- [ ] **A stack made with plain git:** with a run on a branch made with `git checkout -b` on
+      top of another branch that has a worktree of its own, and no `gh stack`, have the agent
+      `cd` into that other worktree: the run moves there.
 - [ ] **An unsaved edit** in the run when its agent moves: the run stays, and a notice says
       the agent moved.
 - [ ] **A worktree outside `<repo>.worktrees/`:** in a real Claude Code session, have the

@@ -1033,8 +1033,14 @@ fn handle(
             };
             let Some(tx) = attached else { return };
             std::thread::spawn(move || {
-                if let Some(worktree) = moved_worktree(&started, &cwd) {
-                    let _ = tx.send(Event::AgentMoved { session, worktree });
+                if let Some((worktree, branch)) = moved_worktree(&started, &cwd) {
+                    let related = (branch.as_deref()).is_some_and(|b| in_line(&started, b));
+                    let _ = tx.send(Event::AgentMoved {
+                        session,
+                        worktree,
+                        branch,
+                        related,
+                    });
                 }
             });
         }
@@ -1088,11 +1094,37 @@ fn handle(
 
 /// The top of the worktree `cwd` is in, when it's a worktree of the same
 /// repository as `started`: an agent moving into another worktree, or back.
-/// Elsewhere, or outside git, none.
-fn moved_worktree(started: &str, cwd: &str) -> Option<String> {
+/// With the branch checked out there, none when its HEAD is detached, for
+/// the app to follow only onto the run's own branches. Elsewhere, or outside
+/// git, none.
+fn moved_worktree(started: &str, cwd: &str) -> Option<(String, Option<String>)> {
     let (_, repo) = worktree_of(started)?;
     let (top, common) = worktree_of(cwd)?;
-    (common == repo).then_some(top)
+    if common != repo {
+        return None;
+    }
+    let branch = git(&top, &["symbolic-ref", "--short", "-q", "HEAD"]).ok();
+    Some((top, branch))
+}
+
+/// Whether `branch` is on one line of history with the commit checked out
+/// in the worktree at `started`: one holds the other, as the branches of a
+/// stack do. Both need commits of their own, off the trunk, or a branch
+/// just made from the trunk, and the trunk itself, would be in line with
+/// everything. An unrelated fix, made from the trunk beside it, isn't.
+fn in_line(started: &str, branch: &str) -> bool {
+    let Some(trunk) = changes::base_branch(started, None) else {
+        return false;
+    };
+    let holds =
+        |old: &str, new: &str| git(started, &["merge-base", "--is-ancestor", old, new]).is_ok();
+    let trunks = [
+        format!("refs/heads/{trunk}"),
+        format!("refs/remotes/origin/{trunk}"),
+    ];
+    let on_trunk = |rev: &str| trunks.iter().any(|t| holds(rev, t));
+    let branch = format!("refs/heads/{branch}");
+    !on_trunk("HEAD") && !on_trunk(&branch) && (holds(&branch, "HEAD") || holds("HEAD", &branch))
 }
 
 /// The top of the worktree `path` is in, and its repository's git
@@ -3432,6 +3464,70 @@ mod tests {
     }
 
     #[test]
+    fn a_branch_in_line_with_the_run_is_its_work() {
+        let root = temp_dir().join(format!("ridged-in-line-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let repo = root.join("shop");
+        std::fs::create_dir_all(&repo).unwrap();
+        let repo = repo.to_str().unwrap();
+        let run = |args: &[&str]| git(repo, args).unwrap();
+        let commit = |message: &str| {
+            run(&[
+                "-c",
+                "user.name=t",
+                "-c",
+                "user.email=t@example.com",
+                "commit",
+                "-q",
+                "--allow-empty",
+                "-m",
+                message,
+            ])
+        };
+        run(&["init", "-q", "-b", "main"]);
+        commit("root");
+        // A stack made with plain git: feat/a, then feat/b on it, then
+        // feat/c on that.
+        for branch in ["feat/a", "feat/b", "feat/c"] {
+            run(&["checkout", "-q", "-b", branch]);
+            commit(branch);
+        }
+        // An unrelated fix from the trunk, and a branch just made from it.
+        run(&["checkout", "-q", "-b", "fix/x", "main"]);
+        commit("fix");
+        run(&["branch", "fresh", "main"]);
+        // The run on the middle of the stack.
+        run(&["checkout", "-q", "feat/b"]);
+        assert!(in_line(repo, "feat/a"), "below");
+        assert!(in_line(repo, "feat/c"), "above");
+        assert!(!in_line(repo, "fix/x"), "beside");
+        assert!(!in_line(repo, "fresh"), "no commits of its own");
+        assert!(!in_line(repo, "main"), "the trunk");
+        assert!(!in_line(repo, "gone"), "no such branch");
+        // A run on the trunk has no line of its own.
+        run(&["checkout", "-q", "main"]);
+        assert!(!in_line(repo, "feat/a"));
+        // The branch below rewritten, feat/b not rebased on it yet: out of
+        // line, though its stack still holds it.
+        run(&["checkout", "-q", "feat/a"]);
+        run(&[
+            "-c",
+            "user.name=t",
+            "-c",
+            "user.email=t@example.com",
+            "commit",
+            "-q",
+            "--amend",
+            "--allow-empty",
+            "-m",
+            "feat/a again",
+        ]);
+        run(&["checkout", "-q", "feat/b"]);
+        assert!(!in_line(repo, "feat/a"));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
     fn an_agent_moving_worktree_is_heard() {
         let input = r#"{"session_id":"a","hook_event_name":"CwdChanged",
             "old_cwd":"/srv/shop","new_cwd":"/srv/shop.worktrees/feat-b"}"#;
@@ -3468,11 +3564,16 @@ mod tests {
         std::fs::create_dir_all(format!("{other}/src")).unwrap();
         let other = std::fs::canonicalize(&other).unwrap();
         let other = other.to_str().unwrap();
-        // Into a folder of another worktree: that worktree's top.
+        // Into a folder of another worktree: that worktree's top, with
+        // its branch.
         assert_eq!(
-            moved_worktree(repo, &format!("{other}/src")).as_deref(),
-            Some(other)
+            moved_worktree(repo, &format!("{other}/src")),
+            Some((other.into(), Some("feat/b".into())))
         );
+        // A detached HEAD there: no branch.
+        git(other, &["checkout", "-q", "--detach"]).unwrap();
+        assert_eq!(moved_worktree(repo, other), Some((other.into(), None)));
+        git(other, &["checkout", "-q", "feat/b"]).unwrap();
         // Outside git, or another repository: no move.
         assert_eq!(moved_worktree(repo, elsewhere.to_str().unwrap()), None);
         // A shell started in the checkout, now in the other worktree, with
