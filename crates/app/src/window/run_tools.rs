@@ -291,7 +291,7 @@ impl Root {
                 Either::Right(_) => Err("The page didn't answer: it may still be loading.".into()),
             };
             let result = result.map(|t| vec![ToolContent::Text(t)]);
-            let _ = host.read_with(cx, |host, _| host.answer_tool(call, result));
+            host.read_with(cx, |host, _| host.answer_tool(call, result));
         })
         .detach();
     }

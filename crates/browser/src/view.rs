@@ -711,7 +711,7 @@ impl PageView {
         let image = newest.as_ref().or(self.image.as_ref())?;
         let size = image.size(0);
         let mut bytes = image.as_bytes(0)?.to_vec();
-        for pixel in bytes.chunks_exact_mut(4) {
+        for pixel in bytes.as_chunks_mut::<4>().0 {
             pixel.swap(0, 2);
         }
         Some((size.width.0 as u32, size.height.0 as u32, bytes))
@@ -978,11 +978,11 @@ impl PageView {
             FromHost::PasskeyMessage { message, rp_id, .. } => {
                 self.show_prompt(passkey::Prompt::message(message, &rp_id), cx)
             }
-            FromHost::PasskeyDismiss { .. } => {
-                if self.prompt.as_ref().is_some_and(|p| p.is_question()) {
-                    self.prompt = None;
-                    cx.notify();
-                }
+            FromHost::PasskeyDismiss { .. }
+                if self.prompt.as_ref().is_some_and(|p| p.is_question()) =>
+            {
+                self.prompt = None;
+                cx.notify();
             }
             _ => {}
         }
@@ -1412,7 +1412,7 @@ fn bgra(width: u32, height: u32, pitch: u32, format: u8, bytes: &[u8]) -> Render
         let to = &mut out[row * width * 4..(row + 1) * width * 4];
         to.copy_from_slice(from);
         if swap || opaque {
-            for pixel in to.chunks_exact_mut(4) {
+            for pixel in to.as_chunks_mut::<4>().0 {
                 if swap {
                     pixel.swap(0, 2);
                 }

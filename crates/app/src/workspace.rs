@@ -161,9 +161,7 @@ fn hooks() -> String {
             r#"[{{"hooks":[{{"type":"command","command":"\"${{RIDGED:-true}}\" hook {word}","timeout":5}}]}}]"#
         )
     };
-    let waiting = format!(
-        r#"[{{"matcher":"permission_prompt|agent_needs_input|elicitation_dialog","hooks":[{{"type":"command","command":"\"${{RIDGED:-true}}\" hook needs-you","timeout":5}}]}}]"#
-    );
+    let waiting = r#"[{"matcher":"permission_prompt|agent_needs_input|elicitation_dialog","hooks":[{"type":"command","command":"\"${RIDGED:-true}\" hook needs-you","timeout":5}]}]"#.to_string();
     let events = [
         ("UserPromptSubmit", hook("working")),
         ("PreToolUse", hook("tool")),
@@ -751,6 +749,9 @@ impl Workspace {
     /// the sessions `ridged` kept. Those it lost start when the run is shown.
     /// A new run's agent is `kind`, and begins with `prompt`, when given; a
     /// saved one's is the one it had.
+    // Each is a separate part of the run; a struct of them would serve only
+    // this call.
+    #[allow(clippy::too_many_arguments)]
     pub fn open_run(
         &mut self,
         id: u32,
@@ -773,7 +774,7 @@ impl Workspace {
         }
         let agent = open(
             &place,
-            &[place.cwd.clone()],
+            std::slice::from_ref(&place.cwd),
             &self.path,
             id,
             "agent",
@@ -1179,11 +1180,10 @@ impl Workspace {
         if let Some(Tab::Page {
             url, kept, view, ..
         }) = self.runs.get_mut(run).and_then(|r| r.tabs.get_mut(tab))
+            && let Some(v) = view.take()
         {
-            if let Some(v) = view.take() {
-                *url = v.read(cx).url().to_string();
-                *kept = Kept::of(v.read(cx));
-            }
+            *url = v.read(cx).url().to_string();
+            *kept = Kept::of(v.read(cx));
         }
     }
 
@@ -1253,11 +1253,11 @@ impl Workspace {
     }
 
     pub fn select_tab(&mut self, index: usize) {
-        if let Some(run) = self.runs.get_mut(self.active_run) {
-            if index < run.tabs.len() {
-                run.active_tab = index;
-                run.showing_changes = false;
-            }
+        if let Some(run) = self.runs.get_mut(self.active_run)
+            && index < run.tabs.len()
+        {
+            run.active_tab = index;
+            run.showing_changes = false;
         }
     }
 
@@ -1462,7 +1462,7 @@ impl Run {
             conversation: Some(self.conversation.clone()),
             agent: self.kind,
             tabs: (self.tabs.iter())
-                .filter_map(|t| {
+                .map(|t| {
                     let tab = match t {
                         Tab::Terminal(t) => SavedKind::Shell(
                             (t.session.rsplit("/shell").next())
@@ -1487,7 +1487,7 @@ impl Run {
                         Tab::Agent { url, kept, .. } => SavedKind::Agent(kept.saved(url.clone())),
                     };
                     let name = t.name().map(str::to_string);
-                    Some(SavedTab { tab, name })
+                    SavedTab { tab, name }
                 })
                 .collect(),
             active_tab: self.active_tab,

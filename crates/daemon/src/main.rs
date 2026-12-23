@@ -1432,7 +1432,6 @@ fn size(cols: u16, rows: u16) -> PtySize {
     }
 }
 
-#[allow(clippy::too_many_arguments)]
 /// The folder of a terminal's foreground process: the shell at its prompt,
 /// or the program it's running, Claude Code among them.
 fn foreground_cwd(master: &dyn MasterPty) -> Option<String> {
@@ -4619,6 +4618,7 @@ done
     }
 
     /// A watch is set up: waits for its `Watching`.
+    #[cfg(target_os = "linux")]
     fn watching(events: &mpsc::Receiver<Event>) {
         loop {
             match events.recv_timeout(Duration::from_secs(10)).unwrap() {
@@ -4631,6 +4631,7 @@ done
 
     /// Everything `ridged` was asked has been handled, as a Pong comes
     /// after.
+    #[cfg(target_os = "linux")]
     fn pinged(app: &mut UnixStream, events: &mpsc::Receiver<Event>) {
         write_frame(app, &Request::Ping { sent: 1 }).unwrap();
         while !matches!(

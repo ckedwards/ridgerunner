@@ -400,10 +400,10 @@ impl ChangesView {
             }
             // An edit keeps a previewed file open; and its dot shows.
             let edits = cx.observe(&view, move |this, view, cx| {
-                if view.read(cx).dirty() {
-                    if let Some(o) = this.open.iter_mut().find(|o| o.path == file) {
-                        o.preview = false;
-                    }
+                if view.read(cx).dirty()
+                    && let Some(o) = this.open.iter_mut().find(|o| o.path == file)
+                {
+                    o.preview = false;
                 }
                 cx.notify();
             });
@@ -1477,7 +1477,7 @@ impl ChangesView {
                             .h(px(LINE * (at + 1.)))
                             .overflow_hidden()
                             .bg(t.bg)
-                            .shadow(crate::sticky::shadow(&t))
+                            .shadow(crate::sticky::shadow(t))
                             .cursor_pointer()
                             .hover(|s| s.bg(t.hover))
                             .on_click(cx.listener(move |v, _, _, cx| {

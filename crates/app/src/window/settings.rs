@@ -67,7 +67,7 @@ pub(super) struct Settings {
 
 /// A cell's pair and whether it's the dark one.
 fn cell(index: usize) -> (Pair, bool) {
-    (Pair::ALL[index / 2], index % 2 == 0)
+    (Pair::ALL[index / 2], index.is_multiple_of(2))
 }
 
 /// The cell of the theme in use.

@@ -475,10 +475,10 @@ impl Root {
                     Start::default(),
                     cx,
                     move |root, result, _| {
-                        if let (Err(e), Some(ws)) = (result, root.workspace_by_id(ws_id)) {
-                            if let Some(p) = ws.pending.iter_mut().find(|p| p.id == id) {
-                                p.error = Some(e);
-                            }
+                        if let (Err(e), Some(ws)) = (result, root.workspace_by_id(ws_id))
+                            && let Some(p) = ws.pending.iter_mut().find(|p| p.id == id)
+                        {
+                            p.error = Some(e);
                         }
                     },
                 );
@@ -876,10 +876,10 @@ impl Root {
                                 waiting: false,
                             };
                             ws.pull_requests.insert(path.clone(), entry);
-                            if let (Some(old), Some(new)) = (last_page, page) {
-                                if old != new {
-                                    root.follow_pull_request(ws_id, &path, &old, &new, cx);
-                                }
+                            if let (Some(old), Some(new)) = (last_page, page)
+                                && old != new
+                            {
+                                root.follow_pull_request(ws_id, &path, &old, &new, cx);
                             }
                         }
                         Err(e) => {
@@ -1189,13 +1189,13 @@ impl Root {
     }
 
     fn select_run(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(ws) = self.workspaces.get_mut(self.active) {
-            if index < ws.runs.len() {
-                ws.active_run = index;
-                self.focus_active(window, cx);
-                self.save(cx);
-                cx.notify();
-            }
+        if let Some(ws) = self.workspaces.get_mut(self.active)
+            && index < ws.runs.len()
+        {
+            ws.active_run = index;
+            self.focus_active(window, cx);
+            self.save(cx);
+            cx.notify();
         }
     }
 
@@ -1693,10 +1693,10 @@ impl Root {
                     let tab = (self.workspaces.get_mut(self.active))
                         .and_then(|ws| ws.runs.get_mut(ws.active_run))
                         .and_then(|run| run.tabs.get_mut(index));
-                    if let Some(tab) = tab {
-                        if tab.name().is_some() || text.trim() != tab.title(cx) {
-                            tab.rename(&text);
-                        }
+                    if let Some(tab) = tab
+                        && (tab.name().is_some() || text.trim() != tab.title(cx))
+                    {
+                        tab.rename(&text);
                     }
                 }
                 Renaming::Run { ws, id } => {
@@ -1770,6 +1770,9 @@ impl Root {
     /// worktree of workspace `ws`, and opens the run in it: under `id` for a
     /// saved run, else as a new one, started as `start` says. `done` hears
     /// how it went.
+    // Each is a separate part of the run; a struct of them would serve only
+    // this call and `open_in_container`.
+    #[allow(clippy::too_many_arguments)]
     fn container_run(
         &mut self,
         ws: u64,
@@ -1807,6 +1810,10 @@ impl Root {
         });
     }
 
+    /// Opens the run in `path` in its container, now that it's up, as
+    /// [`Self::container_run`] says.
+    // Its arguments, with the container: see `container_run`.
+    #[allow(clippy::too_many_arguments)]
     fn open_in_container(
         &mut self,
         ws: u64,
@@ -3478,7 +3485,7 @@ impl Root {
             if dialog.setup == Setup::NewBranch {
                 card = card
                     .child(label("New branch".into()))
-                    .child(dialog.name.view(30., &t));
+                    .child(dialog.name.view(30., t));
             }
         }
         card = card.child(self.new_run_agents(t, dialog.agent, cx));
@@ -3859,7 +3866,7 @@ impl Root {
         let ws = &mut self.workspaces[index];
         let dropped: Vec<_> = match closing.run {
             Some(id) => ws.pending.extract_if(.., |p| p.id == id).collect(),
-            None => ws.pending.drain(..).collect(),
+            None => std::mem::take(&mut ws.pending),
         };
         // A run whose container never came up: only its worktree is left.
         let (host, checkout) = (ws.host.clone(), ws.path.clone());
