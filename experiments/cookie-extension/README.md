@@ -118,7 +118,9 @@ The run is under way; what it has shown so far:
   would make that question unneeded (see "Send first" there).
 - **Setup:** `cookie-host install` didn't find Firefox at first, and `install --browser firefox`
   registered it. `install` now also looks for each browser's app in `/Applications`.
-- **Still to try:** keeping alive, the prompts' wording, and Chrome or Edge.
+- **Firefox, keeping alive: it holds.** Left alone, the extension's helper was still
+  connected after 1,500 s: an open native port keeps the event page running.
+- **Still to try:** the prompts' wording, and Chrome or Edge.
 
 ## What it showed here
 
@@ -180,11 +182,12 @@ the helper's log says when (`the browser closed the port after N s`).
   ([bug 1770696](https://bugzilla.mozilla.org/show_bug.cgi?id=1770696)). Since then an open
   native port is meant to keep the page alive. The idle timer has had quirks
   ([bug 1905504](https://bugzilla.mozilla.org/show_bug.cgi?id=1905504),
-  [bug 1874406](https://bugzilla.mozilla.org/show_bug.cgi?id=1874406)). Not tried here: the
-  Mac run measures it.
+  [bug 1874406](https://bugzilla.mozilla.org/show_bug.cgi?id=1874406)). **On the work Mac:
+  confirmed.** Left alone (no browsing, popup closed, no devtools), the helper Firefox
+  started was still connected after 1,500 s, far past the 30 s idle limit.
 - **Fallback:** if a browser drops the port, the popup's *Heartbeat* checkbox has the helper
-  send a message every 20 s, which counts as activity. Whether that's needed is part of
-  the same test.
+  send a message every 20 s, which counts as activity. Neither Chromium nor Firefox needed
+  it.
 - **Browser startup:** the background has a `runtime.onStartup` listener, so it starts with
   the browser and connects.
 
@@ -448,7 +451,7 @@ extension could ask for the host alone, and miss cookies set on the parent.
 
 ## Left open
 
-- The rest of the Mac run: keeping alive, the prompts, Chrome or Edge.
+- The rest of the Mac run: the prompts' wording, Chrome or Edge.
 - Renewals: the extension could forward later changes of a site's cookies
   (`cookies.onChanged`) to keep the pane's session fresh. That only makes sense with the live
   path, since the jar can't be written while the app runs. Not built.
