@@ -1,0 +1,13 @@
+[package]
+name = "extension"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "ridgerunner-extension-host"
+path = "src/main.rs"
+
+[dependencies]
+serde_json = "1"

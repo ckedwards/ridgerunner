@@ -1,0 +1,27 @@
+<!doctype html>
+<html>
+  <head>
+    <meta charset="utf-8" />
+    <title>Ridgerunner: allow a site</title>
+    <link rel="icon" href="icons/icon-32.png" />
+    <link rel="stylesheet" href="page.css" />
+    <style>
+      body { display: grid; place-items: center; min-height: 100vh; }
+      main { width: 440px; padding: 22px 24px; border-radius: 10px; background: var(--raised); border: 1px solid var(--border); }
+      h1 { margin: 14px 0 6px; font-size: 18px; color: var(--bright); }
+    </style>
+  </head>
+  <body>
+    <main>
+      <header><img src="icons/icon-32.png" alt="" />Ridgerunner</header>
+      <h1>Sign Ridgerunner in to <span class="site"></span>?</h1>
+      <p>Ridgerunner’s browser pane can’t sign in to <span class="site"></span> by itself. It can use this
+        browser’s session for it, signing in here first if it needs to.</p>
+      <p class="muted">That needs access to <span class="site"></span>’s cookies, which the browser asks you for
+        next. Ridgerunner reads only the sites you allow, and only when its pane asks.</p>
+      <div class="actions"><button id="deny">Cancel</button><button id="allow" class="go">Allow</button></div>
+    </main>
+    <script src="sites.js"></script>
+    <script src="allow.js"></script>
+  </body>
+</html>
