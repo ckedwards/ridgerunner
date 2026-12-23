@@ -363,8 +363,8 @@ impl Host {
                 ));
                 self.asks.insert(id, stream);
                 let ask = json!({
-                    "type": "handoff", "id": id, "url": m["url"], "sites": m["sites"],
-                    "dry_run": m["dry_run"],
+                    "type": "handoff", "id": id, "url": m["url"], "check": m["check"],
+                    "sites": m["sites"], "dry_run": m["dry_run"],
                 });
                 self.send(&ask, log);
             }

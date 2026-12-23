@@ -26,6 +26,8 @@ function start(kind) {
     const h = hostOf(j.url);
     if (!h) return;
     j.sites = [h];
+    // The page to test: this tab's, if it's on that site.
+    j.check = onSite(host, j.sites) ? tab.url : j.url;
   }
   api.runtime.sendMessage({ cmd: "queue", job: j });
   api.permissions
@@ -51,8 +53,6 @@ async function refresh() {
     b.onclick = () => api.runtime.sendMessage({ cmd: "connect" });
     h.append(b);
   }
-  const waiting = tab && s.asking?.includes(tab.id);
-  $("asking").hidden = !waiting;
   const list = $("events");
   list.replaceChildren(
     ...s.events.map((e) => {
@@ -75,7 +75,6 @@ async function init() {
   $("url").value = host ? `https://${host}/` : "";
   $("send").onclick = () => start("send");
   $("signin").onclick = () => start("signin");
-  $("sendnow").onclick = () => api.runtime.sendMessage({ cmd: "sendnow", tabId: tab.id });
   const { heartbeat } = await api.storage.local.get("heartbeat");
   $("heartbeat").checked = !!heartbeat;
   $("heartbeat").onchange = async (e) => {

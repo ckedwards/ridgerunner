@@ -152,43 +152,72 @@ async function permitted(sites) {
   return api.permissions.contains({ origins: sites.flatMap(originsFor) });
 }
 
-// How long the tab sits on the address opened before the extension asks
-// whether it's signed in.
-const SETTLE_MS = 3000;
-// How long a page that looks like the end of the sign-in must stay before the
-// extension believes it: a "Redirecting…" page (GitHub's, after "Continue")
-// moves on within it, and loading another page cancels the finish.
-const FINISH_SETTLE_MS = 2500;
+// How long a page on the site must stay, with no other page starting to load,
+// before the extension tests the sign-in: "Redirecting…" pages move on
+// within it.
+const SETTLE_MS = 1500;
 
-// Opens `url` in a tab and hands the site off once the sign-in there has
-// finished. Nothing here knows the site; it goes by what a sign-in does:
-//
-// - the tab went to another site (the identity provider) and came back:
-//   signed in;
-// - the site sent the tab on from the address opened without leaving: signed
-//   in already;
-// - the tab sits on the address opened: either a page to click through (such
-//   as GitHub's "Continue") or the site signed in already, which nothing
-//   tells apart without knowing the site. The extension asks: a badge on its
-//   button, and "Signed in: send now" in the popup.
-async function openSignIn(url, sites, storeId, id, dryRun) {
+function pathOf(url) {
+  try {
+    return new URL(url).pathname.replace(/\/$/, "");
+  } catch {
+    return "";
+  }
+}
+
+function shown(url) {
+  try {
+    const u = new URL(url);
+    return u.origin + u.pathname;
+  } catch {
+    return url;
+  }
+}
+
+// Whether the browser is signed in to the page `check`, asked of the site
+// itself: the extension fetches the page with the browser's cookies,
+// following redirects. Signed in if it ends on that page (or under it), on
+// the site. Not signed in if it ends on a sign-in page of the site's own
+// (GitHub's /orgs/<org>/sso?return_to=…), or goes to the identity provider,
+// which the extension can't fetch from, so the fetch fails.
+async function signedIn(check, sites) {
+  try {
+    const res = await fetch(check, { credentials: "include", cache: "no-store", redirect: "follow" });
+    const ok = res.ok && onSite(hostOf(res.url), sites) && pathOf(res.url).startsWith(pathOf(check));
+    return { ok, end: `${shown(res.url)} (${res.status})` };
+  } catch {
+    return { ok: false, end: "a site the extension can't reach: the identity provider, most likely" };
+  }
+}
+
+// Gets the pane signed in to `check`, a page of the site. If the browser is
+// signed in already, it sends the cookies with no tab. Otherwise it opens
+// `url`, the site's sign-in start (or `check` itself), and tests `check` each
+// time a page on the site settles: "Continue", "Redirecting…" and the
+// identity provider's pages fail the test, so nothing is sent early. When
+// the test passes, it sends and closes the tab.
+async function handOff(url, check, sites, storeId, id, dryRun) {
+  const first = await signedIn(check, sites);
+  if (first.ok) {
+    record(`signed in already (${first.end}): sending without a tab`);
+    return sendCookies(sites, storeId, id, dryRun);
+  }
+  record(`not signed in (${shown(check)} goes to ${first.end}): opening the sign-in`);
   const options = { url, active: true };
   if (storeId && api.runtime.getBrowserInfo) options.cookieStoreId = storeId;
   const tab = await api.tabs.create(options);
   pending.set(tab.id, {
     id,
     sites,
-    url,
+    check,
     storeId: storeId ?? tab.cookieStoreId ?? null,
     dryRun,
-    loadingSeen: false,
-    leftSite: false,
-    asking: false,
+    lastEnd: first.end,
     timer: null,
     finishing: false,
     opened: Date.now(),
   });
-  record(`opened ${url} in tab ${tab.id}; waiting for the sign-in to finish`);
+  record(`opened ${shown(url)} in tab ${tab.id}; testing ${shown(check)} as pages settle`);
 }
 
 async function handoffAsked(m) {
@@ -200,85 +229,45 @@ async function handoffAsked(m) {
       `no access to ${sites.join(", ")}: open the extension's popup on the site and allow it once`,
     );
   }
-  openSignIn(m.url, sites, null, m.id, m.dry_run);
-}
-
-function stopAsking(tabId, p) {
-  clearTimeout(p.timer);
-  p.timer = null;
-  if (p.asking) {
-    p.asking = false;
-    api.action.setBadgeText({ tabId, text: "" }).catch(() => {});
-  }
+  handOff(m.url, m.check ?? m.url, sites, null, m.id, m.dry_run);
 }
 
 function check(tabId, tab) {
   const p = pending.get(tabId);
   if (!p || p.finishing) return;
-  stopAsking(tabId, p);
-  // The new tab's own blank page may report itself loaded before the
-  // address opened starts loading; it doesn't count.
-  if (!p.loadingSeen) return;
-  const url = tab.url;
-  const host = hostOf(url ?? "");
-  if (!onSite(host, p.sites)) {
-    // A visible page that isn't on the web (about:) doesn't count. A hidden
-    // address is a site the extension has no access to: the identity
-    // provider, most likely.
-    if (url && !host) return;
-    if (!p.leftSite) record(`tab ${tabId} left the site (${host ?? "for a site it can't see"})`);
-    p.leftSite = true;
-    return;
-  }
-  const why = p.leftSite
-    ? "back on the site from the sign-in"
-    : url && withoutHash(url) !== withoutHash(p.url)
-      ? "sent on from the address opened: signed in already"
-      : null;
-  if (why) {
-    p.timer = setTimeout(() => {
-      if (pending.get(tabId) === p && !p.finishing) finish(tabId, p, why);
-    }, FINISH_SETTLE_MS);
-    return;
-  }
-  p.timer = setTimeout(() => {
+  clearTimeout(p.timer);
+  if (!onSite(hostOf(tab.url ?? ""), p.sites)) return;
+  p.timer = setTimeout(async () => {
     if (pending.get(tabId) !== p || p.finishing) return;
-    p.asking = true;
-    api.action.setBadgeText({ tabId, text: "send" }).catch(() => {});
-    record(
-      `tab ${tabId} stays on the address opened: sign in there, or if it's signed in already, ` +
-        `click the extension's button and "Signed in: send now"`,
-    );
+    const t = await signedIn(p.check, p.sites);
+    if (pending.get(tabId) !== p || p.finishing) return;
+    if (t.ok) return finish(tabId, p, `${shown(p.check)} answers: ${t.end}`);
+    if (t.end !== p.lastEnd) record(`not yet: ${shown(p.check)} goes to ${t.end}`);
+    p.lastEnd = t.end;
   }, SETTLE_MS);
 }
 
 function finish(tabId, p, why) {
-  stopAsking(tabId, p);
+  clearTimeout(p.timer);
   p.finishing = true;
-  record(`tab ${tabId}: sign-in finished (${why}, ${Math.round((Date.now() - p.opened) / 1000)} s)`);
-  // The page has settled, so the cookies have landed; a moment more for any
-  // set by its scripts.
-  setTimeout(async () => {
-    await sendCookies(p.sites, p.storeId, p.id, p.dryRun);
+  record(`tab ${tabId}: signed in (${why}, ${Math.round((Date.now() - p.opened) / 1000)} s)`);
+  sendCookies(p.sites, p.storeId, p.id, p.dryRun).finally(() => {
     pending.delete(tabId);
     api.tabs.remove(tabId).catch(() => {});
-  }, 300);
+  });
 }
 
 api.tabs.onUpdated.addListener((tabId, info, tab) => {
   const p = pending.get(tabId);
   if (!p) return;
-  if (info.status === "loading") {
-    p.loadingSeen = true;
-    stopAsking(tabId, p);
-  }
+  if (info.status === "loading") clearTimeout(p.timer);
   if (info.status === "complete") check(tabId, tab);
 });
 
 api.tabs.onRemoved.addListener((tabId) => {
   const p = pending.get(tabId);
   if (p && !p.finishing) {
-    stopAsking(tabId, p);
+    clearTimeout(p.timer);
     pending.delete(tabId);
     failed(p.id, `the sign-in tab for ${p.sites.join(", ")} was closed before it finished`);
   }
@@ -292,7 +281,7 @@ function runQueued() {
   const p = job.tabId != null ? pending.get(job.tabId) : null;
   if (job.kind === "send" && p && !p.finishing) finish(job.tabId, p, "you sent it");
   else if (job.kind === "send") sendCookies(job.sites, job.storeId, null, job.dryRun);
-  else openSignIn(job.url, job.sites, job.storeId, null, job.dryRun);
+  else handOff(job.url, job.check ?? job.url, job.sites, job.storeId, null, job.dryRun);
 }
 
 // Firefox may close the popup while it asks for the permission, so the
@@ -308,7 +297,6 @@ api.runtime.onMessage.addListener((m, _sender, reply) => {
         lastError,
         events,
         pending: pending.size,
-        asking: [...pending].filter(([, p]) => p.asking && !p.finishing).map(([id]) => id),
         backgroundUpSecs: Math.round((Date.now() - startedAt) / 1000),
       });
       return;
@@ -325,12 +313,6 @@ api.runtime.onMessage.addListener((m, _sender, reply) => {
       record("access not granted: nothing sent");
       reply({});
       return;
-    case "sendnow": {
-      const p = pending.get(m.tabId);
-      if (p && !p.finishing) finish(m.tabId, p, "you said it's signed in");
-      reply({});
-      return;
-    }
     case "connect":
       connect().then(() => reply({}));
       return true;

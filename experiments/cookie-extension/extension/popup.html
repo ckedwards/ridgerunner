@@ -17,18 +17,14 @@
   <body>
     <h1>Hand off to Ridgerunner</h1>
     <section id="helper" class="muted">…</section>
-    <section id="asking" hidden>
-      This tab is a sign-in Ridgerunner asked for, and it hasn't seen one happen. Signed in
-      here? <button id="sendnow">Signed in: send now</button>
-    </section>
     <section>
       <div>Site: <b id="site">…</b> <span id="store" class="muted"></span></div>
       <button id="send">Send its cookies to the pane</button>
       <div>
-        <label>Sign-in start (opened in a new tab, closed when done):
+        <label>Sign-in start (opened in a new tab if this page needs a sign-in; closed when done):
           <input id="url" type="url" />
         </label>
-        <button id="signin">Sign in there, then send</button>
+        <button id="signin">Sign in if needed, then send</button>
       </div>
       <label><input id="dry" type="checkbox" /> Dry run: the helper writes nothing</label><br />
       <label><input id="heartbeat" type="checkbox" /> Heartbeat every 20 s (for the keep-alive test; reconnects)</label>

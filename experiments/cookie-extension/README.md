@@ -62,44 +62,48 @@ The extension's ID is fixed:
 
 The helper's manifests name those IDs, so only this extension can start it.
 
-### When a sign-in counts as finished
+### When a sign-in counts as finished: a test page
 
-The extension opens the address it was given in a new tab and goes by what any sign-in does,
-not by knowledge of the site:
+The extension asks the site itself. A handoff names the **page wanted**, the test page: in
+the spike `ask`'s argument, in the feature the page the pane was opening when it was sent to
+the identity provider.
 
-- **back on the site from the sign-in:** the tab went to another site (the identity provider,
-  whose address the extension can't see without access to it) and came back. It sends the
-  cookies and closes the tab.
-- **sent on from the address opened:** the site redirected to another page of its own without
-  leaving, which a site does when you're signed in already. It sends and closes too.
-- **sits on the address opened:** this is either a page to click through, such as GitHub's
-  *Continue*, or a site you're signed in to already. Nothing tells those apart without knowing
-  the site.
-  - After 3 s the extension asks: a `send` badge on its button, and *Signed in: send now* in
-    its popup.
-  - If you click through instead, the tab goes to the sign-in, and the first case takes over.
+- **The test:** the extension fetches the page in the background with the browser's cookies,
+  following redirects.
+  - **Signed in:** the fetch ends on that page (or under it), on the site.
+  - **Not signed in:** it ends on a sign-in page of the site's own (GitHub's
+    `/orgs/<org>/sso?return_to=…`), or goes to the identity provider. The extension has no
+    access to the identity provider, so that fetch fails.
+- **Before any tab:** if the test passes, the browser is signed in. The extension sends the
+  cookies at once, with no tab.
+- **Otherwise:** it opens the site's sign-in start (`ask --sign-in`, else the page itself).
+  Each time a page on the site settles (1.5 s with no other page loading), it tests again.
+  - *Continue*, "Redirecting…" and the identity provider's pages fail the test, so nothing is
+    sent early.
+  - When the test passes, it sends and closes the tab.
+- **The popup's *Send its cookies to the pane*** on the sign-in tab sends at once, as a way
+  out if the test never passes.
 
-The first two only count once the page has settled: 2.5 s with no other page starting to
-load. A page that sends you on by itself is the reason. GitHub, after *Continue*, shows a
-"Redirecting…" page of its own at a new address, then goes to the identity provider. Without
-the wait it looks like the site sending you on, signed in. The new tab's own blank page, which
-may report itself loaded before the address starts loading, doesn't count as having left.
+Nothing here knows a site. In the feature, the sign-in start comes from the request Ladybird
+was sent to the identity provider with (SAML's `AssertionConsumerServiceURL`, OIDC's
+`redirect_uri`), as #65's README sketches. For a GitHub organization it is
+`https://github.com/orgs/<org>/sso`. Opening the page itself works too: a site sends it on to
+its sign-in.
 
-So open the site's sign-in start or its home page, not a deep page. A deep page that redirects
-to a sign-in page of the site's own (`/sso?return_to=…`) would look signed in already. In the
-feature, the app takes the sign-in start from the request Ladybird was sent to the identity
-provider with (SAML's `AssertionConsumerServiceURL`, OIDC's `redirect_uri`), as #65's README
-sketches. For GitHub Enterprise Managed Users, that start is
-`https://github.com/enterprises/<slug>/sso`.
+**How it got there.** Four versions came before, and each failed on the work Mac.
 
-**How it got there.** Two earlier versions knew each site's session cookie and finished when
-it was there. On the work Mac, both sent too early, on GitHub's *Continue* page. An EMU session
-(`user_session`) outlives the enterprise's Entra sign-in. When that lapses, `/sso` asks you to
-*Continue* while `user_session` stays, so a session cookie being there doesn't mean signed in.
-Another site, already signed in in the browser, loaded at the address opened, and that
-version waited forever. The first version with the rules above sent too early on GitHub's
-"Redirecting…" page, after *Continue*, which led to the wait for the page to settle. The rules
-need no site knowledge, and cover all three.
+1. The first two knew each site's session cookie and finished when it was there. Both sent
+   too early, on GitHub's *Continue* page. A GitHub session (`user_session`) outlives the
+   organization's Entra sign-in. When that lapses, `/sso` asks you to *Continue* while
+   `user_session` stays, so a session cookie being there doesn't mean signed in.
+2. The third read the tab's moves: away to the identity provider and back, or a redirect
+   within the site. It needed you to say *Send now* when a page just stayed. On a site
+   already signed in in the browser, the page stayed and it asked you.
+3. The fourth sent on GitHub's "Redirecting…" page, after *Continue*, which looked like a
+   redirect within the site. It needed a wait for the page to settle, and then it worked in
+   Chrome.
+
+The test page replaces all that guessing with the question that matters.
 
 ## On the work Mac
 
@@ -118,16 +122,18 @@ The run is under way; what it has shown so far:
     browser asks, and the extension carries out the sign-in and hands the session over.
   - Two earlier tries had sent too early (see "How it got there").
 - **Another site behind the work sign-in, already signed in in Firefox:** the tab loaded at
-  the address opened and stayed. The first try waited forever, which led to the rules above.
-  With them, the extension asked, and *Signed in: send now* sent the session. The live path
-  would make that question unneeded (see "Send first" there).
+  the address opened and stayed. The first try waited forever. The third version asked, and
+  *Send now* sent the session. With the test page, it would send with no tab; to try.
 - **Setup:** `cookie-host install` didn't find Firefox at first, and `install --browser firefox`
   registered it. `install` now also looks for each browser's app in `/Applications`.
-- **GitHub with the rules above:** the first try sent on GitHub's "Redirecting…" page, right
-  after *Continue*, before the sign-in. Fixed by waiting for the page to settle; to try again.
+- **Chrome, GitHub, a watched sign-in (2026-12-23): it works.** The fourth version, which
+  waits for the page to settle, waited through *Continue*, "Redirecting…" and the Entra
+  sign-in, sent, and the pane opened the organization's private repository. The first try,
+  without the wait, had sent on "Redirecting…".
 - **Firefox, keeping alive: it holds.** Left alone, the extension's helper was still
   connected after 1,500 s: an open native port keeps the event page running.
-- **Still to try:** the prompts' wording, and Chrome or Edge.
+- **Still to try:** the test page, in Firefox and Chrome. Does a fetch from Firefox's
+  background carry the site's cookies? Then the prompts' wording.
 
 ## What it showed here
 
@@ -139,10 +145,12 @@ Linux, Chromium 158 headless, with a throwaway `--user-data-dir` and the helper 
 - The fake GitHub's `/sso` shows a *Continue* page that clicks itself after 1.5 s, with a
   session or without, renewing the session cookie unchanged, as GitHub does. *Continue* leads
   to a "Redirecting…" page of the site's own, which goes on to the identity provider after
-  0.8 s. Without the settle wait, the extension sent on that page, with no session, as it did
-  on the work Mac.
+  0.8 s.
 - The fake identity provider answers with a form that posts itself back to `/saml/consume`,
   which sets GitHub's cookies with a new token, as SAML does.
+- `/private` opens only with a token from a sign-in that hasn't lapsed. Otherwise it redirects
+  to `/sso?return_to=/private`, as GitHub does for an organization's private repository.
+  `/lapse` lapses every token, as an organization's SSO lapses.
 - The pane was a fixture jar holding a personal `user_session`.
 
 **What happened:**
@@ -155,14 +163,14 @@ Linux, Chromium 158 headless, with a throwaway `--user-data-dir` and the helper 
 - **Writing:** they reached the helper over native messaging, and it wrote them with their
   flags, SameSite and expiry. `_gh_sess` went in the way Ladybird stores a session cookie.
   `saved_user_sessions` held both accounts, the EMU one first. Another site's cookie stayed put.
-- **Watched sign-ins (`ask`):**
+- **The test page (`ask https://github.com/private`):** the extension's background fetch
+  carried the site's cookies, `SameSite=Lax` and HttpOnly ones included.
 
   | Case | What the extension did |
   |---|---|
-  | no session: *Continue*, "Redirecting…", then the identity provider | waited through all three; finished back on the site, 5 s |
-  | a lapsed session: *Continue* shown with `user_session` there | the same |
-  | signed in, the site redirects on (`/go`) | finished once the page settled: sent on from the address opened, 3 s |
-  | signed in, the page stays at the address opened (`/home`) | asked after 3 s; *Signed in: send now* from the popup finished it |
+  | not signed in (`--sign-in https://github.com/sso`) | the test went to `/sso`; opened the tab; the tests on *Continue* and "Redirecting…" failed; sent once `/private` answered, 4 s |
+  | signed in | the test passed: sent with no tab |
+  | lapsed, the page itself opened | it redirected to *Continue*; through the sign-in; sent once the test passed, 4 s |
 
 - **App open:** with Ladybird's host holding the jar, the write was refused, naming the host's
   pid, and the refusal reached both the extension and the command. Another process holding it
@@ -270,17 +278,15 @@ work sign-in will do; GitHub is the example, and `app.example.com` stands for an
       `would write …`.
    2. Untick *Dry run* and send again: `wrote N cookies for <site> into the pane`.
    3. Start Ridgerunner and open the page in the pane. Then quit Ridgerunner again.
-3. **A sign-in the extension watches:** with Ridgerunner quit, run `ask` with the site's
-   sign-in start or home page:
+3. **A sign-in the extension watches:** with Ridgerunner quit, run `ask` with the page you
+   want (the test page) and, if you like, the site's sign-in start:
    ```sh
-   ./target/release/cookie-host ask 'https://github.com/enterprises/<slug>/sso'
+   ./target/release/cookie-host ask 'https://github.com/<org>/<repo>/pull/<n>' --sign-in 'https://github.com/orgs/<org>/sso'
    ./target/release/cookie-host ask 'https://app.example.com/'
    ```
-   - The browser opens a tab. Sign in there if asked, *Continue* included.
-   - The tab should close by itself once you're back on the site, and the command prints what
-     it wrote.
-   - If you're signed in already and the page just stays, the extension's button shows `send`
-     after 3 s: click it, then *Signed in: send now*.
+   - If the browser is signed in, it sends with no tab, and the command prints what it wrote.
+   - Otherwise the browser opens a tab. Sign in there, *Continue* included. The tab closes by
+     itself once the page you want opens with the browser's cookies.
    - Start Ridgerunner and open the page.
    - `--browser firefox` or `--browser edge` picks a browser when several have the extension.
 4. **The permission prompts:** note each prompt's exact wording, in both browsers (see below).
@@ -303,7 +309,7 @@ backup.
 |---|---|---|
 | `status` / popup | *Helper connected* | *Specified native messaging host not found* (`install` not run, or for another browser); *Access to the specified native messaging host is forbidden* (the extension's ID isn't the one the manifest names) |
 | send | `wrote N cookies` | `has no cookies for …` (not signed in in that cookie store, or a Firefox container: open the popup on a tab in that container); `Ridgerunner's browser pane holds its cookie jar (pid …)` (quit it, or kill a host left behind) |
-| `ask` | the tab closes by itself, or after *Signed in: send now*, and the command prints `Wrote …` | *no access to …* (allow the site once from the popup); the tab closes before you've signed in (say which page it was on) |
+| `ask` | `signed in already … sending without a tab`, or the tab closes by itself after the sign-in; the command prints `Wrote …` | *no access to …* (allow the site once from the popup); the tab stays open after you've signed in, with `not yet: … goes to …` in the popup's list (say where it goes) |
 | the page in the pane | opens signed in | sign-in page, AADSTS53000 or a loop |
 | keeping alive | still listed after 10 min | gone: the log line, per browser |
 
@@ -386,15 +392,11 @@ would go like this, with the pieces above unchanged.
      `status` does.
    - If no helper is running, no browser has the extension, and the app falls back to opening
      the URL in the default browser, with #65's file copy for Firefox.
-   - **Send first, sign in only if that wasn't enough.** The app asks only because the pane
-     was sent to the identity provider. So it first has the extension send the browser's
-     cookies for the site as they are, with no tab, and reloads the page.
-     - If the pane gets in, the browser was signed in and nothing more is needed.
-     - If the pane is sent to the identity provider again, the cookies weren't enough (a
-       lapsed organization SSO on GitHub, say). Only then does the app have the extension
-       open the sign-in tab and watch it.
-     - That needs no site knowledge, and leaves no case for the spike's "Signed in: send
-       now". The tab that sits on the address opened is then always a page to click through.
+   - **The test page is the page the pane wanted.** The extension's test says the browser's
+     session opens it, which is what the pane needs, so most handoffs need no tab at all. If
+     the pane is still sent to the identity provider after the handoff, something the test
+     can't see is missing, such as a session bound to the browser. Then the app stops and
+     says so, rather than looping.
 3. **The app gives them to the pane:** a new message, `ToHost::SetCookies = 30`, carries the
    site's URL and one `Set-Cookie` line per cookie in `protocol.rs`'s encoding (a `u32` count,
    then strings). It goes to no view in particular, as `ColorScheme` does. The app writes each
@@ -466,6 +468,9 @@ extension could ask for the host alone, and miss cookies set on the parent.
   (`cookies.onChanged`) to keep the pane's session fresh. That only makes sense with the live
   path, since the jar can't be written while the app runs. Not built.
 - Firefox containers: the popup sends from the current tab's container, which is untested.
-  `ask` uses the default store.
+  `ask` uses the default store, and the test page's fetch always does.
+- Firefox's background fetch: whether it carries the site's cookies (Total Cookie
+  Protection, SameSite) is what the test page rests on there. If it doesn't, the test never
+  passes, and the popup's *Send* is the way out.
 - Chrome's device-bound session credentials (DBSC): a session bound to a key in Chrome would
   not work when copied. #65's run saw none, but it read Firefox.

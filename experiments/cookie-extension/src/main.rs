@@ -29,9 +29,11 @@ cookie-host: hands a site's session from your browser to Ridgerunner's pane
   cookie-host uninstall [--browser NAME]… | --dir DIR --kind …
   cookie-host status
       the helpers running (one per browser whose extension is connected)
-  cookie-host ask URL [--site HOST]… [--browser NAME] [--dry-run] [--timeout SECS]
-      asks the extension to open URL, wait for the sign-in to finish, and
-      send the site's cookies (HOST, default URL's host) to the pane
+  cookie-host ask PAGE [--sign-in URL] [--site HOST]… [--browser NAME] [--dry-run] [--timeout SECS]
+      gets the pane signed in to PAGE, the page wanted: the extension tests it
+      with the browser's cookies, sends them if it passes, and otherwise opens
+      URL (the site's sign-in start; default PAGE), tests PAGE as pages
+      settle, and sends once it passes. HOST defaults to PAGE's host
   cookie-host clear --site HOST…
       takes the pane's cookies for the sites out of its jar (app closed), so a
       test starts signed out of them
@@ -52,6 +54,7 @@ struct Options {
     dir: Option<PathBuf>,
     kind: Option<install::Kind>,
     extension_id: Option<String>,
+    sign_in: Option<String>,
     dry_run: bool,
     timeout: u64,
 }
@@ -80,6 +83,7 @@ fn parse(args: &[String]) -> Result<Options, String> {
                 })
             }
             "--extension-id" => o.extension_id = Some(value()?),
+            "--sign-in" => o.sign_in = Some(value()?),
             "--dry-run" => o.dry_run = true,
             "--timeout" => o.timeout = value()?.parse().map_err(|_| "--timeout takes seconds")?,
             "-h" | "--help" => return Err(USAGE.into()),
@@ -219,8 +223,9 @@ fn host_of(url: &str) -> Option<String> {
 
 fn ask(o: &Options) -> Result<(), String> {
     let [url] = o.positional.as_slice() else {
-        return Err("ask takes one URL: the site's sign-in start or any page of it".into());
+        return Err("ask takes one URL: the page the pane should get to".into());
     };
+    let sign_in = o.sign_in.as_deref().unwrap_or(url);
     let sites = if o.sites.is_empty() {
         vec![host_of(url).ok_or_else(|| format!("{url} has no host"))?]
     } else {
@@ -241,12 +246,12 @@ fn ask(o: &Options) -> Result<(), String> {
         sites.join(", ")
     );
     println!(
-        "Sign in in the tab it opens. If the tab stays on the site because you're signed in \
-         already, click the extension's button, then \"Signed in: send now\"."
+        "If the browser isn't signed in, it opens {sign_in}: sign in there, and the tab closes \
+         once {url} opens with its cookies."
     );
     let reply = host::request(
         &chosen.0,
-        &json!({"type": "ask", "url": url, "sites": sites, "dry_run": o.dry_run}),
+        &json!({"type": "ask", "url": sign_in, "check": url, "sites": sites, "dry_run": o.dry_run}),
         Duration::from_secs(o.timeout),
     )?;
     if reply["ok"].as_bool() != Some(true) {
