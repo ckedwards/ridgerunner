@@ -79,6 +79,10 @@ async function init() {
     // A new hello carries it: the helper starts again.
     api.runtime.reload();
   };
+  // The background tries once when it starts. If the helper wasn't
+  // installed then, opening the popup tries again.
+  const s = await api.runtime.sendMessage({ cmd: "state" });
+  if (!s.connected) await api.runtime.sendMessage({ cmd: "connect" });
   refresh();
   setInterval(refresh, 700);
 }
