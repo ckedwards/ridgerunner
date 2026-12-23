@@ -174,7 +174,28 @@ the pane rather than showing AADSTS53000, and why isn't known.
 
 ## What it shows
 
-*To come, from the run on the work Mac.*
+**It works.** On 2026-12-22, on the work Mac, with the work enterprise signed in in Firefox
+(the user's default browser) through Entra:
+
+- `copy` wrote Firefox's github.com cookies into the pane's profile, and `inspect` then showed
+  `user_session` present in the pane's jar.
+- With Ridgerunner started again, **the work pull request opened in the pane.** Nothing sent
+  it to Entra, and GitHub showed no error. So GitHub accepts a session Firefox got through
+  Entra when Ladybird presents it: it isn't bound to Firefox's user agent or to anything
+  Ladybird lacks. The device check happens once, at the sign-in, and the session that comes
+  out of it can be copied.
+
+What it leaves open:
+
+- **Beside a personal account:** the pane had no personal GitHub session at the time, so the
+  account switcher had nothing to switch to. Whether `saved_user_sessions`, merged as `copy`
+  does, keeps both accounts usable is still to try. Sign in to the personal account in the
+  pane, then copy again and use *Switch account*.
+- **How long it lasts:** `user_session` expires two weeks after the last visit, and the user
+  understands that to be how long the work enterprise's session lasts too. It hasn't been
+  measured yet: the next time GitHub sends the pane to Entra tells, and so how often a handoff
+  would repeat.
+- **SharePoint Online:** not run yet.
 
 ## The live path, sketched
 
