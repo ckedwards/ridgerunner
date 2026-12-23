@@ -9,12 +9,12 @@ use std::{
 };
 
 use gpui::{
-    BorderStyle, Bounds, ClipboardItem, Context, CursorStyle, ElementInputHandler, FocusHandle,
-    Font, FontFallbacks, FontFeatures, FontStyle, FontWeight, Hsla, KeyDownEvent, KeyUpEvent,
-    Modifiers, ModifiersChangedEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
-    Pixels, Point, ScrollDelta, ScrollEvent, ShapedLine, SharedString, StrikethroughStyle,
-    TextAlign, TextRun, UTF16Selection, UnderlineStyle, Window, canvas, div, fill, outline, point,
-    prelude::*, px, size,
+    App, BorderStyle, Bounds, ClipboardItem, Context, CursorStyle, DispatchPhase,
+    ElementInputHandler, Entity, FocusHandle, Font, FontFallbacks, FontFeatures, FontStyle,
+    FontWeight, Hsla, KeyDownEvent, KeyUpEvent, Modifiers, ModifiersChangedEvent, MouseButton,
+    MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, ScrollDelta, ScrollEvent,
+    ShapedLine, SharedString, StrikethroughStyle, TextAlign, TextRun, UTF16Selection,
+    UnderlineStyle, Window, canvas, div, fill, outline, point, prelude::*, px, size,
 };
 use libghostty_vt::{
     Terminal,
@@ -167,7 +167,11 @@ pub struct TerminalView {
     release_event: ReleaseEvent<'static>,
     drag_event: DragEvent<'static>,
     started: Instant,
+    /// The left button was pressed in the terminal and hasn't come up.
     left_down: bool,
+    /// The buttons whose press went to the program and haven't come up,
+    /// as `button_bit`s: each gets its release, once.
+    sent: u8,
     family: SharedString,
     points: f32,
     metrics: Option<Metrics>,
@@ -344,6 +348,7 @@ impl TerminalView {
             drag_event: DragEvent::new()?,
             started: Instant::now(),
             left_down: false,
+            sent: 0,
             family,
             points,
             metrics: None,
@@ -1346,6 +1351,9 @@ impl TerminalView {
             return;
         }
         if let Some(button) = mouse_button(ev.button) {
+            if self.term.is_mouse_tracking().unwrap_or(false) {
+                self.sent |= button_bit(ev.button);
+            }
             self.send_mouse(
                 mouse::Action::Press,
                 Some(button),
@@ -1357,10 +1365,21 @@ impl TerminalView {
         }
     }
 
+    /// The left button is selecting: held, and its press not the program's.
     fn is_selecting(&self) -> bool {
-        self.left_down && self.gesture.click_count(&self.term).unwrap_or(0) > 0
+        self.left_down
+            && self.sent & button_bit(MouseButton::Left) == 0
+            && self.gesture.click_count(&self.term).unwrap_or(0) > 0
     }
 
+    /// A button pressed in the terminal is held: the terminal has the
+    /// mouse, wherever in the window it goes (`follow_drag`).
+    fn dragging(&self) -> bool {
+        self.left_down || self.link_pressed || self.sent != 0
+    }
+
+    /// A button released anywhere in the window. Only one pressed in the
+    /// terminal comes up in it, and once.
     fn mouse_up(&mut self, ev: &MouseUpEvent, window: &mut Window, cx: &mut Context<Self>) {
         let was_selecting = self.is_selecting();
         if ev.button == MouseButton::Left && self.link_pressed {
@@ -1384,10 +1403,40 @@ impl TerminalView {
             cx.notify();
             return;
         }
+        // The program gets the release of a press it got, and no other.
+        let bit = button_bit(ev.button);
+        if self.sent & bit == 0 {
+            return;
+        }
+        self.sent &= !bit;
         if let Some(button) = mouse_button(ev.button) {
             self.send_mouse(
                 mouse::Action::Release,
                 Some(button),
+                ev.position,
+                ev.modifiers,
+                self.sent != 0,
+                window,
+            );
+        }
+    }
+
+    /// The pointer moving over the terminal. While a button pressed in it
+    /// is held, `drag_move` has the button's part.
+    fn mouse_move(&mut self, ev: &MouseMoveEvent, window: &mut Window, cx: &mut Context<Self>) {
+        self.pointer = Some(ev.position);
+        self.leave_note(Some(ev.position), cx);
+        self.link_keys = ev.modifiers.secondary(cx);
+        self.find_link(cx);
+        if self.dragging() {
+            return;
+        }
+        // A button held now was pressed elsewhere: the program didn't get
+        // its press, so it's told only of the pointer.
+        if self.term.is_mouse_tracking().unwrap_or(false) {
+            self.send_mouse(
+                mouse::Action::Motion,
+                None,
                 ev.position,
                 ev.modifiers,
                 false,
@@ -1396,11 +1445,25 @@ impl TerminalView {
         }
     }
 
-    fn mouse_move(&mut self, ev: &MouseMoveEvent, window: &mut Window, cx: &mut Context<Self>) {
-        self.pointer = Some(ev.position);
-        self.leave_note(Some(ev.position), cx);
-        self.link_keys = ev.modifiers.secondary(cx);
-        self.find_link(cx);
+    /// The pointer moving anywhere in the window while a button pressed in
+    /// the terminal is held: a selection follows it outside the terminal,
+    /// held to its edge, and a program with the mouse is told of it there
+    /// too. With no button held now, the release came where the window
+    /// didn't hear it, outside it or after another app took the pointer,
+    /// and the drag ends here.
+    fn drag_move(&mut self, ev: &MouseMoveEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if ev.pressed_button.is_none() {
+            for button in [MouseButton::Left, MouseButton::Middle, MouseButton::Right] {
+                let up = MouseUpEvent {
+                    button,
+                    position: ev.position,
+                    modifiers: ev.modifiers,
+                    click_count: 1,
+                };
+                self.mouse_up(&up, window, cx);
+            }
+            return;
+        }
         if self.is_selecting() {
             let (x, y) = self.local(ev.position, window);
             let point = self.grid_point(ev.position);
@@ -1426,14 +1489,14 @@ impl TerminalView {
             cx.notify();
             return;
         }
-        if self.term.is_mouse_tracking().unwrap_or(false) {
+        if self.sent != 0 {
             let button = ev.pressed_button.and_then(mouse_button);
             self.send_mouse(
                 mouse::Action::Motion,
                 button,
                 ev.position,
                 ev.modifiers,
-                button.is_some(),
+                true,
                 window,
             );
         }
@@ -1558,6 +1621,41 @@ fn mods(m: Modifiers) -> key::Mods {
         out |= key::Mods::SUPER;
     }
     out
+}
+
+/// A drag that starts in the terminal goes on outside it. The terminal's
+/// own listeners hear the mouse only over it, so these, the window's, take
+/// its buttons' releases and, while one is held, its moves, wherever they
+/// are. They run first, in the capture phase, and the terminal's
+/// `mouse_move` lets a move they took go.
+fn follow_drag(view: &Entity<TerminalView>, window: &mut Window) {
+    fn held(view: &gpui::WeakEntity<TerminalView>, cx: &App) -> bool {
+        view.upgrade().is_some_and(|v| v.read(cx).dragging())
+    }
+    let view = view.downgrade();
+    window.on_mouse_event({
+        let view = view.clone();
+        move |ev: &MouseMoveEvent, phase, window, cx| {
+            if phase == DispatchPhase::Capture && held(&view, cx) {
+                let _ = view.update(cx, |v, cx| v.drag_move(ev, window, cx));
+            }
+        }
+    });
+    window.on_mouse_event(move |ev: &MouseUpEvent, phase, window, cx| {
+        if phase == DispatchPhase::Capture && held(&view, cx) {
+            let _ = view.update(cx, |v, cx| v.mouse_up(ev, window, cx));
+        }
+    });
+}
+
+/// The buttons a program can be sent, as bits.
+fn button_bit(b: MouseButton) -> u8 {
+    match b {
+        MouseButton::Left => 1,
+        MouseButton::Middle => 2,
+        MouseButton::Right => 4,
+        _ => 0,
+    }
 }
 
 fn mouse_button(b: MouseButton) -> Option<mouse::Button> {
@@ -1756,9 +1854,6 @@ impl Render for TerminalView {
             .on_mouse_down(MouseButton::Left, cx.listener(Self::mouse_down))
             .on_mouse_down(MouseButton::Middle, cx.listener(Self::mouse_down))
             .on_mouse_down(MouseButton::Right, cx.listener(Self::mouse_down))
-            .on_mouse_up(MouseButton::Left, cx.listener(Self::mouse_up))
-            .on_mouse_up(MouseButton::Middle, cx.listener(Self::mouse_up))
-            .on_mouse_up(MouseButton::Right, cx.listener(Self::mouse_up))
             .on_mouse_move(cx.listener(Self::mouse_move))
             .on_scroll(cx.listener(Self::scroll))
             .child(
@@ -1771,6 +1866,7 @@ impl Render for TerminalView {
                         }
                     },
                     move |bounds, frame, window, cx| {
+                        follow_drag(&view, window);
                         window.handle_input(&focus, ElementInputHandler::new(bounds, view), cx);
                         let frame = match frame {
                             Ok(frame) => frame,
@@ -1945,15 +2041,7 @@ mod tests {
     ) {
         let typed = Arc::new(Typed::default());
         let pty = typed.clone();
-        let black = Rgb { r: 0, g: 0, b: 0 };
-        let colors = Colors {
-            foreground: black,
-            background: black,
-            cursor: black,
-            ansi: [black; 16],
-            dark: true,
-        };
-        let (view, cx) = cx.add_window_view(|_, cx| TerminalView::new(pty, colors, cx).unwrap());
+        let (view, cx) = cx.add_window_view(|_, cx| TerminalView::new(pty, black(), cx).unwrap());
         let events = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
         let heard = events.clone();
         cx.update(|_, cx| {
@@ -1969,6 +2057,130 @@ mod tests {
         view.update(cx, |v, cx| v.feed(&bytes, cx));
         cx.run_until_parked();
         (view, typed, events, cx)
+    }
+
+    fn black() -> Colors {
+        let black = Rgb { r: 0, g: 0, b: 0 };
+        Colors {
+            foreground: black,
+            background: black,
+            cursor: black,
+            ansi: [black; 16],
+            dark: true,
+        }
+    }
+
+    /// A window with a terminal in its right half, as one beside another
+    /// pane is, and nothing in its left.
+    struct Beside(Entity<TerminalView>);
+
+    impl Render for Beside {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            div()
+                .size_full()
+                .flex()
+                .child(div().w_1_2().h_full())
+                .child(div().w_1_2().h_full().child(self.0.clone()))
+        }
+    }
+
+    /// A terminal showing `text` beside an empty half of the window, drawn,
+    /// and the bytes it sends its program.
+    fn beside<'a>(
+        text: &str,
+        cx: &'a mut TestAppContext,
+    ) -> (Entity<TerminalView>, Arc<Typed>, &'a mut VisualTestContext) {
+        let typed = Arc::new(Typed::default());
+        let pty: Arc<dyn Pty> = typed.clone();
+        let (root, cx) = cx.add_window_view(|_, cx| {
+            Beside(cx.new(|cx| TerminalView::new(pty, black(), cx).unwrap()))
+        });
+        let view = root.read_with(cx, |b, _| b.0.clone());
+        let bytes = text.as_bytes().to_vec();
+        view.update(cx, |v, cx| v.feed(&bytes, cx));
+        cx.run_until_parked();
+        (view, typed, cx)
+    }
+
+    /// A point in the window's empty left half, level with `row`.
+    fn outside(view: &Entity<TerminalView>, row: u32, cx: &mut VisualTestContext) -> Point<Pixels> {
+        let at = cell(view, 0, row, cx);
+        let left = view.read_with(cx, |v, _| v.grid_bounds.origin.x);
+        point(left / 2., at.y)
+    }
+
+    fn sent(typed: &Typed) -> String {
+        String::from_utf8(std::mem::take(&mut *typed.0.lock().unwrap())).unwrap()
+    }
+
+    /// A selection dragged out of the terminal follows the pointer to its
+    /// edge, and ends where the button comes up, outside it: back over the
+    /// terminal, the pointer leaves the selection as it was.
+    #[gpui::test]
+    fn a_selection_released_outside_the_terminal_ends_there(cx: &mut TestAppContext) {
+        let (view, _, cx) = beside("hello world", cx);
+        let none = Modifiers::none();
+        let left = MouseButton::Left;
+        let start = cell(&view, 8, 0, cx);
+        cx.simulate_mouse_down(start, left, none);
+        let along = cell(&view, 9, 0, cx);
+        cx.simulate_mouse_move(along, left, none);
+        let away = outside(&view, 0, cx);
+        cx.simulate_mouse_move(away, left, none);
+        let selected = view.read_with(cx, |v, _| v.selection_text());
+        assert_eq!(selected.as_deref(), Some("hello wo"));
+
+        cx.simulate_mouse_up(away, left, none);
+        assert!(!view.read_with(cx, |v, _| v.dragging()));
+        let back = cell(&view, 10, 0, cx);
+        cx.simulate_mouse_move(back, None, none);
+        cx.simulate_mouse_move(back, left, none);
+        let after = view.read_with(cx, |v, _| v.selection_text());
+        assert_eq!(after, selected);
+    }
+
+    /// A program with the mouse (button-event tracking, SGR) is told of a
+    /// drag out of the terminal, and gets its release there, once; a
+    /// release over the terminal of a press elsewhere isn't its.
+    #[gpui::test]
+    fn a_program_gets_a_release_outside_the_terminal(cx: &mut TestAppContext) {
+        let (view, typed, cx) = beside("\x1b[?1002h\x1b[?1006h", cx);
+        let none = Modifiers::none();
+        let left = MouseButton::Left;
+        let at = cell(&view, 2, 1, cx);
+        cx.simulate_mouse_down(at, left, none);
+        assert_eq!(sent(&typed), "\x1b[<0;3;2M");
+        let away = outside(&view, 1, cx);
+        cx.simulate_mouse_move(away, left, none);
+        cx.simulate_mouse_up(away, left, none);
+        let after = sent(&typed);
+        assert!(after.starts_with("\x1b[<32;"), "{after:?}");
+        assert_eq!(after.matches('m').count(), 1, "{after:?}");
+        assert!(after.ends_with('m'), "{after:?}");
+        assert!(!view.read_with(cx, |v, _| v.dragging()));
+
+        cx.simulate_mouse_down(away, left, none);
+        cx.simulate_mouse_move(at, left, none);
+        cx.simulate_mouse_up(at, left, none);
+        assert_eq!(sent(&typed), "");
+    }
+
+    /// A drag whose release the window never heard, as when it came
+    /// outside the window or another app took the pointer, ends at the next
+    /// move with no button held: the program gets the release then.
+    #[gpui::test]
+    fn a_drag_ends_when_the_button_is_found_up(cx: &mut TestAppContext) {
+        let (view, typed, cx) = beside("\x1b[?1002h\x1b[?1006h", cx);
+        let none = Modifiers::none();
+        let at = cell(&view, 2, 1, cx);
+        cx.simulate_mouse_down(at, MouseButton::Left, none);
+        let along = cell(&view, 3, 1, cx);
+        cx.simulate_mouse_move(along, MouseButton::Left, none);
+        sent(&typed);
+        let on = cell(&view, 4, 1, cx);
+        cx.simulate_mouse_move(on, None, none);
+        assert_eq!(sent(&typed), "\x1b[<0;5;2m");
+        assert!(!view.read_with(cx, |v, _| v.dragging()));
     }
 
     /// The middle of the cell at `col` and `row`.
