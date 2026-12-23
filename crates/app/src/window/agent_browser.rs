@@ -432,7 +432,7 @@ fn run_tool(
     let run = run.to_string();
     cx.spawn(async move |this, cx| {
         let result = result.await;
-        let _ = host.read_with(cx, |host, _| host.answer_tool(call, result));
+        host.read_with(cx, |host, _| host.answer_tool(call, result));
         let _ = this.update(cx, |root, cx| root.call_answered(&run, cx));
     })
     .detach();

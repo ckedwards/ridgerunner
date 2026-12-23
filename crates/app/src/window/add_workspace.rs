@@ -36,6 +36,9 @@ pub(super) struct AddWorkspace {
     busy: bool,
 }
 
+// There's one step, in one dialog, so its size doesn't matter, and boxing
+// the folder step would break the matches on its fields.
+#[allow(clippy::large_enum_variant)]
 enum Step {
     /// Where the workspace is, then the recent places: `pick` runs over
     /// both.

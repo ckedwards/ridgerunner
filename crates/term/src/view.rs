@@ -119,7 +119,7 @@ impl effect::OnXtversion for Handler {
 }
 
 impl effect::OnColorScheme for Handler {
-    fn on_color_scheme<'t>(&mut self, _terminal: &'t Terminal<'_>) -> Option<ColorScheme> {
+    fn on_color_scheme(&mut self, _terminal: &Terminal<'_>) -> Option<ColorScheme> {
         Some(if self.dark {
             ColorScheme::Dark
         } else {
@@ -287,10 +287,13 @@ pub enum LinkEvent {
 
 impl gpui::EventEmitter<LinkEvent> for TerminalView {}
 
-/// The link under the pointer: its cells on screen, by column, row and
-/// width, and whether it leads anywhere.
+/// A link's cells on screen, by column, row and width.
+type LinkCells = Vec<(u16, u32, u8)>;
+
+/// The link under the pointer: its cells on screen, and whether it leads
+/// anywhere.
 struct Hovered {
-    cells: Vec<(u16, u32, u8)>,
+    cells: LinkCells,
     link: Link,
     ok: bool,
 }
@@ -950,11 +953,11 @@ impl TerminalView {
 
     /// The answer to [`LinkEvent::Check`]: whether `link` leads anywhere.
     pub fn link_checked(&mut self, link: &Link, ok: bool, cx: &mut Context<Self>) {
-        if let Some(hovered) = self.link.as_mut().filter(|h| h.link == *link) {
-            if hovered.ok != ok {
-                hovered.ok = ok;
-                cx.notify();
-            }
+        if let Some(hovered) = self.link.as_mut().filter(|h| h.link == *link)
+            && hovered.ok != ok
+        {
+            hovered.ok = ok;
+            cx.notify();
         }
     }
 
@@ -1193,7 +1196,7 @@ impl TerminalView {
     /// The path or address at `pos`, and its cells: a program's own
     /// hyperlink (OSC 8), else one read from the text of the line it's on,
     /// soft-wrapped rows joined.
-    fn link_at(&self, pos: Point<Pixels>) -> Option<(Vec<(u16, u32, u8)>, Link)> {
+    fn link_at(&self, pos: Point<Pixels>) -> Option<(LinkCells, Link)> {
         if !self.grid_bounds.contains(&pos) {
             return None;
         }
@@ -2028,6 +2031,10 @@ mod tests {
         }
     }
 
+    /// The link events a view emitted: whether each was an open, and its
+    /// link.
+    type Heard = std::rc::Rc<std::cell::RefCell<Vec<(bool, Link)>>>;
+
     /// A terminal showing `text`, drawn, the bytes it sends its program,
     /// and the link events it emits.
     fn terminal<'a>(
@@ -2036,7 +2043,7 @@ mod tests {
     ) -> (
         Entity<TerminalView>,
         Arc<Typed>,
-        std::rc::Rc<std::cell::RefCell<Vec<(bool, Link)>>>,
+        Heard,
         &'a mut VisualTestContext,
     ) {
         let typed = Arc::new(Typed::default());

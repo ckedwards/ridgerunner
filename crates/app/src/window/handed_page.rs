@@ -102,12 +102,12 @@ impl Root {
                 }
             }
             let result = handed_tool(&page, &tool, &arguments, cx).await;
-            let _ = page.update(cx, |p, cx| {
+            page.update(cx, |p, cx| {
                 p.set_acting(false, cx);
                 // Clicking scrolls the element into view.
                 p.check_scroll_soon(cx);
             });
-            let _ = host.read_with(cx, |host, _| host.answer_tool(call, result));
+            host.read_with(cx, |host, _| host.answer_tool(call, result));
             let _ = this.update(cx, |root, cx| {
                 let handed = &mut root.agent_browser.handed;
                 handed.entry(id).or_default().answered();

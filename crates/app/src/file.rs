@@ -685,7 +685,7 @@ impl FileView {
                 .h(height * bottom)
                 .overflow_hidden()
                 .bg(t.bg)
-                .shadow(crate::sticky::shadow(&t))
+                .shadow(crate::sticky::shadow(t))
                 .font_family(crate::theme::mono())
                 .text_size(px(12.))
                 .text_color(t.text)

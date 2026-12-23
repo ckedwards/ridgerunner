@@ -47,6 +47,7 @@ pub fn low() -> bool {
 }
 
 /// Whether `/proc/meminfo`'s text says memory is low.
+#[cfg(any(target_os = "linux", test))]
 fn low_in(meminfo: &str) -> bool {
     let field = |name: &str| {
         (meminfo.lines())

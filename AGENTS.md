@@ -41,6 +41,12 @@ Text that can be cut off with "…" is drawn with `Clipped` (`crates/app/src/cli
 
 An area that scrolls has gpui-kit's `Scrollbar` (`gpui_kit::component::scroll`), over the area's `ScrollHandle`, `UniformListScrollHandle` or `ListState`, as the last child of a `relative()` box around it, so the user can see there's more and drag to it. When it shows, how wide it is and its colors are left to the theme, as the source view's are, unless `docs/design.md` says otherwise for that place.
 
+Clippy checks the code in CI on each platform it builds, with warnings as errors. It's too slow for the hook, so run it before pushing: `mise exec -- cargo clippy --workspace --all-targets -- -D warnings` (Zig builds libghostty).
+
+- Fix what it reports rather than allowing it.
+- Where a lint doesn't fit, `#[allow(clippy::…)]` on that item, with a comment saying why.
+- Ask before turning a lint off for the whole workspace.
+
 ## Dependencies
 
 Ridgerunner is to be MIT-licensed. Don't add a dependency under the GPL or AGPL: of Zed's crates only GPUI is Apache-2.0, and the rest, its editor among them, are GPL. MIT, Apache-2.0 and BSD are fine.

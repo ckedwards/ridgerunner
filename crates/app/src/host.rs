@@ -43,6 +43,12 @@ pub enum LinkState {
 /// What a request's answer is handed to, once it arrives.
 type Then<T> = Box<dyn FnOnce(T, &mut App)>;
 
+/// What an answer that can be an error is handed to.
+type Answer<T> = Then<Result<T, String>>;
+
+/// What's told once something waited on is done.
+type Done = Box<dyn FnOnce(&mut App)>;
+
 /// A repository's local branches, newest first, and the one checked out.
 pub struct Branches {
     pub current: Option<String>,
@@ -146,23 +152,23 @@ pub struct Host {
     /// asked: the branch, and the stack's branches from the bottom.
     remote_stacks: HashMap<String, (String, Vec<String>)>,
     /// Moves along a stack waiting on their answers, by folder.
-    wanted_moves: HashMap<String, Then<Result<(), String>>>,
+    wanted_moves: HashMap<String, Answer<()>>,
     /// `gh` on this host, for each folder's repository, as last asked.
     gh: HashMap<String, proto::GhStatus>,
     /// Requests waiting on their answers.
-    wanted_branches: HashMap<String, Vec<Then<Result<Branches, String>>>>,
-    wanted_probes: HashMap<String, Vec<Then<Result<Place, String>>>>,
+    wanted_branches: HashMap<String, Vec<Answer<Branches>>>,
+    wanted_probes: HashMap<String, Vec<Answer<Place>>>,
     /// The agents installed here, by command, once `ridged` has said.
     agents: Option<Vec<String>>,
-    wanted_worktrees: HashMap<(String, String), Then<Result<String, String>>>,
-    wanted_containers: HashMap<String, Vec<(Request, Then<Result<Container, String>>)>>,
-    wanted_dirty: HashMap<String, Vec<Then<Result<usize, String>>>>,
+    wanted_worktrees: HashMap<(String, String), Answer<String>>,
+    wanted_containers: HashMap<String, Vec<(Request, Answer<Container>)>>,
+    wanted_dirty: HashMap<String, Vec<Answer<usize>>>,
     /// Removals asked for, by `worktree:<path>` or `container:<id>`.
-    wanted_removals: HashMap<String, Then<Result<(), String>>>,
+    wanted_removals: HashMap<String, Answer<()>>,
     /// Branches being deleted, by repository and name.
-    wanted_deletes: HashMap<(String, String), Then<Result<Option<String>, String>>>,
+    wanted_deletes: HashMap<(String, String), Answer<Option<String>>>,
     /// Sessions being ended, waited on: by the number their request gave.
-    wanted_ends: HashMap<u64, Box<dyn FnOnce(&mut App)>>,
+    wanted_ends: HashMap<u64, Done>,
     next_end: u64,
     /// Stopped for good: its container is gone.
     stopped: bool,
@@ -263,6 +269,9 @@ impl Host {
     /// Starts a terminal session, in the first folder of `cwd` there is, or
     /// attaches to the one of that name if `ridged` still has it, and
     /// returns its view.
+    // Each is a separate part of the session; a struct of them would serve
+    // only this call.
+    #[allow(clippy::too_many_arguments)]
     pub fn open_session(
         &mut self,
         name: String,
