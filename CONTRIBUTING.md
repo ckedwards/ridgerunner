@@ -39,6 +39,8 @@ Every action a workflow in `.github/workflows/` uses is pinned to a commit in `.
 
 A branch is named for the type of its change and what it's about: `feat/changes-view`, `fix/cursor-shape`, `build/commit-lint`, `docs/design`.
 
+A spike's branch is `spike/<name>`, for its folder in `experiments/<name>/`. It stays unpushed, and its README carries the findings to the real implementation: see Spikes in `AGENTS.md`.
+
 ## Commit messages
 
 Commits follow rules adapted from [Angular's commit message guidelines](https://github.com/angular/angular/blob/main/contributing-docs/commit-message-guidelines.md). The `commit-msg` hook checks every commit (`scripts/setup.sh` turns it on). To check a message yourself: `scripts/commit-lint.sh --message "…"`, and a range of commits: `scripts/commit-lint.sh --range master..HEAD`.
@@ -64,7 +66,7 @@ Pull requests are merged by squashing or rebasing, never with a merge commit. A 
 | `fix` | A bug fix |
 | `perf` | A change that improves performance |
 | `refactor` | A change that neither fixes a bug nor adds a feature |
-| `test` | Adding or correcting tests, test infrastructure, and the spikes in `experiments/` |
+| `test` | Adding or correcting tests, test infrastructure, and spikes (`experiments/`) |
 | `revert` | Undoing an earlier commit |
 
 There's no `chore`: pick the type that says what changed.
