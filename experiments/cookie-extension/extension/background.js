@@ -155,6 +155,10 @@ async function permitted(sites) {
 // How long the tab sits on the address opened before the extension asks
 // whether it's signed in.
 const SETTLE_MS = 3000;
+// How long a page that looks like the end of the sign-in must stay before the
+// extension believes it: a "Redirecting…" page (GitHub's, after "Continue")
+// moves on within it, and loading another page cancels the finish.
+const FINISH_SETTLE_MS = 2500;
 
 // Opens `url` in a tab and hands the site off once the sign-in there has
 // finished. Nothing here knows the site; it goes by what a sign-in does:
@@ -226,9 +230,16 @@ function check(tabId, tab) {
     p.leftSite = true;
     return;
   }
-  if (p.leftSite) return finish(tabId, p, "back on the site from the sign-in");
-  if (url && withoutHash(url) !== withoutHash(p.url)) {
-    return finish(tabId, p, "sent on from the address opened: signed in already");
+  const why = p.leftSite
+    ? "back on the site from the sign-in"
+    : url && withoutHash(url) !== withoutHash(p.url)
+      ? "sent on from the address opened: signed in already"
+      : null;
+  if (why) {
+    p.timer = setTimeout(() => {
+      if (pending.get(tabId) === p && !p.finishing) finish(tabId, p, why);
+    }, FINISH_SETTLE_MS);
+    return;
   }
   p.timer = setTimeout(() => {
     if (pending.get(tabId) !== p || p.finishing) return;
@@ -245,12 +256,13 @@ function finish(tabId, p, why) {
   stopAsking(tabId, p);
   p.finishing = true;
   record(`tab ${tabId}: sign-in finished (${why}, ${Math.round((Date.now() - p.opened) / 1000)} s)`);
-  // Let the last Set-Cookie headers of the redirect chain land.
+  // The page has settled, so the cookies have landed; a moment more for any
+  // set by its scripts.
   setTimeout(async () => {
     await sendCookies(p.sites, p.storeId, p.id, p.dryRun);
     pending.delete(tabId);
     api.tabs.remove(tabId).catch(() => {});
-  }, 1000);
+  }, 300);
 }
 
 api.tabs.onUpdated.addListener((tabId, info, tab) => {

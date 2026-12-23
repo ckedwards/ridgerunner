@@ -79,8 +79,11 @@ not by knowledge of the site:
     its popup.
   - If you click through instead, the tab goes to the sign-in, and the first case takes over.
 
-The new tab's own blank page, which may report itself loaded before the address starts
-loading, doesn't count as having left.
+The first two only count once the page has settled: 2.5 s with no other page starting to
+load. A page that sends you on by itself is the reason. GitHub, after *Continue*, shows a
+"Redirecting…" page of its own at a new address, then goes to the identity provider. Without
+the wait it looks like the site sending you on, signed in. The new tab's own blank page, which
+may report itself loaded before the address starts loading, doesn't count as having left.
 
 So open the site's sign-in start or its home page, not a deep page. A deep page that redirects
 to a sign-in page of the site's own (`/sso?return_to=…`) would look signed in already. In the
@@ -94,7 +97,9 @@ it was there. On the work Mac, both sent too early, on GitHub's *Continue* page.
 (`user_session`) outlives the enterprise's Entra sign-in. When that lapses, `/sso` asks you to
 *Continue* while `user_session` stays, so a session cookie being there doesn't mean signed in.
 Another site, already signed in in the browser, loaded at the address opened, and that
-version waited forever. The rules above need no site knowledge, and cover both.
+version waited forever. The first version with the rules above sent too early on GitHub's
+"Redirecting…" page, after *Continue*, which led to the wait for the page to settle. The rules
+need no site knowledge, and cover all three.
 
 ## On the work Mac
 
@@ -118,6 +123,8 @@ The run is under way; what it has shown so far:
   would make that question unneeded (see "Send first" there).
 - **Setup:** `cookie-host install` didn't find Firefox at first, and `install --browser firefox`
   registered it. `install` now also looks for each browser's app in `/Applications`.
+- **GitHub with the rules above:** the first try sent on GitHub's "Redirecting…" page, right
+  after *Continue*, before the sign-in. Fixed by waiting for the page to settle; to try again.
 - **Firefox, keeping alive: it holds.** Left alone, the extension's helper was still
   connected after 1,500 s: an open native port keeps the event page running.
 - **Still to try:** the prompts' wording, and Chrome or Edge.
@@ -130,7 +137,10 @@ Linux, Chromium 158 headless, with a throwaway `--user-data-dir` and the helper 
 - A local HTTPS server played `github.com` and an identity provider, `login.example` (via
   `--host-resolver-rules`).
 - The fake GitHub's `/sso` shows a *Continue* page that clicks itself after 1.5 s, with a
-  session or without, renewing the session cookie unchanged, as GitHub does.
+  session or without, renewing the session cookie unchanged, as GitHub does. *Continue* leads
+  to a "Redirecting…" page of the site's own, which goes on to the identity provider after
+  0.8 s. Without the settle wait, the extension sent on that page, with no session, as it did
+  on the work Mac.
 - The fake identity provider answers with a form that posts itself back to `/saml/consume`,
   which sets GitHub's cookies with a new token, as SAML does.
 - The pane was a fixture jar holding a personal `user_session`.
@@ -149,9 +159,9 @@ Linux, Chromium 158 headless, with a throwaway `--user-data-dir` and the helper 
 
   | Case | What the extension did |
   |---|---|
-  | no session: *Continue*, then the identity provider | waited through both; finished back on the site, 2 s |
+  | no session: *Continue*, "Redirecting…", then the identity provider | waited through all three; finished back on the site, 5 s |
   | a lapsed session: *Continue* shown with `user_session` there | the same |
-  | signed in, the site redirects on (`/go`) | finished at once: sent on from the address opened |
+  | signed in, the site redirects on (`/go`) | finished once the page settled: sent on from the address opened, 3 s |
   | signed in, the page stays at the address opened (`/home`) | asked after 3 s; *Signed in: send now* from the popup finished it |
 
 - **App open:** with Ladybird's host holding the jar, the write was refused, naming the host's
