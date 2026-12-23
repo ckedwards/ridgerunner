@@ -662,11 +662,11 @@ are from GitHub's docs, untried.
 
 Built by `.github/workflows/release.yml`; tried only as far as CI builds them.
 
-- [ ] **The Mac install on the work Mac:** the `curl … install.sh | sh` line in docs/install.md puts
+- [ ] **The Mac install on a managed Mac:** the `curl … install.sh | sh` line in docs/install.md puts
       `Ridgerunner.app` in `~/Applications`, and it opens from Finder and Spotlight with its
       icon, with no Gatekeeper prompt. `xattr -l ~/Applications/Ridgerunner.app` shows no
       `com.apple.quarantine`.
-- [ ] **What allowlisting does:** `santactl status` on the work Mac, and whether Santa or another
+- [ ] **What allowlisting does:** `santactl status` on a managed Mac, and whether Santa or another
       tool blocks the app or `ridged` as it starts.
 - [ ] **`ridge` in Terminal** on the Mac, through the `~/.local/bin` link, finds the bundle's
       `ridged` and Ladybird, and opens a folder given to it.
