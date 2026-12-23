@@ -476,6 +476,5 @@ extension could ask for the host alone, and miss cookies set on the parent.
   path, since the jar can't be written while the app runs. Not built.
 - Firefox containers: the popup sends from the current tab's container, which is untested.
   `ask` uses the default store, and the test page's fetch always does.
-
 - Chrome's device-bound session credentials (DBSC): a session bound to a key in Chrome would
   not work when copied. #65's run saw none, but it read Firefox.
