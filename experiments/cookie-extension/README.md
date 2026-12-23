@@ -75,6 +75,20 @@ A known gap: in GitHub, a personal account signed in in the browser has a `user_
 so rule 3 would hand that one over. The log names what was sent, and `cookie-host pane` shows
 which account the pane got.
 
+## On the work Mac
+
+The run is under way; what it has shown so far:
+
+- **Firefox, GitHub, from a tab (2026-12-22): it works.** With the pane signed out (`clear`),
+  the popup's *Send its cookies to the pane* on the work pull request wrote Firefox's
+  github.com cookies into the pane's jar. Ridgerunner had to be closed, as designed. Started
+  again, **the pane opened the work pull request.** The extension carries the session as
+  #65's file copy did, through the `cookies` API instead of Firefox's files.
+- **Setup:** `cookie-host install` didn't find Firefox at first, and `install --browser firefox`
+  registered it. `install` now also looks for each browser's app in `/Applications`.
+- **Still to try:** SharePoint, a sign-in the extension watches (`ask`), keeping alive, the
+  prompts' wording, and Chrome or Edge.
+
 ## What it showed here
 
 Linux, Chromium 158 headless, with a throwaway `--user-data-dir` and the helper registered in it.
@@ -339,7 +353,7 @@ part of this spike.
 
 ## Left open
 
-- The whole Mac run: each browser, GitHub and SharePoint, the prompts, keeping alive.
+- The rest of the Mac run: SharePoint, `ask`, keeping alive, the prompts, Chrome or Edge.
 - Renewals: the extension could forward later changes of a site's session cookies
   (`cookies.onChanged`) to keep the pane's session fresh. That only makes sense with the live
   path, since the jar can't be written while the app runs. Not built.
