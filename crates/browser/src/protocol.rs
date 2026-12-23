@@ -109,6 +109,12 @@ pub(crate) enum FromHost {
         premultiplied: bool,
         size: u64,
     },
+    /// Backing stores of the view's that Ladybird let go of for good: a
+    /// store sent later under one of these ids is a new one.
+    Retire {
+        view: u64,
+        ids: Vec<i32>,
+    },
     /// The backing store `id` shows the view's new frame, changed in `damage`
     /// from the one before.
     Present {
@@ -246,6 +252,7 @@ impl FromHost {
         match self {
             Ready | ClipboardWrite { .. } | ClipboardRead { .. } => None,
             Store { view, .. }
+            | Retire { view, .. }
             | Present { view, .. }
             | Title { view, .. }
             | Url { view, .. }
@@ -474,6 +481,11 @@ pub(crate) fn parse(kind: u8, fields: &[u8]) -> Option<FromHost> {
                 total: known.then_some(total),
             }
         }
+        126 => {
+            let count = f.u32()?;
+            let ids = (0..count).map(|_| f.i32()).collect::<Option<_>>()?;
+            FromHost::Retire { view, ids }
+        }
         113 => FromHost::LinkHovered {
             view,
             url: f.str()?,
@@ -567,6 +579,22 @@ mod tests {
         };
         assert_eq!(answer(1, b"text"), Some(evaluated(Ok("text".into()))));
         assert_eq!(answer(0, b"Object"), Some(evaluated(Err("Object".into()))));
+    }
+
+    #[test]
+    fn a_retirement_names_its_stores() {
+        let mut fields = 9u64.to_le_bytes().to_vec();
+        fields.extend_from_slice(&2u32.to_le_bytes());
+        fields.extend_from_slice(&4i32.to_le_bytes());
+        fields.extend_from_slice(&7i32.to_le_bytes());
+        assert_eq!(
+            parse(126, &fields),
+            Some(FromHost::Retire {
+                view: 9,
+                ids: vec![4, 7]
+            })
+        );
+        assert_eq!(parse(126, &fields[..16]), None, "cut short");
     }
 
     #[test]

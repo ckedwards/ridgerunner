@@ -423,6 +423,9 @@ impl PageView {
         let engine = engine.downgrade();
         cx.on_release(move |this, cx| {
             this.send(Message::new(ToHost::CloseView, this.id));
+            if let Some(host) = &this.host {
+                host.forget(this.id);
+            }
             let _ = engine.update(cx, |e, _| e.pages.remove(&this.id));
         })
         .detach();

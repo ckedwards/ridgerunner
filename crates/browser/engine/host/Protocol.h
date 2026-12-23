@@ -89,6 +89,9 @@ enum class ToZgx : u8 {
     // Added for Ridgerunner: where a find is: the current match's index from 0, and whether the count is known, then
     // the count.
     Found = 125,
+    // Added for Ridgerunner: backing stores of the view's that Ladybird let go of for good, which the app drops: a u32
+    // count, then each one's id. A store sent later under one of those ids is a new one.
+    Retire = 126,
 };
 
 class Writer {

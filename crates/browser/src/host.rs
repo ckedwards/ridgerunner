@@ -80,18 +80,25 @@ impl Mapping {
 impl Mapping {
     /// A store of `width` × `height` pixels, each `pixel` in Ladybird's
     /// BGRA with alpha, in a file of its own rather than the host's shared
-    /// memory: a temporary one, deleted once open, as macOS has no memfd.
+    /// memory (`filled_file`).
     pub fn filled(width: u32, height: u32, pixel: [u8; 4]) -> Self {
-        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-        let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        let path = std::env::temp_dir().join(format!("store-{}-{n}", std::process::id()));
-        let mut file = std::fs::File::create_new(&path).unwrap();
-        std::fs::remove_file(&path).unwrap();
         let size = (width * height * 4) as usize;
-        let bytes: Vec<u8> = pixel.iter().copied().cycle().take(size).collect();
-        file.write_all(&bytes).unwrap();
-        Self::new(file.into(), size, width, height, width * 4, 2).unwrap()
+        Self::new(filled_file(size, pixel), size, width, height, width * 4, 2).unwrap()
     }
+}
+
+/// `size` bytes of `pixel` over and over, in a temporary file, deleted once
+/// open, as macOS has no memfd: what the host would send a store in.
+#[cfg(test)]
+fn filled_file(size: usize, pixel: [u8; 4]) -> OwnedFd {
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let path = std::env::temp_dir().join(format!("store-{}-{n}", std::process::id()));
+    let mut file = std::fs::File::create_new(&path).unwrap();
+    std::fs::remove_file(&path).unwrap();
+    let bytes: Vec<u8> = pixel.iter().copied().cycle().take(size).collect();
+    file.write_all(&bytes).unwrap();
+    file.into()
 }
 
 impl Drop for Mapping {
@@ -104,13 +111,47 @@ impl Drop for Mapping {
 /// A page's frame, kept by the reader thread for the painter.
 #[derive(Default)]
 pub struct Frame {
+    /// The page's backing stores, mapped, until the host says Ladybird let
+    /// go of them (`FromHost::Retire`).
     stores: HashMap<i32, Arc<Mapping>>,
-    /// The store showing the newest frame, and its id.
+    /// The store showing the newest frame, and its id: kept, even once
+    /// retired, until a newer frame replaces it, as the painter may not have
+    /// copied it yet.
     pub front: Option<(i32, Arc<Mapping>)>,
     /// What changed since the painter last took the frame, in store pixels.
     pub damage: Option<(u32, u32, u32, u32)>,
     /// The UI was told and hasn't taken the frame yet.
     pub told: bool,
+}
+
+impl Frame {
+    /// Drops the stores `ids`. The front one's mapping stays in `front`.
+    fn retire(&mut self, ids: &[i32]) {
+        for id in ids {
+            self.stores.remove(id);
+        }
+    }
+
+    /// The store `id` shows the newest frame, changed in `damage`. Whether
+    /// the UI is to be told; nothing changes for a store it doesn't have.
+    fn present(&mut self, id: i32, damage: (i32, i32, i32, i32)) -> bool {
+        let Some(store) = self.stores.get(&id).cloned() else {
+            return false;
+        };
+        let resized = self
+            .front
+            .as_ref()
+            .is_none_or(|(_, front)| (front.width, front.height) != (store.width, store.height));
+        let (x, y, w, h) = damage;
+        let rect = if resized {
+            (0, 0, store.width, store.height)
+        } else {
+            clip(x, y, w, h, store.width, store.height)
+        };
+        self.damage = union(self.damage, rect);
+        self.front = Some((id, store));
+        !std::mem::replace(&mut self.told, true)
+    }
 }
 
 /// What the reader thread hands the UI.
@@ -194,9 +235,21 @@ impl Host {
         let _ = self.writer.lock().unwrap().write_all(&bytes);
     }
 
-    /// The page `view`'s frame, shared with the reader thread.
+    /// The page `view`'s frame, shared with the reader thread: made here,
+    /// for a page made, before it asks the host for the view.
     pub fn frame(&self, view: u64) -> Arc<Mutex<Frame>> {
         self.frames.lock().unwrap().entry(view).or_default().clone()
+    }
+
+    /// The page closed: its stores go once the page lets go of the frame,
+    /// and what the host still sends for it is dropped.
+    pub fn forget(&self, view: u64) {
+        self.frames.lock().unwrap().remove(&view);
+    }
+
+    /// The frame of `view`, if it's a page still open.
+    fn open_frame(&self, view: u64) -> Option<Arc<Mutex<Frame>>> {
+        self.frames.lock().unwrap().get(&view).cloned()
     }
 }
 
@@ -289,51 +342,30 @@ fn take(host: &Host, message: FromHost, fd: Option<OwnedFd>, deliver: &Unbounded
             ..
         } => {
             let Some(fd) = fd else { return };
+            let Some(frame) = host.open_frame(view) else {
+                return;
+            };
             let Some(mapping) = Mapping::new(fd, size as usize, width, height, pitch, format)
             else {
                 return;
             };
-            let frame = host.frame(view);
-            let mut frame = frame.lock().unwrap();
-            frame.stores.insert(id, Arc::new(mapping));
-            // A resize makes new stores under new ids: keep a few.
-            if frame.stores.len() > 8 {
-                let front = frame.front.as_ref().map(|(id, _)| *id);
-                let mut ids: Vec<i32> = frame
-                    .stores
-                    .keys()
-                    .copied()
-                    .filter(|i| Some(*i) != front && *i != id)
-                    .collect();
-                ids.sort_unstable();
-                let excess = frame.stores.len() - 8;
-                for old in ids.into_iter().take(excess) {
-                    frame.stores.remove(&old);
-                }
+            // Kept until the host says Ladybird let go of it, which it does
+            // for a resize's old stores, a new WebContent process's, a burst's
+            // spares and a hidden page's.
+            frame.lock().unwrap().stores.insert(id, Arc::new(mapping));
+        }
+        FromHost::Retire { view, ids } => {
+            if let Some(frame) = host.open_frame(view) {
+                frame.lock().unwrap().retire(&ids);
             }
         }
         FromHost::Present {
             view, id, damage, ..
         } => {
-            let frame = host.frame(view);
-            let tell = {
-                let mut frame = frame.lock().unwrap();
-                let Some(store) = frame.stores.get(&id).cloned() else {
-                    return;
-                };
-                let resized = frame.front.as_ref().is_none_or(|(_, front)| {
-                    (front.width, front.height) != (store.width, store.height)
-                });
-                let (x, y, w, h) = damage;
-                let rect = if resized {
-                    (0, 0, store.width, store.height)
-                } else {
-                    clip(x, y, w, h, store.width, store.height)
-                };
-                frame.damage = union(frame.damage, rect);
-                frame.front = Some((id, store));
-                !std::mem::replace(&mut frame.told, true)
+            let Some(frame) = host.open_frame(view) else {
+                return;
             };
+            let tell = frame.lock().unwrap().present(id, damage);
             if tell {
                 let _ = deliver.unbounded_send(Delivery::Frame(view));
             }
@@ -362,4 +394,153 @@ fn union(a: Option<(u32, u32, u32, u32)>, b: (u32, u32, u32, u32)) -> Option<(u3
     let x1 = (a.0 + a.2).max(b.0 + b.2);
     let y1 = (a.1 + a.3).max(b.1 + b.3);
     Some((x0, y0, x1 - x0, y1 - y0))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::Weak;
+
+    /// A host on a socket nothing answers, and what it hands the UI.
+    fn host() -> (
+        Arc<Host>,
+        UnboundedSender<Delivery>,
+        futures::channel::mpsc::UnboundedReceiver<Delivery>,
+    ) {
+        let (ours, _theirs) = UnixStream::pair().unwrap();
+        let (tx, rx) = futures::channel::mpsc::unbounded();
+        let host = Host::connected(ours, tx.clone(), || {}).unwrap();
+        (host, tx, rx)
+    }
+
+    /// The host sends view 1 the store `id`, its pixels `n`.
+    fn store(host: &Host, deliver: &UnboundedSender<Delivery>, id: i32, n: u8) {
+        let (width, height) = (8, 4);
+        let size = (width * height * 4) as u64;
+        let message = FromHost::Store {
+            view: 1,
+            id,
+            width,
+            height,
+            pitch: width * 4,
+            format: 2,
+            premultiplied: true,
+            size,
+        };
+        let fd = filled_file(size as usize, [n, 0, 0, 255]);
+        take(host, message, Some(fd), deliver);
+    }
+
+    fn present(host: &Host, deliver: &UnboundedSender<Delivery>, id: i32) {
+        let message = FromHost::Present {
+            view: 1,
+            id,
+            damage: (0, 0, 8, 4),
+            width: 8,
+            height: 4,
+            scale: 1.,
+        };
+        take(host, message, None, deliver);
+    }
+
+    fn retire(host: &Host, deliver: &UnboundedSender<Delivery>, ids: &[i32]) {
+        let message = FromHost::Retire {
+            view: 1,
+            ids: ids.to_vec(),
+        };
+        take(host, message, None, deliver);
+    }
+
+    /// The mapping of view 1's store `id`, held as long as something
+    /// else holds it.
+    fn held(frame: &Mutex<Frame>, id: i32) -> Weak<Mapping> {
+        Arc::downgrade(&frame.lock().unwrap().stores[&id])
+    }
+
+    /// The first byte of the frame in front.
+    fn front(frame: &Mutex<Frame>) -> Option<(i32, u8)> {
+        let frame = frame.lock().unwrap();
+        frame
+            .front
+            .as_ref()
+            .map(|(id, store)| (*id, store.bytes()[0]))
+    }
+
+    #[test]
+    fn retired_stores_are_unmapped_but_the_front_one_stays_until_replaced() {
+        let (host, deliver, _rx) = host();
+        let frame = host.frame(1);
+        for id in 1..=3 {
+            store(&host, &deliver, id, id as u8);
+        }
+        let (one, two, three) = (held(&frame, 1), held(&frame, 2), held(&frame, 3));
+        present(&host, &deliver, 1);
+
+        retire(&host, &deliver, &[1, 2]);
+        assert!(two.upgrade().is_none(), "a retired store stays mapped");
+        assert!(
+            one.upgrade().is_some(),
+            "the front store went with no newer frame"
+        );
+        assert_eq!(front(&frame), Some((1, 1)), "the front frame changed");
+
+        present(&host, &deliver, 2);
+        assert_eq!(front(&frame), Some((1, 1)), "a retired store was presented");
+
+        present(&host, &deliver, 3);
+        assert_eq!(front(&frame), Some((3, 3)));
+        assert!(
+            one.upgrade().is_none(),
+            "a replaced front store stays mapped"
+        );
+        assert!(three.upgrade().is_some());
+    }
+
+    #[test]
+    fn a_store_sent_again_under_a_retired_id_is_mapped_anew() {
+        let (host, deliver, _rx) = host();
+        let frame = host.frame(1);
+        store(&host, &deliver, 1, 10);
+        store(&host, &deliver, 2, 20);
+        present(&host, &deliver, 1);
+        // A new WebContent process: its stores' ids start again.
+        retire(&host, &deliver, &[1, 2]);
+        store(&host, &deliver, 1, 30);
+        present(&host, &deliver, 1);
+        assert_eq!(front(&frame), Some((1, 30)));
+        assert_eq!(frame.lock().unwrap().stores.len(), 1);
+    }
+
+    #[test]
+    fn a_page_keeps_every_store_the_host_hasnt_retired() {
+        let (host, deliver, _rx) = host();
+        let frame = host.frame(1);
+        for id in 1..=12 {
+            store(&host, &deliver, id, id as u8);
+        }
+        assert_eq!(frame.lock().unwrap().stores.len(), 12);
+        present(&host, &deliver, 1);
+        assert_eq!(front(&frame), Some((1, 1)), "the oldest store was dropped");
+    }
+
+    #[test]
+    fn a_closed_page_unmaps_its_stores_and_takes_no_more() {
+        let (host, deliver, _rx) = host();
+        let frame = host.frame(1);
+        store(&host, &deliver, 1, 1);
+        store(&host, &deliver, 2, 2);
+        present(&host, &deliver, 1);
+        let (one, two) = (held(&frame, 1), held(&frame, 2));
+
+        host.forget(1);
+        drop(frame);
+        assert!(one.upgrade().is_none() && two.upgrade().is_none());
+
+        store(&host, &deliver, 3, 3);
+        present(&host, &deliver, 3);
+        assert!(
+            host.open_frame(1).is_none(),
+            "a closed page's frame came back"
+        );
+    }
 }

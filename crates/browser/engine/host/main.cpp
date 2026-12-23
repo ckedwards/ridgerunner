@@ -8,6 +8,7 @@
 #include "Protocol.h"
 
 #include <AK/HashMap.h>
+#include <AK/HashTable.h>
 #include <AK/LexicalPath.h>
 #include <AK/OwnPtr.h>
 #include <AK/ScopeGuard.h>
@@ -16,6 +17,7 @@
 #include <LibCore/EventLoop.h>
 #include <LibCore/Notifier.h>
 #include <LibCore/System.h>
+#include <LibCore/Timer.h>
 #include <LibGfx/Bitmap.h>
 #include <LibGfx/Cursor.h>
 #include <LibGfx/SharedImageBuffer.h>
@@ -119,6 +121,27 @@ private:
     Vector<u8> m_pending;
 };
 
+// How often a view looks for backing stores Ladybird let go of (`View::retire_gone_stores`).
+static constexpr auto RETIREMENT_CHECK_INTERVAL = AK::Duration::from_milliseconds(2000);
+
+// What a backing store's buffer is known by, which outlives its id and its address: ids start again in a new WebContent
+// process, and a new buffer is often allocated where a freed one was. On Linux it's the inode of the buffer's file,
+// which isn't reused; on macOS, the IOSurface's id.
+static Optional<u64> buffer_identity(Gfx::SharedImageBuffer const& buffer)
+{
+#if defined(AK_OS_MACOS)
+    return static_cast<u64>(buffer.iosurface_handle().id());
+#else
+    auto bitmap = buffer.bitmap_if_present();
+    if (!bitmap || !bitmap->anonymous_buffer().is_valid())
+        return {};
+    struct stat file;
+    if (fstat(bitmap->anonymous_buffer().fd(), &file) < 0)
+        return {};
+    return file.st_ino;
+#endif
+}
+
 // One of the app's web views.
 class View final : public WebView::HeadlessWebView {
 public:
@@ -132,6 +155,9 @@ public:
         // importing into the app's device, which comes later.
         view->set_presents_from_cpu_memory(true);
 #endif
+        auto* checked = view.ptr();
+        view->m_retirement_check = Core::Timer::create_repeating(RETIREMENT_CHECK_INTERVAL, [checked] { checked->retire_gone_stores(); });
+        view->m_retirement_check->start();
         return view;
     }
 
@@ -225,6 +251,41 @@ public:
         for (auto id : m_held_releases)
             WebView::HeadlessWebView::release_backing_store(id);
         m_held_releases.clear();
+    }
+
+    // Tells the app which of the backing stores it was sent Ladybird let go of for good, so it can unmap them, and forgets
+    // them, so a store sent later under the same id is sent anew. Ladybird retires stores on its own timers (a burst's
+    // spares, a hidden page's), and replaces them all on a resize or a new WebContent process, and tells the embedder
+    // none of it: so the host looks, before each frame and every few seconds, for stores whose buffer is none of those
+    // the view still holds.
+    void retire_gone_stores()
+    {
+        if (m_sent_buffers.is_empty())
+            return;
+        HashTable<u64> held;
+        for (auto const* buffer : backing_stores().shared_image_buffers()) {
+            if (auto identity = buffer_identity(*buffer); identity.has_value())
+                held.set(*identity);
+        }
+        Vector<i32> gone;
+        for (auto const& [id, identity] : m_sent_buffers) {
+            if (!held.contains(identity))
+                gone.append(id);
+        }
+        if (gone.is_empty())
+            return;
+        Writer retire { ToZgx::Retire };
+        retire.u64_(m_id).u32_(gone.size());
+        for (auto id : gone) {
+            retire.i32_(id);
+            m_sent_buffers.remove(id);
+#if defined(AK_OS_MACOS)
+            // The host's own copy of the store, which the app was sent.
+            m_copies.remove(id);
+            m_pending_damage.remove(id);
+#endif
+        }
+        s_connection->send(retire);
     }
 
 private:
@@ -412,8 +473,13 @@ private:
 
     virtual void did_accept_presented_backing_store(i32 bitmap_id, Gfx::IntRect damage) override
     {
+        // Stores replaced since the last frame go first, so the app has dropped them before one under a reused id comes.
+        retire_gone_stores();
         auto frame = backing_stores().displayed_frame();
         if (!frame.has_value() || !frame->shared_image_buffer)
+            return;
+        auto identity = buffer_identity(*frame->shared_image_buffer);
+        if (!identity.has_value())
             return;
 #if !defined(AK_OS_MACOS)
         auto bitmap = frame->shared_image_buffer->bitmap_if_present();
@@ -421,13 +487,9 @@ private:
             return;
         auto& buffer = bitmap->anonymous_buffer();
         // A backing store is sent once, and again when its buffer changes, as a resize or a new WebContent process
-        // makes new ones. Ids start again in a new process, and a new buffer is often mapped where a freed one was, so
-        // a buffer is known by its file, whose inode isn't reused.
-        struct stat file;
-        if (fstat(buffer.fd(), &file) < 0)
-            return;
+        // makes new ones (`buffer_identity`).
         auto sent = m_sent_buffers.get(bitmap_id);
-        if (!sent.has_value() || *sent != file.st_ino) {
+        if (!sent.has_value() || *sent != *identity) {
             Writer store { ToZgx::Store };
             store.u64_(m_id)
                 .i32_(bitmap_id)
@@ -438,7 +500,7 @@ private:
                 .u8_(bitmap->alpha_type() == Gfx::AlphaType::Premultiplied ? 1 : 0)
                 .u64_(buffer.size());
             s_connection->send(store, buffer.fd());
-            m_sent_buffers.set(bitmap_id, file.st_ino);
+            m_sent_buffers.set(bitmap_id, *identity);
         }
 #endif
 #if defined(AK_OS_MACOS)
@@ -449,7 +511,7 @@ private:
             return;
         auto size = static_cast<size_t>(bitmap->pitch()) * bitmap->height();
         auto copy = m_copies.get(bitmap_id);
-        bool fresh = !copy.has_value() || copy->size() != size;
+        bool fresh = !copy.has_value() || copy->size() != size || m_sent_buffers.get(bitmap_id) != identity;
         if (fresh) {
             auto buffer = Core::AnonymousBuffer::create_with_size(size);
             if (buffer.is_error())
@@ -466,6 +528,7 @@ private:
                 .u8_(bitmap->alpha_type() == Gfx::AlphaType::Premultiplied ? 1 : 0)
                 .u64_(size);
             s_connection->send(store, copy->fd());
+            m_sent_buffers.set(bitmap_id, *identity);
         }
         // The rows this store missed: what changed since it last showed a frame, which is everything a newer frame in
         // another store changed too. Copying the whole damage of the frames since keeps it simple: the union of what
@@ -550,8 +613,9 @@ private:
     HashMap<u64, Function<void()>> m_security_key_cancels;
 
     u64 m_id { 0 };
-    // Each backing store's buffer as last sent, by the inode of its file.
-    HashMap<i32, ino_t> m_sent_buffers;
+    // Each backing store sent to the app, by id: its buffer as last sent (`buffer_identity`).
+    HashMap<i32, u64> m_sent_buffers;
+    RefPtr<Core::Timer> m_retirement_check;
 #if defined(AK_OS_MACOS)
     HashMap<i32, Core::AnonymousBuffer> m_copies;
     HashMap<i32, Gfx::IntRect> m_pending_damage;

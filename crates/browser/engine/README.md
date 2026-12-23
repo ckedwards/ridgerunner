@@ -73,3 +73,8 @@ In `host/`:
   user's pages, which aren't WebDriver's.
 - **Find in page:** `Find` passes a query, the next or previous match, or the end to
   Ladybird's own find, and `Found` answers with the current match and the count.
+- **Retired stores:** Ladybird doesn't tell its embedder when it lets go of a backing store,
+  after a resize, a new WebContent process, a burst of frames or with a page hidden for a while.
+  So before each frame and every two seconds, each view compares the stores it sent the app with
+  the buffers Ladybird still holds. It names the gone ones in `Retire` and forgets them, so the
+  app unmaps them and a store sent later under the same id is sent anew.
