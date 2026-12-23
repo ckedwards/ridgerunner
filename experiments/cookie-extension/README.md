@@ -114,9 +114,13 @@ The run is under way; what it has shown so far:
   #65's file copy did, through the `cookies` API instead of Firefox's files.
 - **Setup:** `cookie-host install` didn't find Firefox at first, and `install --browser firefox`
   registered it. `install` now also looks for each browser's app in `/Applications`.
-- **Firefox, GitHub, a watched sign-in (`ask`):** two tries wrote cookies too early, on
-  GitHub's *Continue* page before the sign-in, and the pane showed GitHub's sign-in. Fixed (see
-  "When a sign-in counts as finished"). To try again.
+- **Firefox, GitHub, a watched sign-in (`ask`): it works.** `cookie-host ask` on the
+  enterprise's `/sso` opened the tab. The extension waited through *Continue* and the Entra
+  sign-in, then sent the session and closed the tab, and the pane opened the work pull
+  request. Two earlier tries had sent too early, on the *Continue* page; how that was fixed is
+  in "When a sign-in counts as finished". So the app's side of the design works as far as the
+  socket: something outside the browser asks, and the extension carries out the sign-in and
+  hands the session over.
 - **Still to try:** SharePoint, keeping alive, the prompts' wording, and Chrome or Edge.
 
 ## What it showed here
@@ -383,7 +387,7 @@ part of this spike.
 
 ## Left open
 
-- The rest of the Mac run: SharePoint, `ask`, keeping alive, the prompts, Chrome or Edge.
+- The rest of the Mac run: SharePoint, keeping alive, the prompts, Chrome or Edge.
 - Renewals: the extension could forward later changes of a site's session cookies
   (`cookies.onChanged`) to keep the pane's session fresh. That only makes sense with the live
   path, since the jar can't be written while the app runs. Not built.
