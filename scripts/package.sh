@@ -4,7 +4,8 @@
 #
 #   scripts/package.sh <platform> <version> <ridge> <ridged folder> <ladybird install> <out>
 #
-# <ridge> is the app's release build for the platform, <ridged folder> holds
+# <ridge> is the app's release build for the platform, with the extension's
+# helper (ridgerunner-extension-host) built beside it, <ridged folder> holds
 # ridged-<platform> for every platform (scripts/ridged.sh on a Mac builds
 # all three), and <ladybird install> is build.py's install for the platform.
 #
@@ -13,11 +14,13 @@
 #   ridgerunner/bin/ridge
 #   ridgerunner/libexec/ridgerunner/ridged/ridged-<platform>
 #   ridgerunner/libexec/ridgerunner/ladybird/
+#   ridgerunner/libexec/ridgerunner/extension/: web/ and its helper
 #   ridgerunner/share/applications/ridgerunner.desktop, share/icons/
 #
 # macos-aarch64: Ridgerunner.app, signed ad hoc, as nothing signs it yet:
 #   Contents/MacOS/ridge
-#   Contents/Resources/ridged/, Contents/Resources/ladybird/
+#   Contents/Resources/ridged/, Contents/Resources/ladybird/,
+#   Contents/Resources/extension/
 set -eu
 
 [ $# -eq 6 ] || { sed -n '2,22p' "$0"; exit 2; }
@@ -31,6 +34,16 @@ for p in linux-x86_64 linux-aarch64 macos-aarch64; do
     [ -f "$ridged/ridged-$p" ] || { echo "package.sh: no ridged-$p in $ridged" >&2; exit 1; }
 done
 [ -f "$ladybird/.complete" ] || { echo "package.sh: $ladybird isn't a complete Ladybird install" >&2; exit 1; }
+helper=$(dirname "$ridge")/ridgerunner-extension-host
+[ -f "$helper" ] || { echo "package.sh: no $helper: build it with cargo build --release -p extension" >&2; exit 1; }
+
+# The browser extension and its helper, which the cookie handoff puts in
+# the app's data folder when it's turned on.
+extension() {
+    mkdir -p "$1"
+    cp -R "$root/crates/extension/web" "$1/web"
+    install -m 755 "$helper" "$1/ridgerunner-extension-host"
+}
 
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
@@ -43,6 +56,7 @@ linux-*)
     cp -R "$ridged" "$p/libexec/ridgerunner/ridged"
     chmod 755 "$p"/libexec/ridgerunner/ridged/*
     cp -a "$ladybird" "$p/libexec/ridgerunner/ladybird"
+    extension "$p/libexec/ridgerunner/extension"
     for size in 16 24 32 48 64 128 256 512; do
         mkdir -p "$p/share/icons/hicolor/${size}x$size/apps"
         cp "$logos/icon-$size.png" "$p/share/icons/hicolor/${size}x$size/apps/ridgerunner.png"
@@ -74,6 +88,7 @@ macos-aarch64)
     chmod 755 "$c"/Resources/ridged/*
     # -R keeps the install's symlinks as symlinks
     cp -R "$ladybird" "$c/Resources/ladybird"
+    extension "$c/Resources/extension"
 
     iconset=$work/Ridgerunner.iconset
     mkdir "$iconset"
