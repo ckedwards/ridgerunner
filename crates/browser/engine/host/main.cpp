@@ -22,12 +22,15 @@
 #include <LibGfx/Cursor.h>
 #include <LibGfx/SharedImageBuffer.h>
 #include <LibGfx/SystemTheme.h>
+#include <LibHTTP/Cookie/ParsedCookie.h>
 #include <LibMain/Main.h>
 #include <LibURL/Parser.h>
 #include <LibWebCommon/WebView/Debugger.h>
 #include <LibWebCommon/Page/InputEvent.h>
 #include <LibWebCommon/WebView/Utilities.h>
 #include <LibWebView/Application.h>
+#include <LibWebView/BrowsingSession.h>
+#include <LibWebView/CookieJar.h>
 #include <LibWebView/HeadlessWebView.h>
 #include <LibWebView/PageBackingStores.h>
 #include <LibWebCommon/Clipboard/SystemClipboard.h>
@@ -311,6 +314,16 @@ private:
             writer.u64_(m_id).u8_(loading ? 1 : 0);
             s_connection->send(writer);
         };
+        // The address each top-level navigation was asked for, before its redirects: the page a sign-in was for.
+        add_navigation_listener({
+            .on_load_start = [this](URL::URL const& url) {
+                auto text = url.serialize();
+                Writer writer { ToZgx::LoadStart };
+                writer.u64_(m_id).str(text.bytes_as_string_view());
+                s_connection->send(writer);
+            },
+            .on_load_finish = {},
+        });
         on_load_finish = [this](URL::URL const& url) {
             auto text = url.serialize();
             Writer writer { ToZgx::LoadFinished };
@@ -766,6 +779,25 @@ private:
             WebView::Application::settings().set_appearance(appearance);
             return;
         }
+        if (kind == ToHost::SetCookies) {
+            set_cookies(reader);
+            return;
+        }
+        if (kind == ToHost::GetCookie) {
+            auto request = reader.u64_();
+            auto text = reader.str();
+            auto name = reader.str();
+            if (reader.failed())
+                return;
+            Optional<HTTP::Cookie::Cookie> cookie;
+            if (auto url = URL::Parser::basic_parse(text); url.has_value())
+                cookie = WebView::Application::default_session().cookie_jar->get_named_cookie(*url, name);
+            Writer writer { ToZgx::Cookie };
+            writer.u64_(0).u64_(request).u8_(cookie.has_value() ? 1 : 0);
+            writer.str(cookie.has_value() ? cookie->value.bytes_as_string_view() : ""sv);
+            m_connection.send(writer);
+            return;
+        }
         if (kind == ToHost::CreateView) {
             auto width = reader.u32_();
             auto height = reader.u32_();
@@ -926,6 +958,25 @@ private:
         }
         default:
             break;
+        }
+    }
+
+    // A cookie handoff's cookies, into the jar every view uses, as from a response: HttpOnly and `__Host-` ones are
+    // allowed from there. Ladybird keeps them in its profile's database on its own timer.
+    static void set_cookies(Reader& reader)
+    {
+        auto count = reader.u32_();
+        auto& jar = *WebView::Application::default_session().cookie_jar;
+        for (u32 i = 0; i < count && !reader.failed(); ++i) {
+            auto text = reader.str();
+            auto line = reader.str();
+            if (reader.failed())
+                return;
+            auto url = URL::Parser::basic_parse(text);
+            if (!url.has_value())
+                continue;
+            if (auto cookie = HTTP::Cookie::parse_cookie(*url, line); cookie.has_value())
+                jar.set_cookie(*url, *cookie, HTTP::Cookie::Source::Http, {}, HTTP::Cookie::SameSiteContext::same_site());
         }
     }
 

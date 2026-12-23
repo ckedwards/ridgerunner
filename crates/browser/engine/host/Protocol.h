@@ -59,6 +59,12 @@ enum class ToHost : u8 {
     // Added for Ridgerunner: mute or unmute the view's sound, through Ladybird's own per-tab mute: a u8, 1 to mute.
     // The page goes on playing and isn't told; the AudioServer leaves it out of the mix.
     Mute = 30,
+    // Added for Ridgerunner: cookies for the jar every view uses, as a site's server would set them, for a cookie
+    // handoff: a u32 count, then for each the URL it's set from and its `Set-Cookie` line. The view id is ignored.
+    SetCookies = 31,
+    // Added for Ridgerunner: one cookie's value, by a request id, the URL a request would carry it to and its name:
+    // answered by `ToZgx::Cookie`. The view id is ignored.
+    GetCookie = 32,
 };
 
 enum class ToZgx : u8 {
@@ -98,6 +104,11 @@ enum class ToZgx : u8 {
     // Added for Ridgerunner: whether the view is playing sound, muted or not, by Ladybird's "playing audio" tab
     // indicator, which lingers a few seconds after the sound stops: a u8, 1 while it plays.
     Audible = 127,
+    // Added for Ridgerunner: a top-level navigation began, with the address it was asked for, before any redirect.
+    LoadStart = 128,
+    // Added for Ridgerunner: a `GetCookie`'s answer, with view 0: the request id, whether the jar has the cookie,
+    // and its value.
+    Cookie = 129,
 };
 
 class Writer {

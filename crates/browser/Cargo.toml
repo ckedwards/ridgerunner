@@ -13,6 +13,10 @@ image = { version = "0.25.10", default-features = false, features = ["png"] }
 libc = "0.2"
 futures = "0.3"
 serde_json = "1"
+# Telling an Entra sign-in and the site it names, for a cookie handoff.
+url = "2"
+base64 = "0.22"
+flate2 = "1"
 
 [dev-dependencies]
 gpui = { version = "0.3.0", features = ["test-support"] }

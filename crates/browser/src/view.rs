@@ -162,6 +162,13 @@ impl Engine {
                     );
                 }
             }
+            Delivery::Message(FromHost::Cookie { request, value }) => {
+                // Requests are numbered across pages: the one that asked takes it.
+                for page in self.pages.values().filter_map(|p| p.upgrade()) {
+                    let value = value.clone();
+                    page.update(cx, |p, _| p.cookie_came(request, value));
+                }
+            }
             Delivery::Message(message) => {
                 if let Some(page) = message.view().and_then(|v| page(self, v)) {
                     page.update(cx, |p, cx| p.deliver(message, cx));
@@ -186,7 +193,14 @@ pub enum PageEvent {
     Changed,
     /// It asked for a new window: a page for this URL.
     NewWindow(String),
+    /// It was sent to a sign-in that refuses this browser (Entra's), and was
+    /// stopped there: a cookie handoff could get it through.
+    SignIn(crate::sign_in::Handoff),
 }
+
+/// Cookie requests, numbered across every page: the answer comes to no page
+/// in particular.
+static NEXT_COOKIE_REQUEST: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
 
 pub struct PageView {
     id: u64,
@@ -267,6 +281,13 @@ pub struct PageView {
     forced: Option<(u32, u32)>,
     /// Where a find is: the current match from 0, and the count once known.
     found: Option<(u64, Option<u64>)>,
+    /// Its navigations, for the page a sign-in was for.
+    sign_in: crate::sign_in::Tracker,
+    /// Whether to stop it at a sign-in that refuses this browser, and say so
+    /// (`PageEvent::SignIn`): the cookie handoff's setting.
+    stop_at_sign_in: bool,
+    /// Cookies asked of the host and not answered yet, by request.
+    cookies: HashMap<u64, oneshot::Sender<Option<String>>>,
 }
 
 /// The smallest and largest size that can be forced, in CSS pixels.
@@ -502,6 +523,9 @@ impl PageView {
             cover_lift: None,
             forced: None,
             found: None,
+            sign_in: Default::default(),
+            stop_at_sign_in: false,
+            cookies: HashMap::new(),
         }
     }
 
@@ -999,6 +1023,52 @@ impl PageView {
         self.send(Message::new(ToHost::LoadUrl, self.id).str(url));
     }
 
+    /// Whether the page stops at a sign-in that refuses this browser, and
+    /// says so with `PageEvent::SignIn`.
+    pub fn set_stop_at_sign_in(&mut self, stop: bool) {
+        self.stop_at_sign_in = stop;
+    }
+
+    /// A handoff for the site on screen, started by hand.
+    pub fn handoff_by_hand(&self) -> Option<crate::sign_in::Handoff> {
+        self.sign_in.by_hand(&self.url)
+    }
+
+    /// Gives the jar every page uses these cookies: each one's URL and its
+    /// `Set-Cookie` line. They're set in order, before anything sent after.
+    pub fn set_cookies(&self, cookies: &[(String, String)]) {
+        let mut message = Message::new(ToHost::SetCookies, self.id).u32(cookies.len() as u32);
+        for (url, line) in cookies {
+            message = message.str(url).str(line);
+        }
+        self.send(message);
+    }
+
+    /// The value of the cookie `name` that a request to `url` carries, if the
+    /// jar has one. Dropped, unanswered, if the host ends first.
+    pub fn get_cookie(&mut self, url: &str, name: &str) -> oneshot::Receiver<Option<String>> {
+        let (tx, rx) = oneshot::channel();
+        if self.host.is_none() {
+            let _ = tx.send(None);
+            return rx;
+        }
+        let request = NEXT_COOKIE_REQUEST.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        self.cookies.insert(request, tx);
+        self.send(
+            Message::new(ToHost::GetCookie, self.id)
+                .u64(request)
+                .str(url)
+                .str(name),
+        );
+        rx
+    }
+
+    fn cookie_came(&mut self, request: u64, value: Option<String>) {
+        if let Some(tx) = self.cookies.remove(&request) {
+            let _ = tx.send(value);
+        }
+    }
+
     fn send(&self, message: Message) {
         if let Some(host) = &self.host {
             host.send(message);
@@ -1008,6 +1078,7 @@ impl PageView {
     fn gone(&mut self, cx: &mut Context<Self>) {
         self.host = None;
         self.evaluations.clear();
+        self.cookies.clear();
         self.error = Some("The browser's host process ended. Open the page again.".into());
         cx.notify();
     }
@@ -1019,8 +1090,16 @@ impl PageView {
                 cx.emit(PageEvent::Title);
                 cx.notify();
             }
+            FromHost::LoadStart { url, .. } => self.sign_in.load_start(&url),
             FromHost::Url { url, .. } => {
+                let handoff = self.sign_in.committed(&url);
                 self.url = url.into();
+                if let Some(handoff) = handoff.filter(|_| self.stop_at_sign_in) {
+                    // Entra has had the request and refused it: nothing more
+                    // of its page is wanted.
+                    self.send(Message::new(ToHost::Stop, self.id));
+                    cx.emit(PageEvent::SignIn(handoff));
+                }
                 cx.emit(PageEvent::Changed);
                 cx.notify();
             }

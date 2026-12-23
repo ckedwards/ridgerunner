@@ -822,7 +822,7 @@ impl Root {
             }
             let subscription = cx.subscribe(&page, move |root, _, event: &PageEvent, cx| {
                 match event {
-                    PageEvent::Title | PageEvent::Changed => {}
+                    PageEvent::Title | PageEvent::Changed | PageEvent::SignIn(_) => {}
                     // A link that asks for a new window: another tab in the run.
                     PageEvent::NewWindow(url) => root.open_page(ws, run, url.clone(), cx),
                 }

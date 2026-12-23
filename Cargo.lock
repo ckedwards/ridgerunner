@@ -870,11 +870,14 @@ dependencies = [
 name = "browser"
 version = "0.0.0"
 dependencies = [
+ "base64 0.22.1",
+ "flate2",
  "futures",
  "gpui",
  "image",
  "libc",
  "serde_json",
+ "url",
 ]
 
 [[package]]
