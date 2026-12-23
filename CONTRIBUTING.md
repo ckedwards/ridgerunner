@@ -31,6 +31,8 @@ Ridgerunner is to be MIT-licensed, so a dependency has to allow that: MIT, Apach
 
 No secrets go in the repository, and it's to be public. [Betterleaks](https://github.com/betterleaks/betterleaks) checks for them with its own rules (`scripts/secrets.sh`, which downloads one pinned release and checks it against its checksum before running it): the pre-commit hook over what's staged, and the pre-push hook over every commit in the history of each branch pushed, as CI does (`scripts/secrets.sh history` runs it on the branch checked out). If it finds one, remove it, and if it was ever pushed, revoke it: the history keeps it. If what it found only looks like a secret (a test fixture, a placeholder), add an exception to `.betterleaks.toml`, limited to that rule and file, and say why. When the file moves, keep its old path in the exception too: the earlier commits still have it there.
 
+Personal details stay out too, in files, commits, branches and pull requests: whose machine something ran on, where they work, their accounts and email. Write generically: "a Mac", "another machine", `contoso.com` in an example.
+
 ## Workflows
 
 Every action a workflow in `.github/workflows/` uses is pinned to a commit in `.github/workflows/actions.lock`, written by [gh actions-lock](https://github.com/github/gh-actions-lock) (`gh extension install github/gh-actions-lock`). When you add or change a workflow, or the version of an action it uses, run `gh actions-lock` and commit the lockfile with it. The pre-commit hook checks that every action has an entry.

@@ -73,6 +73,8 @@ Ridgerunner is to be MIT-licensed. Don't add a dependency under the GPL or AGPL:
 
 No secrets in the repository: it's to be public. Betterleaks (`scripts/secrets.sh`) checks what's staged in the pre-commit hook, and the branch's whole history in the pre-push hook and CI; an exception for a test fixture or placeholder goes in `.betterleaks.toml`, limited to its rule and file, with why. When the file moves, the exception keeps the old path too, as earlier commits have it there.
 
+No personal details either, in files, commits, branches or pull requests: not the user's employer, its domains or IDs, nor their machines, accounts or email. Write generically: "a Mac", "another machine", `contoso.com` in an example. The repository's own address, `ckedwards/ridgerunner`, is public already.
+
 ## Workflows
 
 Actions used in `.github/workflows/` are pinned in `.github/workflows/actions.lock`. After adding or changing a workflow, run `gh actions-lock` and commit the lockfile with it; the pre-commit hook refuses a workflow whose actions aren't pinned.
