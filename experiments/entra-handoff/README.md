@@ -103,7 +103,8 @@ doesn't require a compliant device can let a sign-in through without it.
 **It works.** On 2026-12-22, on the work Mac, against the work tenant's Entra, with a
 single-tenant app registration the user made in that tenant (its users may register apps):
 
-- `login --redirect-host localhost` opened the sign-in in the default browser, with no `--app`.
+- `login --redirect-host localhost` opened the sign-in in the default browser, Firefox, with
+  no `--app`. Firefox's own Entra single sign-on got the device token from the broker.
 - The only prompt was a consent screen for the new app, once. There was no password, and no
   MFA prompt.
 - The browser came back to the loopback port on `127.0.0.1`. The code redeemed for an ID
