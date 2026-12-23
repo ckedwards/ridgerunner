@@ -410,8 +410,16 @@ part of this spike.
 ## Which sites it can carry
 
 Any site whose session lives in cookies: those the server sets after the sign-in, as GitHub's
-do. A GitHub Enterprise Server or GHE.com host is just another site. The github.com account
-merge doesn't apply to them, and nothing else changes.
+do.
+
+- **A GitHub organization with SAML single sign-on** (a regular account in an organization on
+  github.com whose sign-in goes through Entra) works like the EMU enterprise. GitHub keeps
+  the organization's SSO grant with the session, on its side, so `user_session` carries it.
+  The sign-in start is `https://github.com/orgs/<org>/sso`, which shows the same *Continue*
+  page. Its SAML `AssertionConsumerServiceURL` is `…/orgs/<org>/saml/consume`, which is how
+  the app would find it. Untried.
+- **A GitHub Enterprise Server or GHE.com host** is just another site. The github.com account
+  merge doesn't apply to it, and nothing else changes.
 
 What it can't carry:
 
