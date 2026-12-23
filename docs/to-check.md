@@ -860,3 +860,18 @@ heard ends at the next move with no button held.
       terminal doesn't extend it.
 - [ ] **Let go outside the window,** and, mid-drag, switch to another app with the keyboard and
       back: the drag ends once the pointer moves over the window again.
+
+## A run's menu in the run strip
+
+Tested: which moves a run's place offers, and the order after each, through the reorder a drag
+uses. The app was seen with three runs and a test hack that opened the menu and made the moves
+in place of right clicks: the middle run's menu had Close, Bring to front and Move to back,
+the first's no Bring to front and the last's no Move to back; both moves slid into place, left
+the run shown as it was, and were kept across a restart. The clicks and keys are untried.
+
+- [ ] **A right click on a run** in the strip opens its menu under the mouse, without showing
+      that run, as a right click on a run's tab opens the tab's menu.
+- [ ] **Esc, or a click outside it,** closes the menu.
+- [ ] **Close** asks as the run's × does, with the same dialog.
+- [ ] **Bring to front and Move to back** slide the run to the strip's start or end, before
+      the "+", and the overview's ties follow the new order.
