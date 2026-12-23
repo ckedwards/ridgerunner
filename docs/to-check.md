@@ -738,3 +738,4 @@ nothing open shows it: no run's files tab, and no file tab from it.
       with `<pid>` from `pgrep -f "ridged.* serve"`).
 - [ ] **A run moved to another worktree** stops watching the one it left, and its files tab
       still shows changes in the new one.
+
