@@ -843,3 +843,20 @@ Built and type-checked; no scrollbar was dragged by a test.
       the edge between the tree and the shown file still resizes.
 - [ ] **Settings' themes and the folder browser keep theirs:** the themes' always shows, the
       folders' on hover.
+
+## Drags that leave a page or a terminal
+
+Tested with simulated events: a drag that starts in a page or a terminal follows the pointer
+outside it and ends where the button comes up, once, and one whose release the window never
+heard ends at the next move with no button held.
+
+- [ ] **Out of a page:** drag-select in a long page, such as an Actions log, into the
+      terminal beside it, and let go there. The page stops scrolling and selecting, and the
+      selection keeps the text it had when you let go.
+- [ ] **Out of a terminal:** the same from a terminal into the pane beside it; moving back over
+      the terminal leaves the selection as it was.
+- [ ] **A program with the mouse:** in `vim` with `:set mouse=a`, drag-select out of the
+      terminal and let go outside it. Vim ends the selection there, and moving back over the
+      terminal doesn't extend it.
+- [ ] **Let go outside the window,** and, mid-drag, switch to another app with the keyboard and
+      back: the drag ends once the pointer moves over the window again.

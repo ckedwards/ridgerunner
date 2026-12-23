@@ -16,10 +16,10 @@ use futures::{
     channel::{mpsc, oneshot},
 };
 use gpui::{
-    App, Bounds, ClipboardItem, Context, Corners, Entity, EventEmitter, FocusHandle, Focusable,
-    KeyDownEvent, KeyUpEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels,
-    RenderImage, ScrollDelta, ScrollEvent, SharedString, Task, WeakEntity, Window, canvas, div,
-    prelude::FluentBuilder, prelude::*, px, rgb, size,
+    App, Bounds, ClipboardItem, Context, Corners, DispatchPhase, Entity, EventEmitter, FocusHandle,
+    Focusable, KeyDownEvent, KeyUpEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
+    Pixels, RenderImage, ScrollDelta, ScrollEvent, SharedString, Task, WeakEntity, Window, canvas,
+    div, prelude::FluentBuilder, prelude::*, px, rgb, size,
 };
 
 use crate::host::{self, Delivery, Frame, Host};
@@ -207,7 +207,13 @@ pub struct PageView {
     asked: Rc<Cell<(u32, u32, f64)>>,
     scale: Rc<Cell<f32>>,
     focus: FocusHandle,
+    /// The buttons pressed in the page and not yet released, as Ladybird's
+    /// bits: while any is, the page has the mouse, wherever in the window
+    /// it goes (`follow_drag`).
     buttons: u8,
+    /// The mouse events sent: kind, position, button and buttons held.
+    #[cfg(test)]
+    mice: Vec<(u8, (f64, f64), u8, u8)>,
     /// A passkey prompt Ladybird asked the app to show.
     prompt: Option<passkey::Prompt>,
     /// Whether the page was last told it's on screen.
@@ -434,6 +440,8 @@ impl PageView {
             scale: Rc::new(Cell::new(1.)),
             focus,
             buttons: 0,
+            #[cfg(test)]
+            mice: Vec::new(),
             prompt: None,
             visible: true,
             on_screen: true,
@@ -1021,6 +1029,8 @@ impl PageView {
         clicks: u8,
     ) {
         let (x, y) = self.local(position);
+        #[cfg(test)]
+        self.mice.push((kind, (x, y), button, self.buttons));
         self.send(
             Message::new(ToHost::Mouse, self.id)
                 .u8(kind)
@@ -1046,8 +1056,13 @@ impl PageView {
         );
     }
 
+    /// A button released anywhere in the window. Only one pressed in the
+    /// page comes up in it, and once.
     fn mouse_up(&mut self, event: &MouseUpEvent, _: &mut Window, _: &mut Context<Self>) {
         let bit = button_bit(event.button);
+        if self.buttons & bit == 0 {
+            return;
+        }
         self.buttons &= !bit;
         self.mouse(
             MOUSE_UP,
@@ -1058,8 +1073,30 @@ impl PageView {
         );
     }
 
+    /// The pointer moving over the page with no button pressed in it: with
+    /// one, `drag_move` has it.
     fn mouse_move(&mut self, event: &MouseMoveEvent, _: &mut Window, _: &mut Context<Self>) {
-        self.mouse(MOUSE_MOVE, event.position, 0, &event.modifiers, 0);
+        if self.buttons == 0 {
+            self.mouse(MOUSE_MOVE, event.position, 0, &event.modifiers, 0);
+        }
+    }
+
+    /// The pointer moving anywhere in the window while a button pressed in
+    /// the page is held: Ladybird gets it outside the page's box too, so a
+    /// selection follows it there. With no button held now, the release
+    /// came where the window didn't hear it, outside it or after another
+    /// app took the pointer, and the drag ends here.
+    fn drag_move(&mut self, event: &MouseMoveEvent, _: &mut Window, _: &mut Context<Self>) {
+        if event.pressed_button.is_some() {
+            self.mouse(MOUSE_MOVE, event.position, 0, &event.modifiers, 0);
+            return;
+        }
+        for bit in [1, 2, 4, 8, 16] {
+            if self.buttons & bit != 0 {
+                self.buttons &= !bit;
+                self.mouse(MOUSE_UP, event.position, bit, &event.modifiers, 1);
+            }
+        }
     }
 
     fn scroll(&mut self, event: &ScrollEvent, window: &mut Window, cx: &mut Context<Self>) {
@@ -1317,6 +1354,30 @@ impl Focusable for PageView {
     }
 }
 
+/// A drag that starts in the page goes on outside it. The page's own
+/// listeners hear the mouse only over it, so these, the window's, take its
+/// buttons' releases and, while one is held, its moves, wherever they are.
+/// They run first, in the capture phase, and the page's `mouse_move` lets a
+/// move they took go.
+fn follow_drag(page: WeakEntity<PageView>, window: &mut Window) {
+    fn held(page: &WeakEntity<PageView>, cx: &App) -> bool {
+        page.upgrade().is_some_and(|p| p.read(cx).buttons != 0)
+    }
+    window.on_mouse_event({
+        let page = page.clone();
+        move |event: &MouseMoveEvent, phase, window, cx| {
+            if phase == DispatchPhase::Capture && held(&page, cx) {
+                let _ = page.update(cx, |p, cx| p.drag_move(event, window, cx));
+            }
+        }
+    });
+    window.on_mouse_event(move |event: &MouseUpEvent, phase, window, cx| {
+        if phase == DispatchPhase::Capture && held(&page, cx) {
+            let _ = page.update(cx, |p, cx| p.mouse_up(event, window, cx));
+        }
+    });
+}
+
 /// Ladybird's mouse button bits.
 fn button_bit(button: MouseButton) -> u8 {
     match button {
@@ -1421,6 +1482,7 @@ impl Render for PageView {
             self.id,
         );
         let forced = self.forced;
+        let page = cx.entity().downgrade();
         let p = Palette::get(cx);
         let edge = p.border;
         div()
@@ -1432,9 +1494,6 @@ impl Render for PageView {
             .key_context(crate::KEY_CONTEXT)
             .track_focus(&self.focus)
             .on_any_mouse_down(cx.listener(Self::mouse_down))
-            .on_mouse_up(MouseButton::Left, cx.listener(Self::mouse_up))
-            .on_mouse_up(MouseButton::Right, cx.listener(Self::mouse_up))
-            .on_mouse_up(MouseButton::Middle, cx.listener(Self::mouse_up))
             .on_mouse_move(cx.listener(Self::mouse_move))
             .on_scroll(cx.listener(Self::scroll))
             .on_key_down(cx.listener(Self::key_down))
@@ -1456,6 +1515,7 @@ impl Render for PageView {
                         bounds
                     },
                     move |_, bounds, window, _| {
+                        follow_drag(page, window);
                         if forced.is_some() {
                             window.paint_quad(gpui::outline(
                                 bounds.dilate(px(1.)),
@@ -1500,7 +1560,8 @@ mod tests {
     use super::*;
     use std::sync::Weak;
 
-    /// A window that draws `page` while `shown`, as a tab does.
+    /// A window that draws `page` in its right half while `shown`, as a
+    /// tab beside another does.
     struct Tab {
         page: Entity<PageView>,
         shown: bool,
@@ -1510,7 +1571,11 @@ mod tests {
         fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
             div()
                 .size_full()
-                .when(self.shown, |d| d.child(self.page.clone()))
+                .flex()
+                .child(div().w_1_2().h_full())
+                .when(self.shown, |d| {
+                    d.child(div().w_1_2().h_full().child(self.page.clone()))
+                })
         }
     }
 
@@ -1589,6 +1654,75 @@ mod tests {
         show(&tab, true, cx);
         assert_eq!(drawn(&tab, cx), 100);
         assert!(newest.strong_count() > 0);
+    }
+
+    const LEFT: MouseButton = MouseButton::Left;
+
+    /// The mouse events sent to the page so far, and forgets them.
+    fn mice(tab: &Entity<Tab>, cx: &mut gpui::VisualTestContext) -> Vec<(u8, (f64, f64), u8, u8)> {
+        let page = tab.read_with(cx, |t, _| t.page.clone());
+        page.update(cx, |p, _| std::mem::take(&mut p.mice))
+    }
+
+    fn at(x: f32, y: f32) -> gpui::Point<Pixels> {
+        gpui::point(px(x), px(y))
+    }
+
+    /// A drag from the page released outside it, in the window's other
+    /// half, follows the pointer there and ends there, once, in the page's
+    /// device pixels (its box starts at x 160, and the window's scale is 2).
+    #[gpui::test]
+    fn a_drag_released_outside_the_page_ends_there(cx: &mut gpui::TestAppContext) {
+        let (tab, cx) = page(cx);
+        let none = gpui::Modifiers::none();
+        cx.simulate_mouse_down(at(200., 50.), LEFT, none);
+        cx.simulate_mouse_move(at(170., 60.), LEFT, none);
+        cx.simulate_mouse_move(at(40., 70.), LEFT, none);
+        cx.simulate_mouse_up(at(30., 80.), LEFT, none);
+        assert_eq!(
+            mice(&tab, cx),
+            [
+                (MOUSE_DOWN, (80., 100.), 1, 1),
+                (MOUSE_MOVE, (20., 120.), 0, 1),
+                (MOUSE_MOVE, (-240., 140.), 0, 1),
+                (MOUSE_UP, (-260., 160.), 1, 0),
+            ]
+        );
+
+        // Ended: back over the page, the pointer only moves, and outside
+        // it the page hears nothing.
+        cx.simulate_mouse_move(at(200., 90.), None, none);
+        cx.simulate_mouse_move(at(40., 90.), None, none);
+        cx.simulate_mouse_up(at(200., 90.), LEFT, none);
+        assert_eq!(mice(&tab, cx), [(MOUSE_MOVE, (80., 180.), 0, 0)]);
+    }
+
+    /// A drag whose release the window never heard, as when it came
+    /// outside the window or another app took the pointer, ends at the
+    /// next move with no button held.
+    #[gpui::test]
+    fn a_drag_ends_when_the_button_is_found_up(cx: &mut gpui::TestAppContext) {
+        let (tab, cx) = page(cx);
+        let none = gpui::Modifiers::none();
+        cx.simulate_mouse_down(at(200., 50.), LEFT, none);
+        cx.simulate_mouse_move(at(40., 60.), LEFT, none);
+        mice(&tab, cx);
+        cx.simulate_mouse_move(at(30., 70.), None, none);
+        assert_eq!(mice(&tab, cx), [(MOUSE_UP, (-260., 140.), 1, 0)]);
+        cx.simulate_mouse_move(at(20., 70.), None, none);
+        assert_eq!(mice(&tab, cx), []);
+    }
+
+    /// A button pressed outside the page and released over it isn't the
+    /// page's: it hears no release, and moves stay moves.
+    #[gpui::test]
+    fn a_release_of_a_press_elsewhere_is_not_the_pages(cx: &mut gpui::TestAppContext) {
+        let (tab, cx) = page(cx);
+        let none = gpui::Modifiers::none();
+        cx.simulate_mouse_down(at(40., 50.), LEFT, none);
+        cx.simulate_mouse_move(at(200., 50.), LEFT, none);
+        cx.simulate_mouse_up(at(200., 50.), LEFT, none);
+        assert_eq!(mice(&tab, cx), [(MOUSE_MOVE, (80., 100.), 0, 0)]);
     }
 
     #[test]
