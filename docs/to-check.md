@@ -11,6 +11,9 @@ was wrong, if anything.
 - [ ] **The done sound:** one softer note, when a run off screen finishes.
 - [ ] **No sound for the run on screen,** with the window in front.
 - [ ] **`"sounds": false`** in the state file silences both.
+- [ ] **The speakers can sleep between sounds:** a few seconds after a sound, `pw-top` no
+      longer lists the app's playback node, and the speaker sink goes idle or suspends when
+      nothing else plays. A burst of sounds plays in full, without clicks.
 - [ ] **A notification** when a run needs you and the window is behind; none when it's in
       front, and none for a run that finishes.
 - [ ] **Ctrl+Shift+J** goes to the oldest run that needs you, with its agent focused. A test
