@@ -32,6 +32,9 @@ cookie-host: hands a site's session from your browser to Ridgerunner's pane
   cookie-host ask URL [--site HOST]… [--browser NAME] [--dry-run] [--timeout SECS]
       asks the extension to open URL, wait for the sign-in to finish, and
       send the site's cookies (HOST, default URL's host) to the pane
+  cookie-host clear --site HOST…
+      takes the pane's cookies for the sites out of its jar (app closed), so a
+      test starts signed out of them
   cookie-host pane [--site HOST]…
       what the pane's jar holds for the sites: names and flags, no values
   cookie-host restore [BACKUP]
@@ -107,6 +110,7 @@ fn main() -> ExitCode {
         "status" => status(),
         "ask" => ask(&o),
         "pane" => pane(&o),
+        "clear" => clear(&o),
         "restore" => restore(&o),
         _ => Err(USAGE.into()),
     });
@@ -292,6 +296,29 @@ fn pane(o: &Options) -> Result<(), String> {
         .collect();
     for line in github::describe(&gh) {
         println!("  → {line}");
+    }
+    Ok(())
+}
+
+fn clear(o: &Options) -> Result<(), String> {
+    let profile = host::pane_profile()?;
+    let gone = handoff::clear(&profile, &o.sites, true)?;
+    let db = ladybird::database(&profile);
+    if gone.is_empty() {
+        println!(
+            "{} holds no cookies for {}",
+            db.display(),
+            o.sites.join(", ")
+        );
+    } else {
+        println!(
+            "Removed {} cookies for {} from {}: {}\nthe jar as it was before this spike is in {}",
+            gone.len(),
+            o.sites.join(", "),
+            db.display(),
+            gone.join(", "),
+            handoff::backup_path(&db).display()
+        );
     }
     Ok(())
 }

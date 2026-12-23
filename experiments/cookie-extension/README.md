@@ -173,6 +173,16 @@ which holds names, counts and times, never a cookie's value.
 
 Do these in Firefox first (the default browser), then in Chrome or Edge.
 
+0. **Start the pane signed out.** #65's copy left the work GitHub and SharePoint sessions in
+   the pane's jar, and with them the pane opens both sites whatever the extension does. Quit
+   Ridgerunner, then:
+   ```sh
+   ./target/release/cookie-host clear --site github.com --site <tenant>.sharepoint.com
+   ```
+   That takes out only those sites' cookies (`.github.com` and `.sharepoint.com` ones
+   included), after backing the whole jar up once. Start Ridgerunner and check that the pane
+   fails as before: AADSTS53000 for the PR, the loop for SharePoint. Then quit it again. Run
+   `clear` again before each browser's turn, so each run starts from nothing.
 1. **The popup:** click the extension's button. It should say *Helper connected (pid …)*,
    naming the pane profile `~/Library/Application Support/Ridgerunner/browser`.
 2. **GitHub, from a tab:** sign in to the work enterprise in the browser as usual and open the
@@ -204,7 +214,8 @@ Do these in Firefox first (the default browser), then in Chrome or Edge.
    Do this in each browser.
 
 To undo: quit Ridgerunner, then `./target/release/cookie-host restore`. That puts the jar back
-as it was before the first handoff, and removes the backup.
+as it was before the first `clear` or handoff (with #65's sessions in it), and removes the
+backup.
 
 ### What to look for
 

@@ -168,6 +168,35 @@ pub fn write(
     Ok(outcome)
 }
 
+/// Takes the pane's cookies for `sites` out of its jar, so a test starts
+/// with the pane signed out of them. Backs the jar up first, as `write` does,
+/// if nothing has yet. Returns the names removed.
+pub fn clear(profile: &Path, sites: &[String], check_closed: bool) -> Result<Vec<String>, String> {
+    if sites.is_empty() {
+        return Err("name the sites with --site".into());
+    }
+    let db = ladybird::database(profile);
+    let mut conn = ladybird::open(&db)?;
+    if check_closed
+        && let Some(holders) = ladybird::holders(&db)
+        && !holders.is_empty()
+    {
+        return Err(format!(
+            "Ridgerunner is running ({} holds its cookie jar): quit it first",
+            holders.join(", ")
+        ));
+    }
+    let existing = ladybird::cookies(&conn)?;
+    let remove = for_sites(&existing, sites);
+    let backup = backup_path(&db);
+    if !remove.is_empty() && !backup.exists() {
+        conn.execute("VACUUM INTO ?1", [backup.to_string_lossy()])
+            .map_err(|e| format!("backing up to {}: {e}", backup.display()))?;
+    }
+    ladybird::replace(&mut conn, &remove, &[])?;
+    Ok(remove.iter().map(|c| c.name.clone()).collect())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -306,6 +335,34 @@ mod tests {
         assert_eq!(out.ignored, 1, "another tenant's session stays out");
         assert_eq!(out.github_accounts, None);
         assert_eq!(pane(&dir).len(), 2);
+    }
+
+    #[test]
+    fn clear_takes_out_only_the_sites_cookies() {
+        let other = sample("SID", ".google.com");
+        let dir = profile(
+            "handoff-clear",
+            &[
+                sample("user_session", "github.com"),
+                sample("logged_in", ".github.com"),
+                sample("FedAuth", "contoso.sharepoint.com"),
+                sample("rtFa", ".sharepoint.com"),
+                other.clone(),
+            ],
+        );
+        let sites = ["github.com".into(), "contoso.sharepoint.com".into()];
+        let mut gone = clear(&dir, &sites, false).unwrap();
+        gone.sort();
+        assert_eq!(gone, ["FedAuth", "logged_in", "rtFa", "user_session"]);
+        assert_eq!(pane(&dir), vec![other]);
+        let db = ladybird::database(&dir);
+        let conn = ladybird::open(&backup_path(&db)).unwrap();
+        assert_eq!(
+            ladybird::cookies(&conn).unwrap().len(),
+            5,
+            "backed up first"
+        );
+        assert!(clear(&dir, &sites, false).unwrap().is_empty());
     }
 
     #[test]
