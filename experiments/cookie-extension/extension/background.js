@@ -160,22 +160,34 @@ async function permitted(sites) {
 // are waited through. For a site whose session cookie isn't known, the tab
 // coming back to the site after a page elsewhere is taken instead.
 async function openSignIn(url, sites, storeId, id, dryRun) {
+  // The session cookies as they are before the sign-in: one whose value
+  // changes says the sign-in happened. (GitHub renews user_session as it's
+  // used, with the same value, so a set alone says nothing.)
+  const names = sites.flatMap(sessionCookieNames);
+  const before = new Map(
+    (await cookiesFor(sites, storeId)).filter((c) => names.includes(c.name)).map((c) => [c.name, c.value]),
+  );
   const options = { url, active: true };
   if (storeId && api.runtime.getBrowserInfo) options.cookieStoreId = storeId;
   const tab = await api.tabs.create(options);
   pending.set(tab.id, {
     id,
     sites,
+    url,
+    before,
     storeId: storeId ?? tab.cookieStoreId ?? null,
     dryRun,
     seenOnSite: false,
     leftSite: false,
-    cookieChanged: false,
     waitingSaid: false,
     finishing: false,
     opened: Date.now(),
   });
-  record(`opened ${url} in tab ${tab.id}; waiting for the sign-in to finish`);
+  record(
+    `opened ${url} in tab ${tab.id}; waiting for the sign-in to finish (${
+      before.size ? `${[...before.keys()].join(", ")} there already` : "no session cookie yet"
+    })`,
+  );
 }
 
 async function handoffAsked(m) {
@@ -188,6 +200,10 @@ async function handoffAsked(m) {
     );
   }
   openSignIn(m.url, sites, null, m.id, m.dry_run);
+}
+
+function withoutHash(url) {
+  return url.split("#")[0].replace(/\/$/, "");
 }
 
 async function check(tabId, tab) {
@@ -206,19 +222,36 @@ async function check(tabId, tab) {
   }
   p.seenOnSite = true;
   const names = p.sites.flatMap(sessionCookieNames);
+  // Whether the site sent the tab on from the address opened, as GitHub's
+  // /sso does when the enterprise's sign-in is still good. A page that shows
+  // itself there (GitHub's "Continue") is one to click through.
+  const moved = !!tab.url && withoutHash(tab.url) !== withoutHash(p.url);
+  const signInPage = !!tab.url && isSignInPage(tab.url);
   let why = null;
+  let have = false;
   if (names.length) {
-    const cookies = await cookiesFor(p.sites, p.storeId);
-    if (!cookies.some((c) => names.includes(c.name))) {
-      if (!p.waitingSaid) {
-        record(`tab ${tabId} is on the site without ${names.join(" or ")}: waiting for the sign-in`);
-        p.waitingSaid = true;
-      }
-      return;
+    const cookies = (await cookiesFor(p.sites, p.storeId)).filter((c) => names.includes(c.name));
+    have = cookies.length > 0;
+    const changed = cookies.some((c) => p.before.get(c.name) !== c.value);
+    if (have && !signInPage) {
+      why = changed
+        ? "new session cookie"
+        : p.leftSite
+          ? "back on the site"
+          : moved
+            ? "already signed in"
+            : null;
     }
-    why = p.cookieChanged ? "session cookie set" : p.leftSite ? "back on the site" : "already signed in";
-  } else if (p.leftSite) {
+  } else if (p.leftSite && !signInPage) {
     why = "back on the site";
+  }
+  if (!why) {
+    if (!p.waitingSaid) {
+      const where = signInPage ? "a sign-in page" : have ? "the site, nothing signed in yet" : "the site, no session cookie";
+      record(`tab ${tabId} is on ${where} (${withoutHash(tab.url ?? "")}): waiting for the sign-in`);
+      p.waitingSaid = true;
+    }
+    return;
   }
   if (!why) return;
   p.finishing = true;
@@ -249,8 +282,6 @@ api.cookies.onChanged.addListener(({ removed, cookie }) => {
     if (p.storeId && cookie.storeId !== p.storeId) continue;
     const site = p.sites.find((s) => appliesTo(cookie, s));
     if (!site || !sessionCookieNames(site).includes(cookie.name)) continue;
-    if (!p.cookieChanged) record(`${cookie.name} set for ${site} in tab ${tabId}`);
-    p.cookieChanged = true;
     api.tabs.get(tabId).then((tab) => check(tabId, tab), () => {});
   }
 });

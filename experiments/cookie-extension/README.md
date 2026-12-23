@@ -59,32 +59,49 @@ The helper's manifests name those IDs, so only this extension can start it.
 ### When a sign-in counts as finished
 
 The extension opens the URL it was given in a new tab. It sends the cookies, and closes the
-tab, once that tab has finished loading a page on the site **and the site's session cookie is
-there**: `user_session` for github.com, `FedAuth` for SharePoint. (`rtFa` sits on
-`.sharepoint.com` and may be left from another tenant.) Pages before that are waited through:
-GitHub's *Continue* page, Entra's sign-in, the SAML form posting itself back. The log says
-why it finished:
+tab, once that tab has finished loading a page on the site that isn't a sign-in page (GitHub's
+`/sso` and `/saml/` pages, SharePoint's `/_forms/`), with the site's session cookie
+(`user_session` for github.com, `FedAuth` for SharePoint) there, **and** with some sign of a
+sign-in in that tab:
 
-- **session cookie set:** `cookies.onChanged` saw the cookie set during the sign-in;
-- **back on the site:** the tab went elsewhere (Entra, whose URL the extension can't see) and
-  came back;
-- **already signed in:** the cookie was there from the start.
+- **new session cookie:** the cookie's value differs from the one it had when the tab opened.
+  GitHub renews `user_session` as it's used, with the same value, so a set alone says
+  nothing;
+- **back on the site:** the tab was on the site, went elsewhere (Entra, whose URL the extension
+  can't see), and came back;
+- **already signed in:** the site sent the tab on from the address opened, as GitHub's `/sso`
+  does when the enterprise's sign-in is still good.
 
-A site whose session cookie isn't known finishes when the tab comes back to it after a page
-elsewhere.
+A site whose session cookie isn't known (not GitHub or SharePoint) finishes when the tab comes
+back to it after a page elsewhere.
 
-The first version also counted "back on the site" without the cookie. On the work Mac, Firefox
-finished on GitHub's *Continue* page and sent cookies without a session, most likely because
-the new tab's blank page counted as "elsewhere". The fake GitHub now shows a Continue page
-too, and the extension waits through it.
+How it got there, on the work Mac:
+
+1. The first version counted "back on the site" without the cookie. Firefox finished on
+   GitHub's *Continue* page and sent cookies without a session, most likely because the new
+   tab's blank page counted as "elsewhere".
+2. The second waited for the session cookie, and finished on the *Continue* page again.
+   `user_session` was there already: an EMU session outlives the enterprise's Entra sign-in,
+   and when that lapses `/sso` asks to *Continue* while `user_session` stays. A session cookie
+   being there doesn't mean signed in.
+
+The fake GitHub plays both:
+
+- its `/sso` shows a self-clicking *Continue* page even with a session, renewing the
+  session's cookie unchanged;
+- each sign-in gives a new token;
+- `/go` redirects on when there's a session.
+
+The extension waits through *Continue* with no session and with a lapsed one, and finishes at
+once when `/go` redirects.
 
 Where it should start: for GitHub EMU, `https://github.com/enterprises/<slug>/sso`; for
 SharePoint, the site's address. That is the *site's* sign-in start, not Entra's URL, as #65's
 README explains.
 
-A known gap: in GitHub, a personal account signed in in the browser has a `user_session` too,
-so rule 3 would hand that one over. The log names what was sent, and `cookie-host pane` shows
-which account the pane got.
+A known gap: a personal GitHub account signed in in the browser has a `user_session` too. If
+the address opened redirects, "already signed in" would hand that one over. The log names what
+was sent, and `cookie-host pane` shows which account the pane got.
 
 ## On the work Mac
 
@@ -97,9 +114,9 @@ The run is under way; what it has shown so far:
   #65's file copy did, through the `cookies` API instead of Firefox's files.
 - **Setup:** `cookie-host install` didn't find Firefox at first, and `install --browser firefox`
   registered it. `install` now also looks for each browser's app in `/Applications`.
-- **Firefox, GitHub, a watched sign-in (`ask`):** the first try wrote cookies too early, on
-  GitHub's *Continue* page before the sign-in, and the pane showed GitHub's sign-in. Fixed:
-  it now waits for the session cookie (see "When a sign-in counts as finished"). To try again.
+- **Firefox, GitHub, a watched sign-in (`ask`):** two tries wrote cookies too early, on
+  GitHub's *Continue* page before the sign-in, and the pane showed GitHub's sign-in. Fixed (see
+  "When a sign-in counts as finished"). To try again.
 - **Still to try:** SharePoint, keeping alive, the prompts' wording, and Chrome or Edge.
 
 ## What it showed here

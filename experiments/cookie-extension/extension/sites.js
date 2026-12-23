@@ -13,6 +13,29 @@ const SESSION_COOKIES = {
   "sharepoint.com": ["FedAuth"],
 };
 
+// Pages that are part of a site's sign-in, never its end: GitHub's SSO page
+// (with its "Continue" button) and SAML endpoints, SharePoint's sign-in form.
+const SIGN_IN_PAGES = {
+  "github.com": [/\/sso(\/|\?|$)/, /\/saml\//],
+  "sharepoint.com": [/^\/_forms\//, /^\/_layouts\/15\/Authenticate/i],
+};
+
+function isSignInPage(url) {
+  let u;
+  try {
+    u = new URL(url);
+  } catch {
+    return false;
+  }
+  const host = u.hostname.toLowerCase();
+  for (const [domain, patterns] of Object.entries(SIGN_IN_PAGES)) {
+    if (host === domain || host.endsWith(`.${domain}`)) {
+      return patterns.some((re) => re.test(u.pathname));
+    }
+  }
+  return false;
+}
+
 function hostOf(url) {
   try {
     const u = new URL(url);
