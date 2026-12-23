@@ -90,7 +90,7 @@ checkpoints, and notes.
   was for a run in the checkout, and keeps that name as its branch changes, as it walks its
   stack or its agent checks out another; the chip at the end of its tabs shows the branch it's
   on. A run renames from a double click on its place in the strip, as a tab does: Enter keeps
-  the name, Esc drops it, and an empty name goes back to the one it started with. Its runs scroll and move as the run's tabs do; the "+" stays put after them.
+  the name, Esc drops it, and an empty name goes back to the one it started with. Its runs scroll and move as the run's tabs do; the "+" stays put after them. A right click on a run opens its menu: Close, as its × does, Bring to front and Move to back, the end it's already at left out; it doesn't change the run shown.
 - **The run's tabs:** the files tab, first, then terminals, browser pages, and files opened in
   a tab of their own. Each but the files tab closes from its ×, shown on the selected tab and the one under the mouse, from a
   middle click, or from its menu, which a right click opens. Any of them renames from a double
@@ -1730,6 +1730,7 @@ one 908-byte version from January 2021, a library only, with no command and no r
 | 2026-12-21 | A `ridged` server with no client and no session for 10 minutes exits. The user's decision |
 | 2026-12-21 | Whatever scrolls has gpui-kit's scrollbar, as the source view has, shown and colored as the theme has the editor's, everywhere in the app: the files tree, the open files, the overview, the new-run dialog's list and errors, the containers to pick from, a picture at its own size and the comparison with a file changed on disk. Where this document already says how a scrollbar shows, as for Settings' themes and the rows of tabs, it stays so. The user's decision |
 | 2026-12-22 | A run follows its agent only into a worktree on one of the run's own branches: its branch, or, for a run in a stack, any branch of that stack, by `gh stack`'s list or by the history, when one branch holds the other and both have commits off the trunk. A move into a worktree on any other branch is ignored and the run stays where it is; back into the worktree it began in still moves it. The user's decision: a run only ever works on its own branch or its stack's, and a worktree on any other branch, such as an unrelated fix, is another line of work. Made after the Commands stack's agent ran a `cd` into test/mockups's worktree, a branch in no part of that stack, and the run sat on test/mockups for two hours. Narrows: the run following its agent into any of the workspace's own worktrees |
+| 2026-12-22 | A right click on a run in the run strip opens a menu to close it, bring it to the front or move it to the back; the moves it can't make are left out. The user's decision |
 
 ## References
 

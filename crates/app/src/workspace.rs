@@ -968,10 +968,8 @@ impl Workspace {
         if from == to || from >= self.runs.len() || to >= self.runs.len() {
             return;
         }
-        crate::window::move_item(&mut self.runs, from, to);
-        self.active_run = moved(self.active_run, from, to);
-        let open: Vec<u32> = self.runs.iter().map(|r| r.id).collect();
-        reordered(&mut self.order, &open);
+        let (runs, order) = (&mut self.runs, &mut self.order);
+        self.active_run = reorder(runs, order, |r| r.id, self.active_run, from, to);
     }
 
     /// Moves the active run's tab at `from` to `to`, its shown tab staying
@@ -1571,6 +1569,22 @@ fn open(
     }
 }
 
+/// Moves the open run at `from` in `runs` to `to`, keeping `order`, every
+/// run's id by `id`, in step; returns where the run shown at `shown` is now.
+fn reorder<R>(
+    runs: &mut Vec<R>,
+    order: &mut [u32],
+    id: impl Fn(&R) -> u32,
+    shown: usize,
+    from: usize,
+    to: usize,
+) -> usize {
+    crate::window::move_item(runs, from, to);
+    let open: Vec<u32> = runs.iter().map(id).collect();
+    reordered(order, &open);
+    moved(shown, from, to)
+}
+
 /// Puts the open runs, `open`, in `order` in their order now, the places
 /// of the others, waiting on their containers, kept.
 fn reordered(order: &mut [u32], open: &[u32]) {
@@ -1580,6 +1594,14 @@ fn reordered(order: &mut [u32], open: &[u32]) {
             *o = *id;
         }
     }
+}
+
+/// Where the run at `index` of `count` in the run strip goes to be brought
+/// to its front, and to be moved to its back: None for the end it's at.
+pub(crate) fn end_moves(index: usize, count: usize) -> (Option<usize>, Option<usize>) {
+    let front = (index > 0 && index < count).then_some(0);
+    let back = (index + 1 < count).then(|| count - 1);
+    (front, back)
 }
 
 /// Where the item at `index` ends up when the one at `from` moves to `to`.
@@ -1690,6 +1712,46 @@ mod tests {
         assert_eq!([0, 1, 2, 3].map(|i| moved(i, 1, 3)), [0, 3, 1, 2]);
         // d moved to the front: d a b c.
         assert_eq!([0, 1, 2, 3].map(|i| moved(i, 3, 0)), [1, 2, 3, 0]);
+    }
+
+    #[test]
+    fn a_run_can_be_moved_only_to_an_end_it_isnt_at() {
+        // Runs a b c: a is at the front, c at the back, b at neither.
+        assert_eq!(end_moves(0, 3), (None, Some(2)));
+        assert_eq!(end_moves(1, 3), (Some(0), Some(2)));
+        assert_eq!(end_moves(2, 3), (Some(0), None));
+        // Two runs: each at one end.
+        assert_eq!(end_moves(0, 2), (None, Some(1)));
+        assert_eq!(end_moves(1, 2), (Some(0), None));
+    }
+
+    #[test]
+    fn a_run_moved_to_an_end_takes_its_place_in_the_kept_order() {
+        // Runs 1 to 5, 2 waiting on its container, so the strip shows
+        // 1 3 4 5, with 3 shown.
+        let mut runs = vec![1, 3, 4, 5];
+        let mut order = vec![1, 2, 3, 4, 5];
+        let mut shown = 1;
+        let mut to_end = |runs: &mut Vec<u32>, order: &mut Vec<u32>, run: u32, back: bool| {
+            let from = runs.iter().position(|r| *r == run).unwrap();
+            let (front, end) = end_moves(from, runs.len());
+            let to = if back { end } else { front }.unwrap();
+            shown = reorder(runs, order, |r| *r, shown, from, to);
+            runs[shown]
+        };
+        // 4 brought to the front, ahead of 1; 2 keeps its place in the
+        // order. The run shown is still 3.
+        assert_eq!(to_end(&mut runs, &mut order, 4, false), 3);
+        assert_eq!(runs, [4, 1, 3, 5]);
+        assert_eq!(order, [4, 2, 1, 3, 5]);
+        // 1 moved to the back, before the "+".
+        assert_eq!(to_end(&mut runs, &mut order, 1, true), 3);
+        assert_eq!(runs, [4, 3, 5, 1]);
+        assert_eq!(order, [4, 2, 3, 5, 1]);
+        // The run shown, moved itself, stays shown.
+        assert_eq!(to_end(&mut runs, &mut order, 3, true), 3);
+        assert_eq!(runs, [4, 5, 1, 3]);
+        assert_eq!(order, [4, 2, 5, 1, 3]);
     }
 
     #[test]
