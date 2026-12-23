@@ -316,6 +316,15 @@ would go like this, with the pieces above unchanged.
 5. **Renewals** would then be cheap: the extension forwards changes to the site's session
    cookies (`cookies.onChanged`), and the app sets them the same way.
 
+## Another use, later
+
+The user sees a second use for the same extension: driving the user's own browser from
+Ridgerunner, as browser-control extensions for coding agents do. The path built here would
+carry it: an extension holding a native port, a helper, and a local socket the app talks to. It
+would need far broader permissions, though: `tabs`, `scripting` or `debugger`, and access to
+every site. That means heavier prompts, and a closer review for a signed Firefox add-on. Not
+part of this spike.
+
 ## Left open
 
 - The whole Mac run: each browser, GitHub and SharePoint, the prompts, keeping alive.
