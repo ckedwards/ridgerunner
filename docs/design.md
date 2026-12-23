@@ -326,7 +326,9 @@ A run closes from the "×" on its place in the run strip, or, with one run and s
   its stack. Removing the worktree starts ticked when it has no uncommitted changes, and a
   branch when it's merged into the default branch: into its local copy or the remote's, or
   by its pull request, merged on GitHub with the branch at the same commit, as a squash merge
-  leaves it. What isn't safe starts unticked, with why beside it: the worktree's change
+  leaves it. A branch nothing was ever committed to, still at the commit of the default
+  branch it was made at, starts ticked too, as deleting it loses nothing, and is shown as
+  having no commits of its own, not as merged. What isn't safe starts unticked, with why beside it: the worktree's change
   count, or how many of a branch's commits are in no copy of the trunk, or that it couldn't
   be checked. Ticking it by hand deletes it anyway. Nothing is ticked while it's still being
   counted or checked.
@@ -1740,6 +1742,7 @@ one 908-byte version from January 2021, a library only, with no command and no r
 | 2026-12-21 | Only a run's own agent reports its state and conversation: `ridged` takes a hook's report only when the hook's parent, which its command `exec`s, is the session's own process. Agents the run's agent starts, with its `RIDGE_SESSION` and, for Copilot, the global hooks file, are dropped. A fix for false "needs you" and "done" notifications the user reported, sent by a research run's Copilot test agents; the rule and the parent-process check are the fix's. Not a parent further up: an agent's tool commands may be its direct children |
 | 2026-12-22 | A run follows its agent only into a worktree on one of the run's own branches: its branch, or, for a run in a stack, any branch of that stack, by `gh stack`'s list or by the history, when one branch holds the other and both have commits off the trunk. A move into a worktree on any other branch is ignored and the run stays where it is; back into the worktree it began in still moves it. The user's decision: a run only ever works on its own branch or its stack's, and a worktree on any other branch, such as an unrelated fix, is another line of work. Made after the Commands stack's agent ran a `cd` into test/mockups's worktree, a branch in no part of that stack, and the run sat on test/mockups for two hours. Narrows: the run following its agent into any of the workspace's own worktrees |
 | 2026-12-22 | A right click on a run in the run strip opens a menu to close it, bring it to the front or move it to the back; the moves it can't make are left out. The user's decision |
+| 2026-12-23 | A branch nothing was ever committed to is shown in the close dialog as having no commits of its own, not as merged, and starts ticked as nothing is lost. The user found 'merged into master' misleading for a branch never pushed. The user's decision |
 
 ## References
 

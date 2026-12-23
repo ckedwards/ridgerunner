@@ -2,7 +2,7 @@
 //! dialog draws it: each run's worktree, then its branches from the top of
 //! its stack down, each with whether it's safe to delete. Only what's safe
 //! starts checked: a worktree with no uncommitted changes, and a branch
-//! merged into the default branch.
+//! merged into the default branch or with no commits of its own.
 
 use std::collections::HashSet;
 
@@ -15,7 +15,8 @@ pub(super) const QUIETLY: &str = "Don't ask again";
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Deleting {
     pub name: String,
-    /// Delete it though it isn't merged, as the user ticked it by hand.
+    /// Delete it though it isn't known safe to, as the user ticked it by
+    /// hand.
     pub force: bool,
     /// The notice says so if it's kept. Off for the stack's other branches
     /// the agent's `close_run` deletes only if merged: one kept is what was
@@ -63,6 +64,8 @@ pub(super) struct Repo {
 #[derive(Debug, PartialEq)]
 pub(super) enum State<'a> {
     Checking,
+    /// Nothing was ever committed to it, so deleting it loses nothing.
+    NoCommits,
     /// Merged, into what as said to the user: `main`, `origin/main` or
     /// `pull request #12`.
     Merged(&'a str),
@@ -81,13 +84,18 @@ impl State<'_> {
     pub fn deletable(&self) -> bool {
         !matches!(self, State::Held(_) | State::Stays)
     }
+
+    /// Deleting it loses nothing: it's merged, or has nothing to merge.
+    pub fn safe(&self) -> bool {
+        matches!(self, State::Merged(_) | State::NoCommits)
+    }
 }
 
 /// Whether the close can go ahead without asking.
 #[derive(Debug, PartialEq)]
 pub(super) enum Settled {
     /// Everything is known, and every worktree is clean and every branch
-    /// merged.
+    /// safe to delete.
     Safe,
     /// Something would be lost, or couldn't be checked.
     Unsafe,
@@ -240,17 +248,18 @@ impl Plan {
         match &branch.merge {
             None => State::Checking,
             Some(Err(e)) => State::Unknown(e),
-            Some(Ok(m)) => match &m.into {
-                Some(into) => State::Merged(into),
-                None => State::Unmerged(m.ahead),
+            Some(Ok(m)) => match &m.merge {
+                proto::Merge::NoCommits => State::NoCommits,
+                proto::Merge::Into(into) => State::Merged(into),
+                proto::Merge::Ahead(n) => State::Unmerged(*n),
             },
         }
     }
 
-    /// Ticked: as chosen by hand, else when it's merged.
+    /// Ticked: as chosen by hand, else when deleting it loses nothing.
     pub fn checked(&self, group: &Group, branch: &Branch) -> bool {
         let state = self.state(group, branch);
-        state.deletable() && branch.chosen.unwrap_or(matches!(state, State::Merged(_)))
+        state.deletable() && branch.chosen.unwrap_or(state.safe())
     }
 
     /// Whether it's all safe to delete without asking. A branch held by a
@@ -267,7 +276,7 @@ impl Plan {
                 match self.state(group, branch) {
                     State::Checking => waiting = true,
                     State::Unmerged(_) | State::Unknown(_) => return Settled::Unsafe,
-                    State::Merged(_) | State::Held(_) | State::Stays => {}
+                    State::NoCommits | State::Merged(_) | State::Held(_) | State::Stays => {}
                 }
             }
         }
@@ -278,8 +287,9 @@ impl Plan {
     }
 
     /// What goes with the run in `path`, as ticked: its worktree, and the
-    /// branches to delete after. One not known merged is forced, as the
-    /// user ticked it by hand; one merged isn't, so `ridged` checks again.
+    /// branches to delete after. One not known safe is forced, as the user
+    /// ticked it by hand; one merged or with no commits isn't, so `ridged`
+    /// checks again.
     pub fn going(&self, path: &str) -> (bool, Vec<Deleting>) {
         let Some(group) = self.groups.iter().find(|g| g.path == path) else {
             return (false, Vec::new());
@@ -289,7 +299,7 @@ impl Plan {
             .filter(|b| self.checked(group, b))
             .map(|b| Deleting {
                 name: b.name.clone(),
-                force: !matches!(self.state(group, b), State::Merged(_)),
+                force: !self.state(group, b).safe(),
                 tell: true,
             })
             .collect();
@@ -382,6 +392,7 @@ pub(super) fn branch_note(state: &State, checked: bool) -> (String, Tone) {
     };
     match state {
         State::Checking => ("checking whether it's merged…".into(), Tone::Fine),
+        State::NoCommits => ("no commits of its own".into(), Tone::Fine),
         State::Merged(into) if into.starts_with("pull request") => {
             (format!("merged by {into}"), Tone::Fine)
         }
@@ -421,16 +432,21 @@ mod tests {
 
     fn merged(into: &str) -> Result<proto::BranchMerge, String> {
         Ok(proto::BranchMerge {
-            into: Some(into.into()),
-            ahead: 0,
+            merge: proto::Merge::Into(into.into()),
+            tip: "abc".into(),
+        })
+    }
+
+    fn no_commits() -> Result<proto::BranchMerge, String> {
+        Ok(proto::BranchMerge {
+            merge: proto::Merge::NoCommits,
             tip: "abc".into(),
         })
     }
 
     fn unmerged(ahead: usize) -> Result<proto::BranchMerge, String> {
         Ok(proto::BranchMerge {
-            into: None,
-            ahead,
+            merge: proto::Merge::Ahead(ahead),
             tip: "def".into(),
         })
     }
@@ -496,6 +512,35 @@ mod tests {
         assert_eq!(checked, [false, true, true]);
         assert_eq!(plan.state(g, &g.branches[0]), State::Unmerged(2));
         assert_eq!(plan.settled(), Settled::Unsafe);
+    }
+
+    #[test]
+    fn a_branch_with_no_commits_says_so_and_goes_as_a_merged_one_does() {
+        let mut plan = stacked();
+        plan.counted("/w/b", Ok(0));
+        plan.merged("a", merged("main"));
+        plan.merged("b", no_commits());
+        plan.merged("c", merged("pull request #9"));
+        let g = &plan.groups[0];
+        let b = &g.branches[1];
+        assert_eq!(plan.state(g, b), State::NoCommits);
+        assert!(plan.checked(g, b));
+        assert_eq!(
+            branch_note(&plan.state(g, b), true),
+            ("no commits of its own".into(), Tone::Fine)
+        );
+        assert_eq!(plan.settled(), Settled::Safe);
+        let (_, branches) = plan.going("/w/b");
+        assert!(branches.iter().all(|d| !d.force));
+        // Its worktree with changes ticked by hand, it still goes unforced.
+        plan.counted("/w/b", Ok(1));
+        plan.toggle(Toggle::Tree(0));
+        let (worktree, branches) = plan.going("/w/b");
+        assert!(worktree);
+        let forced: Vec<(&str, bool)> = (branches.iter())
+            .map(|d| (d.name.as_str(), d.force))
+            .collect();
+        assert_eq!(forced, [("c", false), ("b", false), ("a", false)]);
     }
 
     #[test]

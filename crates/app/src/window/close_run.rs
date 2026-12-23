@@ -22,7 +22,7 @@ struct Wanted {
     remove_worktree: bool,
     delete_branch: bool,
     /// Go ahead though the worktree has uncommitted changes, a file has
-    /// unsaved edits, or the branch isn't merged.
+    /// unsaved edits, or the branch isn't merged and has commits of its own.
     force: bool,
 }
 
@@ -335,9 +335,10 @@ impl Root {
 }
 
 /// What goes with the run `close_run` closes: its worktree if asked, and
-/// with `delete_branch` its branch, refused unless merged or forced, then
-/// the other branches of its stack (`stack`, any order), each only if it's
-/// merged, without a word in the notice when it's kept.
+/// with `delete_branch` its branch, refused unless merged, with no commits
+/// of its own, or forced, then the other branches of its stack (`stack`, any
+/// order), each only if it's the same, without a word in the notice when
+/// it's kept.
 fn removing_for_agent(closing: &ToClose, wanted: &Wanted, stack: Vec<String>) -> Removing {
     let mut branches = Vec::new();
     if let (true, Some(own)) = (wanted.delete_branch, &closing.branch) {
@@ -410,13 +411,16 @@ fn check(
         let b = branch.clone();
         h.branch_state(repo, branch, move |result, cx| {
             let result = match result {
-                Ok(state) if state.into.is_some() => Ok(()),
-                Ok(state) => Err(format!(
-                    "{b} isn't merged: {} of its commits are in no copy of the trunk, nor in a \
-                     merged pull request. Nothing was closed. Ask the user; `force` deletes it \
-                     anyway.",
-                    state.ahead
-                )),
+                Ok(state) => match state.merge {
+                    proto::Merge::Ahead(ahead) => Err(format!(
+                        "{b} isn't merged: {ahead} of its commits are in no copy of the trunk, \
+                         nor in a merged pull request. Nothing was closed. Ask the user; \
+                         `force` deletes it anyway."
+                    )),
+                    // Merged, or with no commits of its own: deleting it
+                    // loses nothing.
+                    proto::Merge::Into(_) | proto::Merge::NoCommits => Ok(()),
+                },
                 Err(e) => Err(format!(
                     "Couldn't tell whether {b} is merged: {e}. Nothing was closed."
                 )),
