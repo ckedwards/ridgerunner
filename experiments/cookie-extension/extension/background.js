@@ -155,8 +155,10 @@ async function permitted(sites) {
 }
 
 // Opens `url` in a tab and hands the site off once the sign-in there has
-// finished: the tab back on the site after a page elsewhere (Entra), or
-// the site's session cookie set or changed, or already there.
+// finished: the tab has finished loading a page on the site, and the site's
+// session cookie is there. Pages before it (GitHub's "Continue" page, Entra's)
+// are waited through. For a site whose session cookie isn't known, the tab
+// coming back to the site after a page elsewhere is taken instead.
 async function openSignIn(url, sites, storeId, id, dryRun) {
   const options = { url, active: true };
   if (storeId && api.runtime.getBrowserInfo) options.cookieStoreId = storeId;
@@ -166,8 +168,10 @@ async function openSignIn(url, sites, storeId, id, dryRun) {
     sites,
     storeId: storeId ?? tab.cookieStoreId ?? null,
     dryRun,
+    seenOnSite: false,
     leftSite: false,
     cookieChanged: false,
+    waitingSaid: false,
     finishing: false,
     opened: Date.now(),
   });
@@ -188,21 +192,33 @@ async function handoffAsked(m) {
 
 async function check(tabId, tab) {
   const p = pending.get(tabId);
-  if (!p || p.finishing) return;
+  if (!p || p.finishing || tab.status !== "complete") return;
   const host = hostOf(tab.url ?? "");
-  if (tab.status !== "complete") return;
   if (!onSite(host, p.sites)) {
-    // A page elsewhere finished loading: Entra's, most likely. Without
-    // access to it the tab's URL is hidden, which says the same.
-    if (!p.leftSite) record(`tab ${tabId} left the site (${host ?? "a page it can't see"})`);
-    p.leftSite = true;
+    // A page elsewhere: Entra's, most likely, whose URL is hidden without
+    // access to it. Before the tab has been on the site it's the new tab's
+    // blank page, which doesn't count.
+    if (p.seenOnSite && !p.leftSite) {
+      record(`tab ${tabId} left the site (${host ?? "a page it can't see"})`);
+      p.leftSite = true;
+    }
     return;
   }
-  let why = p.leftSite ? "back on the site" : p.cookieChanged ? "session cookie set" : null;
-  if (!why) {
-    const names = p.sites.flatMap(sessionCookieNames);
-    const have = (await cookiesFor(p.sites, p.storeId)).filter((c) => names.includes(c.name));
-    if (have.length) why = "already signed in";
+  p.seenOnSite = true;
+  const names = p.sites.flatMap(sessionCookieNames);
+  let why = null;
+  if (names.length) {
+    const cookies = await cookiesFor(p.sites, p.storeId);
+    if (!cookies.some((c) => names.includes(c.name))) {
+      if (!p.waitingSaid) {
+        record(`tab ${tabId} is on the site without ${names.join(" or ")}: waiting for the sign-in`);
+        p.waitingSaid = true;
+      }
+      return;
+    }
+    why = p.cookieChanged ? "session cookie set" : p.leftSite ? "back on the site" : "already signed in";
+  } else if (p.leftSite) {
+    why = "back on the site";
   }
   if (!why) return;
   p.finishing = true;

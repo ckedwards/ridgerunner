@@ -4,11 +4,13 @@
 
 "use strict";
 
-// The cookies that carry each site's session, by domain: one of them set or
-// changed during a sign-in says it finished.
+// The cookie that carries each site's session, by domain. A sign-in has
+// finished when the tab is back on the site and this cookie is there. For
+// SharePoint it's FedAuth, the tenant's own: rtFa sits on .sharepoint.com and
+// may be left from another tenant.
 const SESSION_COOKIES = {
   "github.com": ["user_session"],
-  "sharepoint.com": ["FedAuth", "rtFa"],
+  "sharepoint.com": ["FedAuth"],
 };
 
 function hostOf(url) {

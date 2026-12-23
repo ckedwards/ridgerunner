@@ -59,13 +59,24 @@ The helper's manifests name those IDs, so only this extension can start it.
 ### When a sign-in counts as finished
 
 The extension opens the URL it was given in a new tab. It sends the cookies, and closes the
-tab, the first time that tab finishes loading a page on the site and one of these holds:
+tab, once that tab has finished loading a page on the site **and the site's session cookie is
+there**: `user_session` for github.com, `FedAuth` for SharePoint. (`rtFa` sits on
+`.sharepoint.com` and may be left from another tenant.) Pages before that are waited through:
+GitHub's *Continue* page, Entra's sign-in, the SAML form posting itself back. The log says
+why it finished:
 
-1. **back on the site:** a page elsewhere finished loading first. That's Entra's, whose URL
-   the extension can't see without access to it, which says the same.
-2. **session cookie set:** `cookies.onChanged` saw the site's session cookie set or changed
-   (`user_session` for github.com; `FedAuth` or `rtFa` for SharePoint).
-3. **already signed in:** the session cookie is there already.
+- **session cookie set:** `cookies.onChanged` saw the cookie set during the sign-in;
+- **back on the site:** the tab went elsewhere (Entra, whose URL the extension can't see) and
+  came back;
+- **already signed in:** the cookie was there from the start.
+
+A site whose session cookie isn't known finishes when the tab comes back to it after a page
+elsewhere.
+
+The first version also counted "back on the site" without the cookie. On the work Mac, Firefox
+finished on GitHub's *Continue* page and sent cookies without a session, most likely because
+the new tab's blank page counted as "elsewhere". The fake GitHub now shows a Continue page
+too, and the extension waits through it.
 
 Where it should start: for GitHub EMU, `https://github.com/enterprises/<slug>/sso`; for
 SharePoint, the site's address. That is the *site's* sign-in start, not Entra's URL, as #65's
@@ -86,8 +97,10 @@ The run is under way; what it has shown so far:
   #65's file copy did, through the `cookies` API instead of Firefox's files.
 - **Setup:** `cookie-host install` didn't find Firefox at first, and `install --browser firefox`
   registered it. `install` now also looks for each browser's app in `/Applications`.
-- **Still to try:** SharePoint, a sign-in the extension watches (`ask`), keeping alive, the
-  prompts' wording, and Chrome or Edge.
+- **Firefox, GitHub, a watched sign-in (`ask`):** the first try wrote cookies too early, on
+  GitHub's *Continue* page before the sign-in, and the pane showed GitHub's sign-in. Fixed:
+  it now waits for the session cookie (see "When a sign-in counts as finished"). To try again.
+- **Still to try:** SharePoint, keeping alive, the prompts' wording, and Chrome or Edge.
 
 ## What it showed here
 
@@ -208,7 +221,7 @@ Do these in Firefox first (the default browser), then in Chrome or Edge.
    2. Untick *Dry run* and send again: `wrote N cookies for github.com into the pane`.
    3. Start Ridgerunner and open the PR in the pane. Then quit Ridgerunner again.
 3. **SharePoint, from a tab:** the same on the work tenant's SharePoint site. The site is
-   `<tenant>.sharepoint.com`, and the list should show `session: FedAuth, rtFa`.
+   `<tenant>.sharepoint.com`, and the list should show `session: FedAuth`.
 4. **A sign-in the extension watches:** with Ridgerunner quit, sign out of the site in the
    browser, or use a site you're not signed in to in that browser. Then run:
    ```sh
@@ -237,7 +250,7 @@ backup.
 | Step | Good | Bad |
 |---|---|---|
 | `status` / popup | *Helper connected* | *Specified native messaging host not found* (`install` not run, or for another browser); *Access to the specified native messaging host is forbidden* (the extension's ID isn't the one the manifest names) |
-| send | `wrote N cookies`, with `user_session` (GitHub) or `FedAuth, rtFa` (SharePoint) | `no session cookie` (not signed in in that cookie store, or a Firefox container: open the popup on a tab in that container); `Ridgerunner's browser pane holds its cookie jar (pid …)` (quit it, or kill a host left behind) |
+| send | `wrote N cookies`, with `user_session` (GitHub) or `FedAuth` (SharePoint) | `no session cookie` (not signed in in that cookie store, or a Firefox container: open the popup on a tab in that container); `Ridgerunner's browser pane holds its cookie jar (pid …)` (quit it, or kill a host left behind) |
 | the page in the pane | opens signed in | sign-in page, AADSTS53000 or a loop |
 | `ask` | the tab closes by itself and the command prints `Wrote …` | the tab stays open: say which page it rests on |
 | keeping alive | still listed after 10 min | gone: the log line, per browser |
