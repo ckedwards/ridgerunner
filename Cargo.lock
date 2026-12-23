@@ -6643,6 +6643,7 @@ version = "0.0.0"
 dependencies = [
  "ammonia",
  "browser",
+ "extension",
  "futures",
  "gpui",
  "gpui-kit",
@@ -6657,6 +6658,7 @@ dependencies = [
  "serde_json",
  "similar",
  "term",
+ "url",
  "uuid",
 ]
 
