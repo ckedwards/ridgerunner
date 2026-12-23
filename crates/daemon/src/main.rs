@@ -9,7 +9,8 @@
 //!
 //! - `ridged hook <state>` is what an agent's hooks run, in a session: it
 //!   tells the server the agent's state, from the session named in
-//!   `RIDGE_SESSION`. It never fails the hook.
+//!   `RIDGE_SESSION`. It never fails the hook. The server takes it only from
+//!   the session's own agent, as in [`Session::reported_by`].
 //! - `ridged mcp` is the agent's browser tools, an MCP server over stdio that
 //!   relays each call to the app attached to its session (`mcp.rs`).
 //!
@@ -168,48 +169,55 @@ fn connect(build: &str) {
 /// Reports an agent's state for its session. Quiet whatever happens, and
 /// always a success, so a hook never gets in the agent's way.
 fn hook(build: &str, word: &str) {
+    let uid = unsafe { libc::getuid() };
+    let socket = PathBuf::from(format!("/tmp/ridgerunner-{uid}/ridged-{build}.sock"));
+    report(&socket, word);
+}
+
+/// [`hook`], to the server at `socket`.
+fn report(socket: &Path, word: &str) {
     // The hook's input, read in full so the agent never blocks writing it.
     let mut input = String::new();
     let _ = std::io::stdin().lock().read_to_string(&mut input);
-    if word == "cwd" {
-        if let (Ok(session), Some(cwd)) = (std::env::var("RIDGE_SESSION"), new_cwd(&input)) {
-            send_to_server(build, &Request::AgentCwd { session, cwd });
-        }
+    let Ok(session) = std::env::var("RIDGE_SESSION") else {
         return;
+    };
+    // The agent that ran the hook, as the hook's command `exec`s this.
+    let from = unsafe { libc::getppid() } as u32;
+    if let Some(request) = hook_request(word, &input, session, from) {
+        send_to_server(socket, &request);
+    }
+}
+
+/// What a hook reports, from its word and its input; nothing if it says
+/// nothing to the app.
+fn hook_request(word: &str, input: &str, session: String, from: u32) -> Option<Request> {
+    if word == "cwd" {
+        let cwd = new_cwd(input)?;
+        return Some(Request::AgentCwd { session, from, cwd });
     }
     // `start` only names the conversation, as Copilot's `sessionStart`
     // does; `notify` is Copilot's notification, which may be nothing to us.
     let state = match word {
-        "tool" => Some(tool_state(&input)),
+        "tool" => Some(tool_state(input)),
         "start" => None,
-        "notify" => match notification_state(&input) {
-            Some(state) => Some(state),
-            None => return,
-        },
-        word => match AgentState::from_word(word) {
-            Some(state) => Some(state),
-            None => return,
-        },
+        "notify" => Some(notification_state(input)?),
+        word => Some(AgentState::from_word(word)?),
     };
-    let Ok(session) = std::env::var("RIDGE_SESSION") else {
-        return;
-    };
-    let conversation = conversation(&input);
+    let conversation = conversation(input);
     if state.is_none() && conversation.is_none() {
-        return;
+        return None;
     }
-    let request = Request::AgentState {
+    Some(Request::AgentState {
         session,
+        from,
         state,
         conversation,
-    };
-    send_to_server(build, &request);
+    })
 }
 
-/// One request to this build's server, from a hook; nothing if it's gone.
-fn send_to_server(build: &str, request: &Request) {
-    let uid = unsafe { libc::getuid() };
-    let socket = PathBuf::from(format!("/tmp/ridgerunner-{uid}/ridged-{build}.sock"));
+/// One request to the server, from a hook; nothing if it's gone.
+fn send_to_server(socket: &Path, request: &Request) {
     if let Ok(mut stream) = UnixStream::connect(socket) {
         let _ = write_frame(&mut stream, request);
     }
@@ -358,6 +366,23 @@ struct Session {
     /// session is ended, so the shell isn't reaped meanwhile.
     left: Mutex<Option<Vec<(libc::pid_t, u64)>>>,
     state: Mutex<SessionState>,
+}
+
+impl Session {
+    /// Whether a hook run by process `from` speaks for this session's
+    /// agent: only when `from` is the session's own process, the agent the
+    /// session's command `exec`s into. Everything the agent starts inherits
+    /// `RIDGE_SESSION`, another agent among them, as when a tool command, a
+    /// script or a test starts one, or the user does in a shell tab; and
+    /// Copilot's hooks file is global, so every Copilot runs the app's hooks.
+    /// Their reports aren't this agent's. Not a parent further up: the
+    /// agent's tool commands may be its direct children, and so may an agent
+    /// one of them `exec`s, whose hooks would then pass. Nor once the agent
+    /// has exited, though the session lasts while what it left holds the
+    /// terminal: it's reaped, and its pid may be another process's.
+    fn reported_by(&self, from: u32) -> bool {
+        self.pid == Some(from) && self.left.lock().unwrap().is_none()
+    }
 }
 
 #[derive(Default)]
@@ -1002,10 +1027,12 @@ fn handle(
         }
         Request::AgentState {
             session,
+            from,
             state,
             conversation,
         } => {
-            if let Some(s) = server.sessions.lock().unwrap().get(&session).cloned() {
+            let found = server.sessions.lock().unwrap().get(&session).cloned();
+            if let Some(s) = found.filter(|s| s.reported_by(from)) {
                 let mut s = s.state.lock().unwrap();
                 if let Some(state) = state {
                     state.report(&mut s.agent, Instant::now());
@@ -1023,8 +1050,9 @@ fn handle(
                 }
             }
         }
-        Request::AgentCwd { session, cwd } => {
-            let Some(s) = server.sessions.lock().unwrap().get(&session).cloned() else {
+        Request::AgentCwd { session, from, cwd } => {
+            let found = server.sessions.lock().unwrap().get(&session).cloned();
+            let Some(s) = found.filter(|s| s.reported_by(from)) else {
                 return;
             };
             let (started, attached) = {
@@ -4271,6 +4299,172 @@ mod tests {
         assert!(
             !inotify_watches(&repo.0),
             "still watched after the client went"
+        );
+    }
+
+    /// Not a test of its own: `ridged hook`, as an agent's hook runs it, for
+    /// [`only_the_sessions_own_agent_reports`] to start as this binary
+    /// again. Does nothing unless that test started it.
+    #[test]
+    fn hook_process() {
+        let Ok(socket) = std::env::var("RIDGED_TEST_HOOK_SOCKET") else {
+            return;
+        };
+        let word = std::env::var("RIDGED_TEST_HOOK_WORD").unwrap();
+        report(Path::new(&socket), &word);
+    }
+
+    /// A session's agent reports through its hooks, run by a shell as both
+    /// agents run them; agents it starts have its `RIDGE_SESSION` and run the
+    /// same hooks, as every Copilot does the app's, and aren't heard: not
+    /// their states, nor the conversation their `start` names.
+    #[test]
+    fn only_the_sessions_own_agent_reports() {
+        let dir = temp_dir().join(format!("ridged-test-hooks-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let socket = dir.join("ridged.sock");
+        let listener = UnixListener::bind(&socket).unwrap();
+        let server = test_server();
+        {
+            let server = server.clone();
+            std::thread::spawn(move || {
+                for stream in listener.incoming().flatten() {
+                    let server = server.clone();
+                    std::thread::spawn(move || client(&server, stream));
+                }
+            });
+        }
+        std::fs::write(dir.join("mine.json"), r#"{"session_id":"mine"}"#).unwrap();
+        std::fs::write(dir.join("theirs.json"), r#"{"sessionId":"theirs"}"#).unwrap();
+        // A hook as Claude Code and Copilot run the app's: a shell that
+        // `exec`s `ridged hook`.
+        let hook = r#"hook='exec "$HOOK" --exact tests::hook_process -q >/dev/null'"#;
+        // An agent the run's agent starts, reporting as its hooks would.
+        let nested = format!(
+            "{hook}\n\
+             RIDGED_TEST_HOOK_WORD=start sh -c \"$hook\" < theirs.json\n\
+             RIDGED_TEST_HOOK_WORD=needs-you sh -c \"$hook\" < /dev/null\n\
+             RIDGED_TEST_HOOK_WORD=done sh -c \"$hook\" < /dev/null\n"
+        );
+        std::fs::write(dir.join("nested.sh"), nested).unwrap();
+        let agent = format!(
+            "{hook}\n\
+             RIDGED_TEST_HOOK_WORD=start sh -c \"$hook\" < mine.json\n\
+             # One its tool command `exec`s, so its child, and one under a\n\
+             # tool command's shell.\n\
+             sh nested.sh\n\
+             sh -c 'sh nested.sh; :'\n\
+             RIDGED_TEST_HOOK_WORD=working sh -c \"$hook\" < /dev/null\n\
+             exec sleep 30\n"
+        );
+        std::fs::write(dir.join("agent.sh"), agent).unwrap();
+
+        let (mut app, events) = connected(&server);
+        let folder = dir.to_string_lossy().into_owned();
+        let env = vec![
+            (
+                "HOOK".into(),
+                std::env::current_exe().unwrap().to_string_lossy().into(),
+            ),
+            (
+                "RIDGED_TEST_HOOK_SOCKET".into(),
+                socket.to_string_lossy().into(),
+            ),
+        ];
+        let open = Request::PtyOpen {
+            session: "agent".into(),
+            cwd: vec![folder.clone()],
+            command: Some("sh agent.sh".into()),
+            env,
+            term: "xterm-256color".into(),
+            cols: 80,
+            rows: 24,
+            attach_only: false,
+            owner: String::new(),
+            take_over: false,
+        };
+        write_frame(&mut app, &open).unwrap();
+        let mut heard = Vec::new();
+        let deadline = Instant::now() + Duration::from_secs(30);
+        // Until its last report, and a moment more for any late one.
+        let mut until = deadline;
+        while let Some(left) = until.checked_duration_since(Instant::now()) {
+            let Ok(event) = events.recv_timeout(left) else {
+                break;
+            };
+            if let Event::AgentState {
+                state,
+                conversation,
+                ..
+            } = event
+            {
+                if state == Some(AgentState::Working) {
+                    until = Instant::now() + Duration::from_secs(1);
+                }
+                heard.push((state, conversation));
+            }
+        }
+        let mine = Some("mine".to_string());
+        assert_eq!(
+            heard,
+            [
+                (None, mine.clone()),
+                (Some(AgentState::Working), mine.clone())
+            ]
+        );
+        // An app attaching later is told the same.
+        let (mut later, events) = connected(&server);
+        let attach = Request::PtyOpen {
+            session: "agent".into(),
+            cwd: vec![folder],
+            command: None,
+            env: Vec::new(),
+            term: "xterm-256color".into(),
+            cols: 80,
+            rows: 24,
+            attach_only: true,
+            owner: String::new(),
+            take_over: false,
+        };
+        write_frame(&mut later, &attach).unwrap();
+        loop {
+            if let Event::PtyOpened {
+                agent,
+                conversation,
+                ..
+            } = events.recv_timeout(Duration::from_secs(10)).unwrap()
+            {
+                assert_eq!(agent.map(|(state, _)| state), Some(AgentState::Working));
+                assert_eq!(conversation, mine);
+                break;
+            }
+        }
+        end_sessions(&server, &["agent".into()]);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn hooks_say_what_the_agent_is_doing_and_who_ran_them() {
+        let request = hook_request("start", r#"{"sessionId":"c-1"}"#, "s".into(), 42);
+        let Some(Request::AgentState {
+            session,
+            from,
+            state,
+            conversation,
+        }) = request
+        else {
+            panic!("{request:?}")
+        };
+        assert_eq!((session.as_str(), from), ("s", 42));
+        assert_eq!((state, conversation.as_deref()), (None, Some("c-1")));
+        // Nothing to say: no request at all.
+        assert!(hook_request("start", "{}", "s".into(), 42).is_none());
+        assert!(hook_request("notify", r#"{"notification_type":"x"}"#, "s".into(), 42).is_none());
+        let cwd = hook_request("cwd", r#"{"new_cwd":"/r"}"#, "s".into(), 42);
+        assert!(
+            matches!(cwd, Some(Request::AgentCwd { from: 42, .. })),
+            "{cwd:?}"
         );
     }
 

@@ -236,6 +236,10 @@ pub enum Request {
     /// that session is doing now.
     AgentState {
         session: String,
+        /// The process that ran the hook: `ridged hook`'s parent, as the
+        /// hook's command `exec`s it. Only the session's own process, its
+        /// agent, counts: an agent it starts inherits `RIDGE_SESSION` too.
+        from: u32,
         /// None when the hook only names the conversation, as Copilot's
         /// `sessionStart` does.
         state: Option<AgentState>,
@@ -247,6 +251,8 @@ pub enum Request {
     /// to `cwd`, in its main conversation.
     AgentCwd {
         session: String,
+        /// As [`Request::AgentState`]'s.
+        from: u32,
         cwd: String,
     },
     /// The `gh stack` stack holding the branch checked out in `path`.

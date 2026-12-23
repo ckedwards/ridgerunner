@@ -65,7 +65,10 @@ impl AgentKind {
 /// The command the agent sidebar runs, in the user's login shell: Claude
 /// Code, with hooks that report its state to `ridged`, which put
 /// `RIDGED` and `RIDGE_SESSION` in the session's environment. The hooks
-/// add to the user's own; outside a session they do nothing.
+/// add to the user's own; outside a session they do nothing. Each `exec`s
+/// `ridged hook`, so its parent is the agent that ran the hook: `ridged`
+/// takes a report only from the session's own agent, not from one it
+/// started, which has `RIDGE_SESSION` too.
 /// Starts the agent in conversation `id`: resumed if it has one under that
 /// id, as after a restart, else new. Claude Code keeps each conversation in
 /// its config folder as `projects/<folder>/<id>.jsonl`, written once the
@@ -115,13 +118,15 @@ pub fn copilot_command(id: &str, prompt: Option<&str>) -> String {
 const COPILOT_MCP_CONFIG: &str = r#"{"mcpServers":{"ridgerunner":{"type":"local","command":"sh","args":["-c","exec \"${RIDGED:-ridged}\" mcp"],"tools":["*"]}}}"#;
 
 /// Copilot's hooks file, which reports its state to `ridged` as Claude
-/// Code's hooks do. `start` names the session Copilot chose; `notify` is
+/// Code's hooks do. It's global, so every Copilot runs it: `ridged` takes
+/// only the reports of the session's own Copilot, by the `exec`, as in
+/// [`hooks`]. `start` names the session Copilot chose; `notify` is
 /// a permission prompt or a question, or nothing to the app. Copilot has no
 /// hook for changing folder, so a run doesn't follow it into a worktree.
 fn copilot_hooks() -> String {
     let hook = |word: &str| {
         format!(
-            r#"[{{"type":"command","bash":"\"${{RIDGED:-true}}\" hook {word}","timeoutSec":5}}]"#
+            r#"[{{"type":"command","bash":"exec \"${{RIDGED:-true}}\" hook {word}","timeoutSec":5}}]"#
         )
     };
     let events = [
@@ -158,10 +163,10 @@ pub fn new_conversation() -> String {
 fn hooks() -> String {
     let hook = |word: &str| {
         format!(
-            r#"[{{"hooks":[{{"type":"command","command":"\"${{RIDGED:-true}}\" hook {word}","timeout":5}}]}}]"#
+            r#"[{{"hooks":[{{"type":"command","command":"exec \"${{RIDGED:-true}}\" hook {word}","timeout":5}}]}}]"#
         )
     };
-    let waiting = r#"[{"matcher":"permission_prompt|agent_needs_input|elicitation_dialog","hooks":[{"type":"command","command":"\"${RIDGED:-true}\" hook needs-you","timeout":5}]}]"#.to_string();
+    let waiting = r#"[{"matcher":"permission_prompt|agent_needs_input|elicitation_dialog","hooks":[{"type":"command","command":"exec \"${RIDGED:-true}\" hook needs-you","timeout":5}]}]"#.to_string();
     let events = [
         ("UserPromptSubmit", hook("working")),
         ("PreToolUse", hook("tool")),
@@ -1906,8 +1911,8 @@ mod tests {
     fn agent_hooks_are_json_without_quotes_to_break() {
         let json = hooks();
         assert!(!json.contains('\''));
-        assert!(json.contains(r#""Stop":[{"hooks":[{"type":"command","command":"\"${RIDGED:-true}\" hook done","timeout":5}]}]"#));
-        assert!(json.contains(r#""CwdChanged":[{"hooks":[{"type":"command","command":"\"${RIDGED:-true}\" hook cwd","timeout":5}]}]"#));
+        assert!(json.contains(r#""Stop":[{"hooks":[{"type":"command","command":"exec \"${RIDGED:-true}\" hook done","timeout":5}]}]"#));
+        assert!(json.contains(r#""CwdChanged":[{"hooks":[{"type":"command","command":"exec \"${RIDGED:-true}\" hook cwd","timeout":5}]}]"#));
     }
 
     /// The command through a shell, as a session's login shell runs it,
@@ -1962,7 +1967,7 @@ mod tests {
                 r#"exec "${RIDGED:-ridged}" mcp"#
             );
             assert!(
-                new.contains(r#"\"${RIDGED:-true}\" hook done"#),
+                new.contains(r#"exec \"${RIDGED:-true}\" hook done"#),
                 "{shell}: {new}"
             );
             let folder = config.join("projects/-srv-api");
@@ -2018,11 +2023,11 @@ mod tests {
         assert_eq!(hooks["version"], 1);
         assert_eq!(
             hooks["hooks"]["agentStop"][0]["bash"],
-            r#""${RIDGED:-true}" hook done"#
+            r#"exec "${RIDGED:-true}" hook done"#
         );
         assert_eq!(
             hooks["hooks"]["sessionStart"][0]["bash"],
-            r#""${RIDGED:-true}" hook start"#
+            r#"exec "${RIDGED:-true}" hook start"#
         );
         // A first prompt arrives whole, whatever it holds.
         let prompt = "-x it's \"$HOME\" `id`\nand a second line";
