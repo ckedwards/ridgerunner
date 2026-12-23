@@ -407,6 +407,27 @@ would need far broader permissions, though: `tabs`, `scripting` or `debugger`, a
 every site. That means heavier prompts, and a closer review for a signed Firefox add-on. Not
 part of this spike.
 
+## Which sites it can carry
+
+Any site whose session lives in cookies: those the server sets after the sign-in, as GitHub's
+do. A GitHub Enterprise Server or GHE.com host is just another site. The github.com account
+merge doesn't apply to them, and nothing else changes.
+
+What it can't carry:
+
+- **Sessions kept outside cookies:** a single-page app that signs in with MSAL.js and keeps
+  its tokens in `localStorage` or `sessionStorage`. Copying cookies leaves the pane signed
+  out of it.
+- **Sessions bound to the browser:** device-bound session credentials, or a session tied to
+  the user agent.
+- **Renewal through Entra:** when a site sends the pane back to Entra to renew, Conditional
+  Access refuses the pane again, so the handoff repeats once per site session. #65 measures
+  how often, for GitHub.
+
+A host's parent domain sets how wide the permission prompt is: `github.contoso.com` asks
+for all of `contoso.com`, and `contoso.ghe.com` for all of `ghe.com`. If that's too wide, the
+extension could ask for the host alone, and miss cookies set on the parent.
+
 ## Left open
 
 - The rest of the Mac run: the already-signed-in site again, keeping alive, the prompts,
