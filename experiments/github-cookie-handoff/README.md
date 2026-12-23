@@ -195,7 +195,15 @@ What it leaves open:
   understands that to be how long the work enterprise's session lasts too. It hasn't been
   measured yet: the next time GitHub sends the pane to Entra tells, and so how often a handoff
   would repeat.
-- **SharePoint Online:** not run yet.
+- **SharePoint Online works the same way.** The work tenant's SharePoint site loops forever in
+  the pane, rather than showing an error. After a loop, the pane held no cookies for the site's
+  host or for `sharepoint.com`, and none of Entra's (`ESTSAUTH`, `ESTSAUTHPERSISTENT`), while
+  Firefox held `FedAuth` on the site's host and `rtFa` on `sharepoint.com`. `copy --site
+  <tenant>.sharepoint.com` brought those two over, and **the site opened in the pane.** So the
+  pane never got a session at all. With no Entra session either, the likeliest reading is that
+  Entra refused the pane and the refusal went back to SharePoint, which started the sign-in
+  again. It is not a cookie the pane dropped, as far as this shows. One copy covers both sites,
+  and the live handoff's `--site` comes from the sign-in's redirect address, as below.
 
 ## The live path, sketched
 
