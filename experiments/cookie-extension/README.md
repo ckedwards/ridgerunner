@@ -123,7 +123,7 @@ The run is under way; what it has shown so far:
   - Two earlier tries had sent too early (see "How it got there").
 - **Another site behind the work sign-in, already signed in in Firefox:** the tab loaded at
   the address opened and stayed. The first try waited forever. The third version asked, and
-  *Send now* sent the session. With the test page, it would send with no tab; to try.
+  *Send now* sent the session. With the test page it sends with no tab (below).
 - **Setup:** `cookie-host install` didn't find Firefox at first, and `install --browser firefox`
   registered it. `install` now also looks for each browser's app in `/Applications`.
 - **Chrome, GitHub, a watched sign-in (2026-12-23): it works.** The fourth version, which
@@ -132,8 +132,14 @@ The run is under way; what it has shown so far:
   without the wait, had sent on "Redirecting…".
 - **Firefox, keeping alive: it holds.** Left alone, the extension's helper was still
   connected after 1,500 s: an open native port keeps the event page running.
-- **Still to try:** the test page, in Firefox and Chrome. Does a fetch from Firefox's
-  background carry the site's cookies? Then the prompts' wording.
+- **The test page, in Chrome and Firefox (2026-12-23): it works.**
+  - Signed in to the GitHub organization in the browser, `ask` on a private pull request sent
+    with no tab.
+  - Signed out, it opened the sign-in, waited through *Continue*, "Redirecting…" and Entra,
+    and sent once the page opened. The pane opened it.
+  - The other site behind the work sign-in, already signed in, sent with no tab.
+  - So the background fetch carries the site's cookies in Firefox as in Chrome.
+- **Not recorded:** the permission prompts' exact wording.
 
 ## What it showed here
 
@@ -463,14 +469,13 @@ extension could ask for the host alone, and miss cookies set on the parent.
 
 ## Left open
 
-- The rest of the Mac run: the prompts' wording, Chrome or Edge.
+- The permission prompts' exact wording, and Edge (which loads the same unpacked extension
+  as Chrome).
 - Renewals: the extension could forward later changes of a site's cookies
   (`cookies.onChanged`) to keep the pane's session fresh. That only makes sense with the live
   path, since the jar can't be written while the app runs. Not built.
 - Firefox containers: the popup sends from the current tab's container, which is untested.
   `ask` uses the default store, and the test page's fetch always does.
-- Firefox's background fetch: whether it carries the site's cookies (Total Cookie
-  Protection, SameSite) is what the test page rests on there. If it doesn't, the test never
-  passes, and the popup's *Send* is the way out.
+
 - Chrome's device-bound session credentials (DBSC): a session bound to a key in Chrome would
   not work when copied. #65's run saw none, but it read Firefox.
