@@ -334,6 +334,25 @@ mod tests {
         assert!(html.contains("<summary>more</summary>"), "{html}");
     }
 
+    /// The theme, its background with it, is in the page's head, after
+    /// the stylesheet whose house colors it overrides, so the page's first
+    /// paint is in it.
+    #[test]
+    fn a_page_is_in_the_theme_from_its_head() {
+        let dir = std::env::temp_dir().join(format!("ridge-md-test-{}", std::process::id()));
+        let css = crate::theme::Theme::new(crate::theme::Pair::House, true).page_css();
+        let url = Pages::new(dir.clone())
+            .write("/srv/README.md", None, "<p>hi</p>", &css)
+            .unwrap();
+        let html = std::fs::read_to_string(url_path(url.trim_start_matches("file://"))).unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+        let head = &html[..html.find("</head>").unwrap()];
+        let theme = head.find(&format!(r#"<style id="ridge-theme">{css}</style>"#));
+        let sheet = head.find("markdown.css");
+        assert!(theme.is_some() && sheet < theme, "{head}");
+        assert!(css.contains("background:var(--bg)"), "{css}");
+    }
+
     #[test]
     fn paths_become_file_urls() {
         assert_eq!(

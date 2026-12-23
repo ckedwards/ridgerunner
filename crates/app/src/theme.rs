@@ -627,7 +627,27 @@ impl Theme {
         }));
         let scheme = if self.dark { "dark" } else { "light" };
         let body: String = vars.iter().map(|(k, v)| format!("--{k}:{v};")).collect();
-        format!(":root{{color-scheme:{scheme};{body}}}")
+        // The background here too, not only in the page's stylesheet, so
+        // its first paint is in it.
+        format!(":root{{color-scheme:{scheme};{body}background:var(--bg)}}")
+    }
+
+    /// The colors of what a browser page's view draws itself: its
+    /// background, which covers a markdown page while it loads, is the
+    /// page's own.
+    pub fn page_palette(&self) -> browser::Palette {
+        browser::Palette {
+            bg: self.bg,
+            raised: self.raised,
+            hover: self.hover,
+            border: self.border,
+            text: self.text,
+            bright: self.bright,
+            accent: self.accent,
+            select: self.select,
+            error: self.error,
+            cursor: self.blaze,
+        }
     }
 
     /// Code's colors, from the terminal's palette, so code in a file and in
@@ -839,6 +859,26 @@ mod tests {
             css.contains("--added-bg:rgba(143, 194, 126, 0.13);"),
             "{css}"
         );
+    }
+
+    /// What covers a markdown page while it loads, and the area under its
+    /// view, is the page's own background, in every theme.
+    #[test]
+    fn a_loading_page_is_covered_in_its_own_background() {
+        for pair in Pair::ALL {
+            for dark in [true, false] {
+                let t = Theme::new(pair, dark);
+                let css = t.page_css();
+                let bg = css.split("--bg:").nth(1).and_then(|r| r.split(';').next());
+                assert_eq!(bg, Some(hex(t.page_palette().bg).as_str()), "{css}");
+                let scheme = if dark { "dark" } else { "light" };
+                assert!(
+                    css.starts_with(&format!(":root{{color-scheme:{scheme};"))
+                        && css.ends_with("background:var(--bg)}"),
+                    "{css}"
+                );
+            }
+        }
     }
 
     #[test]

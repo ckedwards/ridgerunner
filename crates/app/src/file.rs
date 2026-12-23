@@ -14,6 +14,7 @@ use crate::host::Host;
 use crate::state;
 use crate::theme::Theme;
 use browser::{Engine, PageEvent, PageView};
+use futures::future::{Either, select};
 use gpui::{
     AnyWindowHandle, App, Context, Entity, FocusHandle, Focusable, KeyBinding, ScrollHandle,
     UniformListScrollHandle, Window, actions, div, prelude::*, px, uniform_list,
@@ -26,6 +27,7 @@ use gpui_kit::component::input::{
 use gpui_kit::component::scroll::Scrollbar;
 use proto::{FileText, WriteRefused};
 use std::sync::Arc;
+use std::time::Duration;
 
 actions!(file, [Save]);
 
@@ -73,8 +75,13 @@ pub struct FileView {
     actual_size: bool,
     /// Where the picture at its own size is scrolled.
     picture_scroll: ScrollHandle,
+    /// Where it was scrolled as it was let go, put back once it's decoded
+    /// again, when it's as large as it was.
+    picture_offset: Option<gpui::Point<gpui::Pixels>>,
     /// The rendered markdown, while shown, and the engine it is a page in.
     page: Option<Entity<PageView>>,
+    /// Where the rendered page was scrolled when it was last dropped.
+    page_scroll: PageScroll,
     engine: Entity<Engine>,
     /// The file's folder, for the page's relative links and images, when
     /// the file is on this machine.
@@ -277,7 +284,9 @@ impl FileView {
             picture: None,
             actual_size: false,
             picture_scroll: ScrollHandle::new(),
+            picture_offset: None,
             page: None,
+            page_scroll: PageScroll::default(),
             engine,
             folder,
             _page_events: None,
@@ -377,11 +386,37 @@ impl FileView {
 
     /// Drops the rendered page and the decoded picture, which are made
     /// again when next shown: for a tab not on screen, as the resource
-    /// rules ask.
-    pub fn discard_page(&mut self, cx: &mut App) {
-        self.page = None;
+    /// rules ask. The page made again opens where this one was scrolled,
+    /// asked of it as it goes, so the wheel's last moment counts too.
+    pub fn discard_page(&mut self, cx: &mut Context<Self>) {
         self._page_events = None;
+        if let Some(page) = self.page.take() {
+            let (known, asked) = page.update(cx, |p, cx| {
+                p.set_on_screen(false, cx);
+                (p.scrolled(), p.ask_scrolled())
+            });
+            let dropped = self.page_scroll.dropped(known);
+            cx.spawn(async move |this, cx| {
+                // Kept until it answers, for a moment at most.
+                let timer = cx.background_executor().timer(Duration::from_secs(1));
+                let at = match select(Box::pin(asked), timer).await {
+                    Either::Left((at, _)) => Some(at),
+                    Either::Right(_) => None,
+                };
+                drop(page);
+                if let Some(at) = at {
+                    let _ = this.update(cx, |v, _| v.page_scroll.answered(dropped, at));
+                }
+            })
+            .detach();
+        }
         if let Some(p) = &mut self.picture {
+            if p.claimed && self.actual_size {
+                // Kept until it's put back: a picture let go again before
+                // it's drawn has been scrolled to the top meanwhile.
+                let offset = self.picture_scroll.offset();
+                self.picture_offset.get_or_insert(offset);
+            }
             p.release(cx);
         }
     }
@@ -418,6 +453,10 @@ impl FileView {
         }
         if p.decoded.is_none() {
             p.decoded = (p.image.clone().use_render_image(window, cx)).map(|r| r.size(0));
+        }
+        if self.picture_offset.is_some() && p.image.clone().use_render_image(window, cx).is_some() {
+            self.picture_scroll
+                .set_offset(self.picture_offset.take().unwrap());
         }
         let decoded = p.decoded;
         let image = gpui::img(p.image.clone()).with_fallback(move || {
@@ -496,7 +535,14 @@ impl FileView {
             });
             match written {
                 Ok(url) => {
-                    let page = cx.new(|cx| PageView::new(&self.engine, url, window, cx));
+                    // Shown in the theme's background until it has loaded
+                    // and is scrolled where the one before it was.
+                    let at = self.page_scroll.made();
+                    let page = cx.new(|cx| {
+                        let mut page = PageView::new(&self.engine, url, window, cx);
+                        page.cover_until_loaded(Some(at), cx);
+                        page
+                    });
                     self._page_events = Some(cx.subscribe(&page, |_, _, event, cx| {
                         if let PageEvent::NewWindow(url) = event {
                             cx.emit(OpenLink(url.clone()));
@@ -1044,6 +1090,39 @@ fn diff_lines(a: &str, b: &str) -> Vec<(char, String)> {
     out
 }
 
+/// Where a file's rendered page was scrolled when it was last dropped, in
+/// CSS pixels, for the next page made to open at.
+#[derive(Default)]
+struct PageScroll {
+    at: (f64, f64),
+    /// Pages made: a page dropped is answered for as the count was then,
+    /// so a late answer doesn't move a page made since.
+    made: u64,
+}
+
+impl PageScroll {
+    /// A page is made: where it opens.
+    fn made(&mut self) -> (f64, f64) {
+        self.made += 1;
+        self.at
+    }
+
+    /// The page is dropped, scrolled to `known` as last asked: what its
+    /// answer, asked as it goes, is to be given with.
+    fn dropped(&mut self, known: (f64, f64)) -> u64 {
+        self.at = known;
+        self.made
+    }
+
+    /// The page dropped when the count was `dropped` answered that it was
+    /// scrolled to `at`: kept, unless a page has been made since.
+    fn answered(&mut self, dropped: u64, at: (f64, f64)) {
+        if dropped == self.made {
+            self.at = at;
+        }
+    }
+}
+
 impl Focusable for FileView {
     fn focus_handle(&self, cx: &App) -> FocusHandle {
         self.focus(cx)
@@ -1215,7 +1294,10 @@ impl Render for FileView {
                     .into_any_element()
             }
             (None, _) if picture.is_some() => picture.unwrap(),
-            (None, Some(true)) => div().flex_1().min_h_0().children(page).into_any_element(),
+            // The page's own background, before its view first draws.
+            (None, Some(true)) => (div().flex_1().min_h_0().bg(t.bg))
+                .children(page)
+                .into_any_element(),
             _ => div()
                 .relative()
                 .flex_1()
@@ -1515,6 +1597,27 @@ mod tests {
         cx.simulate_resize(gpui::size(px(800.), px(600.)));
         cx.run_until_parked();
         (editor.into_inner().unwrap(), cx)
+    }
+
+    /// A rendered page dropped and made again opens where the one before
+    /// was scrolled, as it answered when dropped; an answer that comes
+    /// after the next is made moves nothing.
+    #[test]
+    fn a_page_made_again_opens_where_it_was_scrolled() {
+        let mut scroll = PageScroll::default();
+        assert_eq!(scroll.made(), (0., 0.));
+        let dropped = scroll.dropped((0., 1200.));
+        assert_eq!(scroll.made(), (0., 1200.), "as last asked");
+
+        let dropped_again = scroll.dropped((0., 1400.));
+        assert_ne!(dropped, dropped_again);
+        scroll.answered(dropped_again, (0., 1460.));
+        assert_eq!(scroll.made(), (0., 1460.), "as it answered when dropped");
+
+        let late = scroll.dropped((0., 300.));
+        scroll.made();
+        scroll.answered(late, (0., 900.));
+        assert_eq!(scroll.at, (0., 300.), "moved by a late answer");
     }
 
     fn text(lines: usize) -> String {

@@ -652,7 +652,9 @@ the client:
   told it's hidden, so its `visibilityState` says so and its timers and drawing slow. The app
   doesn't copy the frames of a page off screen, and copies the newest when it's shown. A page
   restored with a workspace loads when first shown. Rendered markdown not on screen is still
-  dropped, and made again from the file.
+  dropped, and made again from the file, scrolled where it was. The theme's background covers
+  it until it has loaded and been scrolled there, so neither a blank page nor a jump from the
+  top is seen.
 - **Until left a long while:** as browsers drop tabs left unused, a page hidden for 30 minutes
   is dropped, keeping its URL, and loads again when shown. When the machine runs low, under a
   tenth of its memory available (asked on Linux only), the page hidden longest goes at once,
@@ -1181,7 +1183,8 @@ Editing is required for 1.0. The viewer came first and editing is layered on it.
   - **Live:** it follows the file on disk. A read names the digest of the picture shown, and
     `ridged` sends the bytes only when they differ, so a change elsewhere in the worktree
     doesn't send the picture again. Up to 32 MiB.
-  - **A hidden tab lets its decoded picture go,** decoded again when shown.
+  - **A hidden tab lets its decoded picture go,** decoded again when shown, scrolled where it
+    was.
 
 - **In for 1.0:** typing, undo and redo, find and replace, indentation, save, and syntax
   highlighting while editing.

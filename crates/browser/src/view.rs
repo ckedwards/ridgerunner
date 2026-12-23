@@ -253,6 +253,10 @@ pub struct PageView {
     scrolled: (f64, f64),
     scroll_to: Option<(f64, f64)>,
     scroll_check: Option<Task<()>>,
+    /// Whether the window's background covers it, hiding its frames, and
+    /// what lifts it at the latest.
+    cover: Cover,
+    cover_lift: Option<Task<()>>,
     /// A size forced on it, in CSS pixels, in place of fitting its box.
     forced: Option<(u32, u32)>,
     /// Where a find is: the current match from 0, and the count once known.
@@ -350,6 +354,26 @@ pub fn fit(area: gpui::Size<Pixels>, forced: (u32, u32)) -> (gpui::Point<Pixels>
 
 /// How long after the wheel or a key the page is asked where it's scrolled.
 const SCROLL_CHECK: Duration = Duration::from_millis(600);
+
+/// The script that answers where a page is scrolled.
+const SCROLLED: &str = "JSON.stringify([scrollX, scrollY])";
+
+/// What a page covered while it loads waits for before it's shown.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Cover {
+    /// Nothing: its frames are drawn.
+    Off,
+    /// Its page to load and be scrolled where it was.
+    Loading,
+    /// A frame newer than the count: drawn after it was scrolled.
+    After(u64),
+}
+
+/// How long a covered page waits to load before it's shown anyway; and,
+/// once scrolled, for a frame that shows it, which a scroll that moved
+/// nothing never brings.
+const COVER_LOAD: Duration = Duration::from_secs(3);
+const COVER_FRAME: Duration = Duration::from_millis(150);
 
 /// Keeps what a page the agent may use logs, for its `console` tool: the
 /// agent's own page has WebDriver's console, and the user's pages none.
@@ -466,6 +490,8 @@ impl PageView {
             scrolled: (0., 0.),
             scroll_to: None,
             scroll_check: None,
+            cover: Cover::Off,
+            cover_lift: None,
             forced: None,
             found: None,
         }
@@ -590,6 +616,68 @@ impl PageView {
         self.scroll_to.unwrap_or(self.scrolled)
     }
 
+    /// Where it's scrolled to, asked of the page now rather than as last
+    /// asked, for a page about to be dropped: what the wheel moved in the
+    /// last moment included. Until its page has loaded and been scrolled
+    /// where it was, or with no host, it's where it was to go.
+    pub fn ask_scrolled(&mut self) -> impl Future<Output = (f64, f64)> + use<> {
+        let known = self.scrolled();
+        let settled = self.scroll_to.is_none() && self.cover == Cover::Off;
+        let answer = (settled && self.host.is_some()).then(|| self.evaluate(SCROLLED));
+        async move {
+            let json = match answer {
+                Some(rx) => rx.await.ok().and_then(Result::ok),
+                None => None,
+            };
+            match json.and_then(|j| serde_json::from_str::<[f64; 2]>(&j).ok()) {
+                Some([x, y]) => (x, y),
+                None => known,
+            }
+        }
+    }
+
+    /// Covers it with the window's background until its page has loaded
+    /// and been scrolled to `scroll_to`, so neither the engine's blank
+    /// frames before the page's own colors apply nor a jump from the top
+    /// are seen: for a page made again in place of one dropped.
+    pub fn cover_until_loaded(&mut self, scroll_to: Option<(f64, f64)>, cx: &mut Context<Self>) {
+        self.scroll_to = scroll_to.filter(|s| *s != (0., 0.));
+        self.cover = Cover::Loading;
+        self.lift_cover_in(COVER_LOAD, cx);
+        cx.notify();
+    }
+
+    /// Whether the window's background covers it, hiding its frames.
+    pub fn covered(&self) -> bool {
+        self.cover != Cover::Off
+    }
+
+    fn lift_cover_in(&mut self, wait: Duration, cx: &mut Context<Self>) {
+        self.cover_lift = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(wait).await;
+            let _ = this.update(cx, |p, cx| p.lift_cover(cx));
+        }));
+    }
+
+    fn lift_cover(&mut self, cx: &mut Context<Self>) {
+        if self.cover != Cover::Off {
+            self.cover = Cover::Off;
+            self.cover_lift = None;
+            cx.notify();
+        }
+    }
+
+    /// Covered, its page loaded and scrolled where it was: shown with the
+    /// second frame after, or soon if it doesn't come. The first can have
+    /// been drawn before the scroll, and been on its way as it was made;
+    /// with none on its way, the first is the last a still page sends.
+    fn scrolled_under_cover(&mut self, cx: &mut Context<Self>) {
+        if self.cover == Cover::Loading {
+            self.cover = Cover::After(self.frames + 1);
+            self.lift_cover_in(COVER_FRAME, cx);
+        }
+    }
+
     /// Asks the page where it's scrolled, a moment after the wheel, a key or
     /// the agent moved it, so a burst asks once.
     pub fn check_scroll_soon(&mut self, cx: &mut Context<Self>) {
@@ -598,7 +686,7 @@ impl PageView {
         }
         self.scroll_check = Some(cx.spawn(async move |this, cx| {
             cx.background_executor().timer(SCROLL_CHECK).await;
-            let answer = this.update(cx, |p, _| p.evaluate("JSON.stringify([scrollX, scrollY])"));
+            let answer = this.update(cx, |p, _| p.evaluate(SCROLLED));
             let json = match answer {
                 Ok(rx) => rx.await.ok().and_then(Result::ok),
                 Err(_) => return,
@@ -822,6 +910,11 @@ impl PageView {
 
     fn frame_came(&mut self, cx: &mut Context<Self>) {
         self.frames += 1;
+        if let Cover::After(n) = self.cover
+            && self.frames > n
+        {
+            self.lift_cover(cx);
+        }
         self.take_frame(cx);
     }
 
@@ -942,11 +1035,26 @@ impl PageView {
                 if self.agent_may_use {
                     self.run_script(CONSOLE_HOOK);
                 }
-                // A new page starts at the top, or where it was left.
+                // A new page starts at the top, or where it was left, as
+                // near as it now goes: a covered one is shown once there.
                 self.scrolled = (0., 0.);
-                if let Some((x, y)) = self.scroll_to.take() {
-                    self.run_script(&format!("scrollTo({x}, {y})"));
-                    self.scrolled = (x, y);
+                match self.scroll_to.take() {
+                    Some((x, y)) => {
+                        self.scrolled = (x, y);
+                        let answer = self.evaluate(&format!("scrollTo({x}, {y}); {SCROLLED}"));
+                        cx.spawn(async move |this, cx| {
+                            let json = answer.await.ok().and_then(Result::ok);
+                            let at = json.and_then(|j| serde_json::from_str::<[f64; 2]>(&j).ok());
+                            let _ = this.update(cx, |p, cx| {
+                                if let Some([x, y]) = at {
+                                    p.scrolled = (x, y);
+                                }
+                                p.scrolled_under_cover(cx);
+                            });
+                        })
+                        .detach();
+                    }
+                    None => self.scrolled_under_cover(cx),
                 }
                 for load in self.loads.drain(..) {
                     let _ = load.send(());
@@ -1475,7 +1583,9 @@ impl Render for PageView {
                 .child(error.clone())
                 .into_any_element();
         }
-        let image = self.image.clone();
+        // Covered, its frames aren't drawn, and the window's background is.
+        let covered = self.covered();
+        let image = self.image.clone().filter(|_| !covered);
         let (bounds_cell, area_cell, asked, scale_cell, host, id) = (
             self.bounds.clone(),
             self.area.clone(),
@@ -1493,7 +1603,7 @@ impl Render for PageView {
             .relative()
             .size_full()
             // Around a forced size: the window's own color, not the page's.
-            .when(forced.is_some(), |d| d.bg(p.bg))
+            .when(forced.is_some() || covered, |d| d.bg(p.bg))
             .key_context(crate::KEY_CONTEXT)
             .track_focus(&self.focus)
             .on_any_mouse_down(cx.listener(Self::mouse_down))
@@ -1726,6 +1836,86 @@ mod tests {
         cx.simulate_mouse_move(at(200., 50.), LEFT, none);
         cx.simulate_mouse_up(at(200., 50.), LEFT, none);
         assert_eq!(mice(&tab, cx), [(MOUSE_MOVE, (80., 100.), 0, 0)]);
+    }
+
+    /// A frame the host presents, as it tells the page of one.
+    fn frame_comes(tab: &Entity<Tab>, n: u8, cx: &mut gpui::VisualTestContext) {
+        let page = tab.read_with(cx, |t, _| t.page.clone());
+        page.update(cx, |p, cx| {
+            let store = host::Mapping::filled(64, 48, [n, 0, 0, 255]);
+            p.frame.lock().unwrap().front = Some((n as i32, Arc::new(store)));
+            p.frame_came(cx);
+        });
+        cx.run_until_parked();
+    }
+
+    fn load_finishes(tab: &Entity<Tab>, cx: &mut gpui::VisualTestContext) {
+        let page = tab.read_with(cx, |t, _| t.page.clone());
+        page.update(cx, |p, cx| {
+            let (view, url) = (p.id, "file:///page.html".to_string());
+            p.deliver(FromHost::LoadFinished { view, url }, cx);
+        });
+        cx.run_until_parked();
+    }
+
+    fn covered(tab: &Entity<Tab>, cx: &mut gpui::VisualTestContext) -> bool {
+        let page = tab.read_with(cx, |t, _| t.page.clone());
+        page.read_with(cx, |p, _| p.covered())
+    }
+
+    /// A page made again in place of one dropped shows none of its frames
+    /// until its page has loaded and been scrolled where it was, then the
+    /// second frame after: the first can have been drawn before the scroll.
+    #[gpui::test]
+    fn a_covered_page_is_shown_once_a_frame_drawn_after_its_scroll_comes(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (tab, cx) = page(cx);
+        let page = tab.read_with(cx, |t, _| t.page.clone());
+        page.update(cx, |p, cx| p.cover_until_loaded(Some((0., 900.)), cx));
+        frame_comes(&tab, 1, cx);
+        frame_comes(&tab, 2, cx);
+        assert!(covered(&tab, cx), "shown before it loaded");
+
+        load_finishes(&tab, cx);
+        assert!(covered(&tab, cx), "shown before a frame after the scroll");
+        // Where it went, though the page, with no host, didn't say.
+        assert_eq!(page.read_with(cx, |p, _| p.scrolled()), (0., 900.));
+
+        frame_comes(&tab, 3, cx);
+        assert!(
+            covered(&tab, cx),
+            "shown with a frame on its way as it scrolled"
+        );
+        frame_comes(&tab, 4, cx);
+        assert!(!covered(&tab, cx));
+        assert_eq!(drawn(&tab, cx), 4);
+    }
+
+    /// A covered page is shown at last though no frame comes after its
+    /// scroll, as when it was already there, or though it never loads.
+    #[gpui::test]
+    fn a_covered_page_is_shown_at_last(cx: &mut gpui::TestAppContext) {
+        let (tab, cx) = page(cx);
+        let page = tab.read_with(cx, |t, _| t.page.clone());
+        page.update(cx, |p, cx| p.cover_until_loaded(None, cx));
+        frame_comes(&tab, 1, cx);
+        load_finishes(&tab, cx);
+        assert!(covered(&tab, cx));
+        cx.executor().advance_clock(COVER_FRAME);
+        cx.run_until_parked();
+        assert!(
+            !covered(&tab, cx),
+            "kept covered with no frame after the load"
+        );
+
+        page.update(cx, |p, cx| p.cover_until_loaded(None, cx));
+        cx.executor().advance_clock(COVER_LOAD - COVER_FRAME);
+        cx.run_until_parked();
+        assert!(covered(&tab, cx));
+        cx.executor().advance_clock(COVER_FRAME);
+        cx.run_until_parked();
+        assert!(!covered(&tab, cx), "kept covered though it never loaded");
     }
 
     #[test]
