@@ -417,7 +417,8 @@ do.
   the organization's SSO grant with the session, on its side, so `user_session` carries it.
   The sign-in start is `https://github.com/orgs/<org>/sso`, which shows the same *Continue*
   page. Its SAML `AssertionConsumerServiceURL` is `…/orgs/<org>/saml/consume`, which is how
-  the app would find it. Untried.
+  the app would find it. The work Mac's GitHub runs above went through this sign-in, from a tab
+  and watched.
 - **A GitHub Enterprise Server or GHE.com host** is just another site. The github.com account
   merge doesn't apply to it, and nothing else changes.
 
