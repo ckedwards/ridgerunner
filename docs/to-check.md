@@ -824,3 +824,10 @@ Built and type-checked; no scrollbar was dragged by a test.
       the edge between the tree and the shown file still resizes.
 - [ ] **Settings' themes and the folder browser keep theirs:** the themes' always shows, the
       folders' on hover.
+
+## The Entra handoff spike, on the work Mac
+
+- [x] **The round trip against the work tenant's Entra:** `experiments/entra-handoff/`'s README, "Running
+      it on a Mac". Does the system browser open, does the loopback catch the redirect, and is
+      `deviceid` in the access token? Passed on 2026-12-22, with `deviceid` present: see its
+      README, "What it shows".
