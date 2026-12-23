@@ -121,6 +121,11 @@ impl Browser {
         })
     }
 
+    /// Its bundle ID on macOS.
+    pub fn bundle_id(&self) -> &'static str {
+        self.default_as[1]
+    }
+
     /// Where it looks for the helper's manifest.
     pub fn manifest_path(&self, home: &Path) -> PathBuf {
         hosts_dir(&self.home(home), self.kind).join(format!("{HOST}.json"))
@@ -261,17 +266,17 @@ pub fn unregister(home: &Path) {
     }
 }
 
-/// Puts the extension's folder (`web`) and the helper in `into`, replacing
+/// Puts the extension's folder (as `web`) and the helper in `into`, replacing
 /// what's there, and gives the helper's new path. Each is copied beside its
 /// place and moved over it, so a helper running now keeps its program.
 pub fn place(web: &Path, helper: &Path, into: &Path) -> Result<PathBuf, String> {
     let err = |p: &Path, e: std::io::Error| format!("{}: {e}", p.display());
     std::fs::create_dir_all(into).map_err(|e| err(into, e))?;
-    let new = into.join("extension.new");
+    let new = into.join("web.new");
     let _ = std::fs::remove_dir_all(&new);
     copy_dir(web, &new)?;
-    let dest = into.join("extension");
-    let old = into.join("extension.old");
+    let dest = into.join("web");
+    let old = into.join("web.old");
     let _ = std::fs::remove_dir_all(&old);
     if dest.exists() {
         std::fs::rename(&dest, &old).map_err(|e| err(&dest, e))?;
@@ -382,12 +387,12 @@ mod tests {
         let helper = dir.join("helper");
         std::fs::write(&helper, "#!/bin/sh\n").unwrap();
         let into = dir.join("data");
-        std::fs::create_dir_all(into.join("extension")).unwrap();
-        std::fs::write(into.join("extension/stale.js"), "").unwrap();
+        std::fs::create_dir_all(into.join("web")).unwrap();
+        std::fs::write(into.join("web/stale.js"), "").unwrap();
         let program = place(&web, &helper, &into).unwrap();
         assert_eq!(program, into.join(HELPER));
-        assert!(into.join("extension/icons/a.png").is_file());
-        assert!(!into.join("extension/stale.js").exists());
+        assert!(into.join("web/icons/a.png").is_file());
+        assert!(!into.join("web/stale.js").exists());
         use std::os::unix::fs::PermissionsExt;
         assert_eq!(
             std::fs::metadata(&program).unwrap().permissions().mode() & 0o777,

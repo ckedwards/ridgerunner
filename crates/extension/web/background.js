@@ -74,7 +74,12 @@ function onHelperMessage(m) {
       hello = m;
       break;
     case "handoff":
-      start(m);
+      // Whatever goes wrong in it, Ridgerunner is told rather than left
+      // waiting.
+      start(m).catch((e) => {
+        const job = jobs.get(m.id) ?? { id: m.id, tabId: null, timer: null, done: false };
+        fail(job, String(e?.message ?? e), "other");
+      });
       break;
     case "show":
       show(jobs.get(m.id));
@@ -156,7 +161,7 @@ async function start(m) {
     tell(job, { type: "progress", stage: "access" });
     return;
   }
-  test(job);
+  return test(job);
 }
 
 async function test(job) {

@@ -18,15 +18,21 @@ function hostOf(url) {
 // sign-in may leave a cookie for all its hosts), else the host itself.
 // Without the public suffix list this is a guess.
 function baseDomain(host) {
+  if (isAddress(host)) return host;
   const labels = host.split(".");
   return labels.length > 2 ? labels.slice(1).join(".") : host;
+}
+
+// An IP address, which has no parent domain and can't take a `*.`.
+function isAddress(host) {
+  return /^[0-9.]+$/.test(host) || host.startsWith("[");
 }
 
 // The host permission the extension asks for to read a site's cookies. A
 // cookie's domain must match one (Chrome checks `http://` for a cookie
 // without Secure), and `*.base` matches the base itself too.
 function originsFor(host) {
-  return [`*://*.${baseDomain(host)}/*`];
+  return isAddress(host) ? [`*://${host}/*`] : [`*://*.${baseDomain(host)}/*`];
 }
 
 // Whether a request to `host` carries the cookie (cookie.rs's applies_to).
