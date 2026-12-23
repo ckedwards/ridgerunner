@@ -154,7 +154,7 @@ cargo build --release
 | Chromium, Brave | their own, likewise |
 
 The manifest names `target/release/cookie-host` by its absolute path: rebuild in place and
-don't move it. `cookie-host uninstall` takes them away.
+don't move it. `cookie-host uninstall` takes them away. If `install` misses a browser you use, name it: `install --browser firefox` (on the work Mac it missed Firefox at first).
 
 ### Load the extension
 

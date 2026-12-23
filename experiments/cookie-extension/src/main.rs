@@ -161,6 +161,9 @@ fn install(o: &Options, add: bool) -> Result<(), String> {
     if targets.is_empty() {
         return Err("found no browser to register with: name one with --browser".into());
     }
+    if o.dir.is_none() && o.browsers.is_empty() {
+        println!("(a browser missing below can be named: install --browser firefox)");
+    }
     for (name, kind, dir) in targets {
         let path = dir.join(format!("{}.json", install::HOST));
         if add {

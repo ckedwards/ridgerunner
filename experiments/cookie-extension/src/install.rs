@@ -28,6 +28,8 @@ pub struct Browser {
     linux: &'static str,
     /// Where the browser keeps its profiles on macOS, if not in `mac`.
     mac_profiles: Option<&'static str>,
+    /// The app's bundle on macOS, in `/Applications` or `~/Applications`.
+    mac_app: &'static str,
 }
 
 pub const BROWSERS: &[Browser] = &[
@@ -39,6 +41,7 @@ pub const BROWSERS: &[Browser] = &[
         // Firefox looks for hosts under Mozilla/ but keeps its profiles
         // here, and Mozilla/ may not exist yet.
         mac_profiles: Some("Library/Application Support/Firefox"),
+        mac_app: "Firefox.app",
     },
     Browser {
         name: "chrome",
@@ -46,6 +49,7 @@ pub const BROWSERS: &[Browser] = &[
         mac: "Library/Application Support/Google/Chrome",
         linux: ".config/google-chrome",
         mac_profiles: None,
+        mac_app: "Google Chrome.app",
     },
     Browser {
         name: "chromium",
@@ -53,6 +57,7 @@ pub const BROWSERS: &[Browser] = &[
         mac: "Library/Application Support/Chromium",
         linux: ".config/chromium",
         mac_profiles: None,
+        mac_app: "Chromium.app",
     },
     Browser {
         name: "edge",
@@ -60,6 +65,7 @@ pub const BROWSERS: &[Browser] = &[
         mac: "Library/Application Support/Microsoft Edge",
         linux: ".config/microsoft-edge",
         mac_profiles: None,
+        mac_app: "Microsoft Edge.app",
     },
     Browser {
         name: "brave",
@@ -67,14 +73,22 @@ pub const BROWSERS: &[Browser] = &[
         mac: "Library/Application Support/BraveSoftware/Brave-Browser",
         linux: ".config/BraveSoftware/Brave-Browser",
         mac_profiles: None,
+        mac_app: "Brave Browser.app",
     },
 ];
 
 impl Browser {
-    /// Whether the browser has run as this user.
+    /// Whether the browser is installed or has run as this user.
     pub fn present(&self, home: &Path) -> bool {
-        let profiles = self.mac_profiles.filter(|_| cfg!(target_os = "macos"));
-        self.home(home).is_dir() || profiles.is_some_and(|p| home.join(p).is_dir())
+        if self.home(home).is_dir() {
+            return true;
+        }
+        if !cfg!(target_os = "macos") {
+            return false;
+        }
+        self.mac_profiles.is_some_and(|p| home.join(p).is_dir())
+            || Path::new("/Applications").join(self.mac_app).is_dir()
+            || home.join("Applications").join(self.mac_app).is_dir()
     }
 
     /// The folder the hosts folder is in.
