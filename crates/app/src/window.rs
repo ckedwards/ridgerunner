@@ -160,6 +160,9 @@ pub struct Root {
     stack_pulls: std::collections::HashMap<String, Vec<(String, Option<proto::PullRequest>)>>,
     /// A tab's menu, by index in the active run, where the right click was.
     tab_menu: Option<(usize, Point<Pixels>)>,
+    /// A run's menu in the run strip, by its id in the active workspace,
+    /// where the right click was.
+    strip_menu: Option<(u32, Point<Pixels>)>,
     /// The "+" menu, Shell or Page, where it was clicked.
     new_menu: Option<Point<Pixels>>,
     /// A page tab just opened from it, whose address field gets the keys
@@ -389,6 +392,7 @@ impl Root {
             closed_at: None,
             stack_pulls: std::collections::HashMap::new(),
             tab_menu: None,
+            strip_menu: None,
             new_menu: None,
             edit_new_page: false,
             bars: [
@@ -2296,6 +2300,12 @@ impl Root {
             cx.stop_propagation();
             return;
         }
+        if self.strip_menu.is_some() && ev.keystroke.key == "escape" {
+            self.strip_menu = None;
+            cx.notify();
+            cx.stop_propagation();
+            return;
+        }
         if let Some(discard) = self.discard.clone() {
             match ev.keystroke.key.as_str() {
                 "enter" => self.confirm_discard(discard, window, cx),
@@ -2636,6 +2646,14 @@ impl Root {
                         if ev.click_count() > 1 {
                             this.start_rename_run(run_id, window, cx)
                         }
+                    })
+                })
+                // Its menu, without showing it: the run shown stays shown.
+                .on_mouse_down(MouseButton::Right, {
+                    let run_id = run.id;
+                    cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
+                        this.strip_menu = Some((run_id, ev.position));
+                        cx.notify();
                     })
                 })
                 .child(state_dot(t, state))
@@ -3025,6 +3043,7 @@ impl Render for Root {
             .children(self.discard_dialog(&t, cx))
             .children(self.settings_dialog(&t, window, cx))
             .children(self.tab_menu(&t, cx))
+            .children(self.strip_menu(&t, cx))
             .children(self.new_menu(&t, cx))
             .children(self.switch_agent_dialog(&t, cx))
             .children(self.onboarding_dialog(&t, cx))
@@ -4123,49 +4142,84 @@ impl Root {
     /// A tab's menu, from a right click on it: rename or close it.
     fn tab_menu(&self, t: &Theme, cx: &mut Context<Self>) -> Option<AnyElement> {
         let (index, at) = self.tab_menu?;
-        let item = |id: &'static str, label: &'static str, key: Option<&'static str>| {
-            div()
-                .id(id)
-                .flex()
-                .justify_between()
-                .gap(px(18.))
-                .px(px(10.))
-                .py(px(5.))
-                .rounded(px(5.))
-                .cursor_pointer()
-                .text_color(t.text)
-                .hover(|s| s.bg(t.hover).text_color(t.bright))
-                .child(label)
-                .children(key.map(|k| div().text_size(px(11.)).text_color(t.faint).child(k)))
-        };
-        let menu = div()
-            .min_w(px(170.))
-            .p(px(4.))
-            .flex()
-            .flex_col()
-            .bg(t.raised)
-            .border_1()
-            .border_color(t.border)
-            .rounded(px(8.))
-            .shadow_lg()
-            .text_size(px(12.5))
-            .occlude()
+        let menu = context_menu(t)
             .on_mouse_down_out(cx.listener(|this, _, _, cx| {
                 this.tab_menu = None;
                 cx.notify();
             }))
-            .child(item("tab-menu-rename", "Rename", None).on_click(
+            .child(context_item(t, "tab-menu-rename", "Rename", None).on_click(
                 cx.listener(move |this, _, window, cx| this.start_rename(index, window, cx)),
             ))
             .child(
-                item("tab-menu-close", "Close", Some("Ctrl+Shift+W")).on_click(cx.listener(
-                    move |this, _, window, cx| {
+                context_item(t, "tab-menu-close", "Close", Some("Ctrl+Shift+W")).on_click(
+                    cx.listener(move |this, _, window, cx| {
                         this.tab_menu = None;
                         this.close_tab(index, window, cx);
-                    },
-                )),
+                    }),
+                ),
             );
         Some(deferred(anchored().position(at).child(menu)).into_any_element())
+    }
+
+    /// A run's menu in the run strip, from a right click on it: close it,
+    /// as its × does, or move it to either end of the strip, those it's
+    /// already at left out.
+    fn strip_menu(&self, t: &Theme, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let (run_id, at) = self.strip_menu?;
+        // With one run there's no strip to have opened it from.
+        let ws = self.workspace().filter(|ws| ws.runs.len() > 1)?;
+        let index = ws.runs.iter().position(|r| r.id == run_id)?;
+        let (front, back) = crate::workspace::end_moves(index, ws.runs.len());
+        let (front, back) = (front.is_some(), back.is_some());
+        let ws_id = ws.id;
+        let menu = context_menu(t)
+            .on_mouse_down_out(cx.listener(|this, _, _, cx| {
+                this.strip_menu = None;
+                cx.notify();
+            }))
+            .child(
+                context_item(t, "strip-menu-close", "Close", None).on_click(cx.listener(
+                    move |this, _, window, cx| {
+                        this.strip_menu = None;
+                        this.ask_close(ws_id, Some(run_id), window, cx);
+                    },
+                )),
+            )
+            .children(front.then(|| {
+                context_item(t, "strip-menu-front", "Bring to front", None).on_click(cx.listener(
+                    move |this, _, window, cx| this.move_run_to_end(run_id, false, window, cx),
+                ))
+            }))
+            .children(back.then(|| {
+                context_item(t, "strip-menu-back", "Move to back", None).on_click(cx.listener(
+                    move |this, _, window, cx| this.move_run_to_end(run_id, true, window, cx),
+                ))
+            }));
+        Some(deferred(anchored().position(at).child(menu)).into_any_element())
+    }
+
+    /// Moves the active workspace's run `id` to the start of the run strip,
+    /// or to its end if `back`, sliding there as a dragged run does. The run
+    /// shown stays shown.
+    fn move_run_to_end(
+        &mut self,
+        id: u32,
+        back: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.strip_menu = None;
+        let Some(ws) = self.workspace() else {
+            return;
+        };
+        let Some(from) = ws.runs.iter().position(|r| r.id == id) else {
+            return;
+        };
+        let (front, end) = crate::workspace::end_moves(from, ws.runs.len());
+        if let Some(to) = if back { end } else { front } {
+            self.bar_nudge(Bar::Runs, from, to, window, cx);
+        }
+        cx.notify();
     }
 
     /// Asks before a file tab's unsaved edits go with it.
@@ -4658,6 +4712,46 @@ fn folder_name(path: &str) -> &str {
         .rsplit('/')
         .next()
         .unwrap_or(path)
+}
+
+/// A right click's menu, as a tab's or a run's in the run strip: a card
+/// of [`context_item`]s, a click outside closing it.
+fn context_menu(t: &Theme) -> Div {
+    div()
+        .min_w(px(170.))
+        .p(px(4.))
+        .flex()
+        .flex_col()
+        .bg(t.raised)
+        .border_1()
+        .border_color(t.border)
+        .rounded(px(8.))
+        .shadow_lg()
+        .text_size(px(12.5))
+        .occlude()
+}
+
+/// An item in a [`context_menu`], with its shortcut, if it has one, at its
+/// right.
+fn context_item(
+    t: &Theme,
+    id: &'static str,
+    label: &'static str,
+    key: Option<&'static str>,
+) -> Stateful<Div> {
+    div()
+        .id(id)
+        .flex()
+        .justify_between()
+        .gap(px(18.))
+        .px(px(10.))
+        .py(px(5.))
+        .rounded(px(5.))
+        .cursor_pointer()
+        .text_color(t.text)
+        .hover(|s| s.bg(t.hover).text_color(t.bright))
+        .child(label)
+        .children(key.map(|k| div().text_size(px(11.)).text_color(t.faint).child(k)))
 }
 
 fn close_x(t: &Theme, id: SharedString) -> Stateful<Div> {
