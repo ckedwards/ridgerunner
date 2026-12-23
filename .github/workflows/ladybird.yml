@@ -52,9 +52,10 @@ jobs:
             os: ubuntu-24.04
           - platform: linux-aarch64
             os: ubuntu-24.04-arm
-          # Ladybird needs Xcode 26
-          - platform: macos-aarch64
-            os: macos-26
+          # macOS is paused (2026-12-23): uncomment to bring it back
+          # # Ladybird needs Xcode 26
+          # - platform: macos-aarch64
+          #   os: macos-26
     runs-on: ${{ matrix.os }}
     timeout-minutes: 330
     permissions:

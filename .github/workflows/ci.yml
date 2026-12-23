@@ -28,8 +28,9 @@ jobs:
             os: ubuntu-24.04
           - name: Linux aarch64
             os: ubuntu-24.04-arm
-          - name: macOS arm64
-            os: macos-15
+          # macOS is paused (2026-12-23): uncomment to bring it back
+          # - name: macOS arm64
+          #   os: macos-15
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v7.0.1

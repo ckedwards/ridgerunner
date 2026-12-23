@@ -3,7 +3,8 @@
 #
 #   ridgerunner-linux-x86_64.tar.gz    a prefix: bin/ridge, libexec/, share/
 #   ridgerunner-linux-aarch64.tar.gz
-#   ridgerunner-macos-aarch64.tar.gz   Ridgerunner.app, signed ad hoc
+#   ridgerunner-macos-aarch64.tar.gz   Ridgerunner.app, signed ad hoc; paused,
+#                                      see "macOS is paused" below
 #   SHA256SUMS
 #
 # The names carry no version, so releases/latest/download/<name> always
@@ -44,7 +45,8 @@ jobs:
       id-token: write
       attestations: write
 
-  # every package carries all three, and a Mac builds all three
+  # every package carries all three, and a Mac builds all three; it stays on
+  # while macOS is paused, as the Linux packages carry ridged-macos-aarch64 too
   ridged:
     name: ridged
     runs-on: macos-15
@@ -71,8 +73,9 @@ jobs:
             os: ubuntu-24.04
           - platform: linux-aarch64
             os: ubuntu-24.04-arm
-          - platform: macos-aarch64
-            os: macos-15
+          # macOS is paused (2026-12-23): uncomment to bring it back
+          # - platform: macos-aarch64
+          #   os: macos-15
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v7.0.1
