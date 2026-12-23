@@ -780,14 +780,31 @@ pub struct Worktree {
 /// Whether a branch is merged, and if not, what deleting it would lose.
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
 pub struct BranchMerge {
-    /// What it's merged into, as said to the user: `main`, `origin/main`, or
-    /// `pull request #12` for one merged on GitHub, as a squash merge is.
-    /// None when it isn't merged.
-    pub into: Option<String>,
-    /// Its commits in no copy of the trunk, when it isn't merged.
-    pub ahead: usize,
+    pub merge: Merge,
     /// The commit it's at.
     pub tip: String,
+}
+
+/// Where a branch stands against the trunk.
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
+pub enum Merge {
+    /// Nothing was ever committed to it: it's still at the commit of the
+    /// trunk it was made at, so deleting it loses nothing.
+    NoCommits,
+    /// Its commits landed, in what as said to the user: `main`,
+    /// `origin/main`, or `pull request #12` for one merged on GitHub, as a
+    /// squash merge is.
+    Into(String),
+    /// Not merged, with this many of its commits in no copy of the trunk.
+    Ahead(usize),
+}
+
+impl Merge {
+    /// Deleting the branch loses nothing: it's merged, or had nothing of its
+    /// own to merge.
+    pub fn safe(&self) -> bool {
+        !matches!(self, Merge::Ahead(_))
+    }
 }
 
 /// A file's text, as read.

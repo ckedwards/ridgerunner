@@ -2632,7 +2632,9 @@ fn ssh_without_prompts(path: &str) -> String {
 
 /// Whether `branch` is merged: its tip is in a copy of the trunk, local or
 /// the remote's; or its pull request was merged on GitHub at that tip, as a
-/// squash merge leaves it, its commits in no branch.
+/// squash merge leaves it, its commits in no branch. One in the trunk that
+/// nothing was ever committed to ([`never_committed`]) had nothing of its own
+/// to merge, and says so.
 fn branch_state(path: &str, branch: &str) -> Result<proto::BranchMerge, String> {
     let tip = git(
         path,
@@ -2657,29 +2659,68 @@ fn branch_state(path: &str, branch: &str) -> Result<proto::BranchMerge, String> 
             .is_ok()
         })
         .collect();
-    let merged = |into: String| proto::BranchMerge {
-        into: Some(into),
-        ahead: 0,
+    let state = |merge| proto::BranchMerge {
+        merge,
         tip: tip.clone(),
     };
     for copy in &copies {
         if git(path, &["merge-base", "--is-ancestor", &tip, copy]).is_ok() {
-            return Ok(merged(copy.clone()));
+            if never_committed(path, branch, &tip, trunk.as_deref()) {
+                return Ok(state(proto::Merge::NoCommits));
+            }
+            return Ok(state(proto::Merge::Into(copy.clone())));
         }
     }
     if let Some(number) = merged_pull_request(path, branch, &tip) {
-        return Ok(merged(format!("pull request #{number}")));
+        return Ok(state(proto::Merge::Into(format!("pull request #{number}"))));
     }
     let ahead = (copies.iter())
         .filter_map(|c| git(path, &["rev-list", "--count", &format!("{c}..{tip}")]).ok())
         .filter_map(|n| n.parse().ok())
         .min()
         .unwrap_or(0);
-    Ok(proto::BranchMerge {
-        into: None,
-        ahead,
-        tip,
-    })
+    Ok(state(proto::Merge::Ahead(ahead)))
+}
+
+/// Whether nothing was ever committed to `branch`, as `start_run` or `git
+/// worktree add -b` leaves one: its reflog goes back to its making, and it
+/// has been at `tip` all along, not moved by a commit, a fast-forward or a
+/// reset. Nor does it track a remote's branch other than the `trunk`, whose
+/// commits it was made at. Without a reflog to go back to its making, as
+/// when it expired or `core.logAllRefUpdates` is off, it can't be told, and
+/// isn't.
+fn never_committed(path: &str, branch: &str, tip: &str, trunk: Option<&str>) -> bool {
+    let reflog = git(
+        path,
+        &[
+            "reflog",
+            "show",
+            "--format=%H %gs",
+            &format!("refs/heads/{branch}"),
+        ],
+    );
+    let Ok(reflog) = reflog else {
+        return false;
+    };
+    let entries: Vec<(&str, &str)> = reflog.lines().filter_map(|l| l.split_once(' ')).collect();
+    // Newest first: the oldest is its making.
+    let made =
+        (entries.last()).is_some_and(|(_, subject)| subject.starts_with("branch: Created from"));
+    let stayed = entries.iter().all(|(commit, _)| *commit == tip);
+    let config = |key: &str| {
+        git(
+            path,
+            &["config", "--get", &format!("branch.{branch}.{key}")],
+        )
+        .ok()
+    };
+    let own = match (config("remote"), config("merge")) {
+        (Some(remote), Some(merge)) if remote != "." => {
+            trunk.is_some_and(|t| merge.strip_prefix("refs/heads/") == Some(t))
+        }
+        _ => true,
+    };
+    made && stayed && own
 }
 
 /// The number of `branch`'s pull request, if it was merged on GitHub with
@@ -2715,10 +2756,11 @@ fn branch_delete(path: &str, branch: &str, force: bool) -> Result<Option<String>
         return Ok(None);
     }
     let state = branch_state(path, branch)?;
-    if state.into.is_none() && !force {
+    if let proto::Merge::Ahead(ahead) = state.merge
+        && !force
+    {
         return Err(format!(
-            "{branch} isn't merged: {} of its commits are in no copy of the trunk",
-            state.ahead
+            "{branch} isn't merged: {ahead} of its commits are in no copy of the trunk",
         ));
     }
     git(path, &["branch", "-D", "--", branch])?;
@@ -3835,9 +3877,9 @@ mod tests {
         repo.git(&["switch", "-q", "main"]);
 
         let done = branch_state(repo.path(), "done").unwrap();
-        assert_eq!(done.into.as_deref(), Some("main"));
+        assert_eq!(done.merge, proto::Merge::Into("main".into()));
         let open = branch_state(repo.path(), "open").unwrap();
-        assert_eq!((open.into, open.ahead), (None, 2));
+        assert_eq!(open.merge, proto::Merge::Ahead(2));
         assert!(branch_state(repo.path(), "nope").is_err());
 
         let tip = repo.git(&["rev-parse", "done"]);
@@ -3849,6 +3891,56 @@ mod tests {
         );
         assert!(branch_delete(repo.path(), "open", true).is_ok());
         assert_eq!(repo.git(&["branch", "--format=%(refname:short)"]), "main");
+    }
+
+    #[test]
+    fn a_branch_nothing_was_committed_to_has_no_commits_not_a_merge() {
+        let repo = Repo::new("fresh");
+        let merge = |branch: &str| branch_state(repo.path(), branch).unwrap().merge;
+        // Made as start_run makes one, and as git branch does.
+        worktree_add(repo.path(), "run", "main").unwrap();
+        repo.git(&["branch", "made"]);
+        // Committed to, then merged.
+        repo.git(&["switch", "-q", "-c", "landed"]);
+        repo.commit("landed's work");
+        repo.git(&["switch", "-q", "main"]);
+        repo.git(&["merge", "-q", "--ff-only", "landed"]);
+        // Committed to, and not merged.
+        repo.git(&["switch", "-q", "-c", "open"]);
+        repo.commit("open's work");
+        repo.git(&["switch", "-q", "main"]);
+        assert_eq!(merge("run"), proto::Merge::NoCommits);
+        assert_eq!(merge("made"), proto::Merge::NoCommits);
+        assert_eq!(merge("landed"), proto::Merge::Into("main".into()));
+        assert_eq!(merge("open"), proto::Merge::Ahead(1));
+        // Deleting one loses nothing, so it needs no force.
+        assert!(branch_delete(repo.path(), "made", false).is_ok());
+
+        // Moved since it was made, by a fast-forward or a commit reset away,
+        // it isn't one nothing was committed to.
+        repo.git(&["branch", "moved"]);
+        repo.git(&["branch", "reset"]);
+        repo.commit("more on main");
+        repo.git(&["branch", "-f", "moved", "main"]);
+        repo.git(&["switch", "-q", "reset"]);
+        repo.commit("undone");
+        repo.git(&["reset", "-q", "--hard", "HEAD~"]);
+        repo.git(&["switch", "-q", "main"]);
+        assert_eq!(merge("moved"), proto::Merge::Into("main".into()));
+        assert_eq!(merge("reset"), proto::Merge::Into("main".into()));
+
+        // With no reflog to go back to its making, it can't be told.
+        repo.git(&["-c", "core.logAllRefUpdates=false", "branch", "unlogged"]);
+        assert_eq!(merge("unlogged"), proto::Merge::Into("main".into()));
+        // One made at a remote's branch has that branch's commits.
+        repo.git(&["branch", "theirs"]);
+        repo.git(&["config", "branch.theirs.remote", "origin"]);
+        repo.git(&["config", "branch.theirs.merge", "refs/heads/theirs"]);
+        assert_eq!(merge("theirs"), proto::Merge::Into("main".into()));
+        // But one tracking the remote's trunk is still the user's own.
+        repo.git(&["config", "branch.run.remote", "origin"]);
+        repo.git(&["config", "branch.run.merge", "refs/heads/main"]);
+        assert_eq!(merge("run"), proto::Merge::NoCommits);
     }
 
     #[test]
