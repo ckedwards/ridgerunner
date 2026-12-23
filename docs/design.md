@@ -286,9 +286,9 @@ on one page (`identity/index.html`), with the files.
 ### Settings
 
 One dialog, opened with Ctrl+, or the gear at the end of the title bar, with every setting the
-design names and no others, in three tabs: General, Themes and Shortcuts. A change applies at
-once and is kept in the state file. ↑ and ↓ move between them; ← and → or Space change one; Tab
-switches tabs; Esc closes.
+design names and no others, in four tabs: General, Themes, Shortcuts and Advanced. A change
+applies at once and is kept in the state file. ↑ and ↓ move between them; ← and → or Space
+change one; Tab switches tabs; Esc closes.
 
 The tabs are the same size, so switching doesn't move the dialog.
 
@@ -334,6 +334,13 @@ General:
   it still asks when something isn't merged or clean.
 - **Runs by the agent:** Off, Start, or Start and close: what the agent may do to its
   workspace's runs through `start_run` and `close_run`. Start and close to begin with.
+
+Advanced:
+
+- **Cookie handoff:** "Sign in through your own browser", a box, off to begin with, with a
+  note on what it's for. Under it, each browser found on the machine, with whether the
+  Ridgerunner extension is connected in it, and for one where it isn't, "How to add it", which
+  opens a page of steps in a page tab. As in [Cookie handoff](#cookie-handoff).
 
 ## Workspaces and runs
 
@@ -1335,6 +1342,87 @@ Left out: developer tools, which Ladybird serves only to a separate client; a hi
 bookmarks, and searching from the address; picking an element to send to the agent, which can
 read the page through `viewing` and `page` already; clearing a site's data.
 
+### Cookie handoff
+
+Some sign-ins refuse Ladybird: Entra ID's Conditional Access asks for a device it trusts, and
+answers the pane with AADSTS53000, "device not compliant". The user's own browser passes, as
+the OS vouches for the device to it. A cookie handoff signs the pane in with that browser's
+session for the site: the Ridgerunner extension in the user's browser reads the site's cookies
+and gives them to the app, which puts them in the pane's jar. An advanced setting, off unless
+turned on, as in [Settings](#settings). Spikes #64 to #66 showed it working on a Mac, in
+Firefox and in Chrome, for a GitHub organization's pull requests and a SharePoint site.
+
+```
+ ←  →  ⟳  │ ▣ github.com/contoso/api/pull/42                       │ 🤖  ⋯
+ ▌Signing in through Firefox. Finish it in the tab Firefox opened.  Show Firefox  Cancel
+```
+
+- **The pane notices:** when a page tab is sent to an Entra sign-in (an authorize, SAML or
+  WS-Federation address on Entra's hosts), the app stops the page and starts a handoff. Ladybird
+  can't be told to cancel a navigation before it's sent, so Entra sees the request once and
+  refuses it, which does no harm.
+- **The page wanted:** the address the pane was asked to open before its redirects (Ladybird's
+  navigation listener gives it, through the host), or the site's own `return_to` on a sign-in
+  page of the site's, such as GitHub's "Single sign-on" page. Its host is the site whose cookies
+  are handed off, with those of its parent domain; when the sign-in names another site (SAML's
+  `AssertionConsumerServiceURL`, OIDC's `redirect_uri`, WS-Federation's `wreply`), that site's
+  front page stands in.
+- **The extension decides when it's done, with a test page:** it fetches the page wanted with
+  the browser's cookies. If that ends on the page, the browser is signed in, and it sends the
+  cookies at once, with no tab. Otherwise it opens the page in a tab, which the site sends on
+  to its sign-in, and tests again each time a page on the site has settled for 1.5 seconds,
+  sending and closing the tab once the test passes. There's no deadline while you sign in.
+- **The strip:** under the page's bar while a handoff runs, with a line down its left edge
+  in the accent. "Signing in through Firefox…" while the extension tests; "Finish it in the
+  tab Firefox opened", with Show Firefox, once it opens a tab; Cancel on both, which closes the
+  tab. Once the cookies are in, the page wanted loads, and the strip goes. A strip in the
+  needs-you color says what failed: no extension connected, with "Open in your browser" and
+  "Set it up", which opens the setting; the tab closed before the sign-in finished; or the
+  page still sent to sign in after a handoff, which a second handoff wouldn't mend (a session
+  bound to the browser, say). It never hands off twice in a row on its own.
+- **By hand:** "Sign in through Firefox" in the ⋯ menu, for a page the pane didn't notice,
+  such as one that loops: a handoff for the site on screen, with that page as the test page.
+- **Which browser:** the one whose extension is connected; with more than one, the system's
+  default browser if it's one of them, else the one connected longest. The strip and the menu
+  name it.
+- **The tab it opens is clearly Ridgerunner's:** in a tab group of its own named Ridgerunner,
+  in the user's browser, while the extension's button carries a count of the tabs it's using.
+  Its popup says, on such a tab, what it's signing in to and that the tab closes once you're
+  through, with Cancel and Send now, the way out if the test never passes. On any other tab it
+  says whether the app is connected, and which sites the extension may read.
+- **Site access:** the extension reads only the sites the user has allowed. A handoff for a site
+  not yet allowed opens the group's tab at the extension's own page, which asks for it with a
+  button, as a browser asks for access only after a click, and goes on to the sign-in in the
+  same tab.
+- **GitHub's accounts:** for github.com, the account switcher's list (`saved_user_sessions`)
+  keeps the pane's accounts after the browser's, so a personal account in the pane stays one
+  switch away. The one place that knows a site.
+
+How it's built:
+
+- **The extension:** one Manifest V3 extension for Chrome, Edge and Firefox, named
+  Ridgerunner, not for cookies alone, as it may do more later. Its IDs are fixed: a public
+  `key` for the Chromium family, a `gecko.id` for Firefox. It holds a native messaging port to
+  its helper from the moment its background starts, which keeps the background alive in both
+  (211 s idle in Chromium, 1,500 s in Firefox, with no heartbeat).
+- **The helper,** `ridgerunner-extension-host`, in the `extension` crate, is the native
+  messaging host `ridgerunner`. The browser starts it; it listens on a socket of its own in a
+  private folder, through which the app asks for a handoff and gets the cookies back. It
+  writes nothing.
+- **Shipped with the app:** the extension's folder and the helper are in the release, and
+  turning the setting on copies them to the app's data folder, so their paths outlive an
+  update, and registers the helper with each browser found, by its manifest in the browser's
+  NativeMessagingHosts folder. Turning it off takes the manifests away. The extension is
+  added once by hand: unpacked in Chrome and Edge, and in Firefox as a temporary add-on until
+  it's signed.
+- **The host:** `SetCookies` gives the jar a site's cookies, as `Set-Cookie` lines, which
+  Ladybird keeps in its profile; `GetCookie` reads one, for GitHub's accounts; and
+  `LoadStart` tells the app the address each top-level navigation was asked for.
+
+What it can't carry: a session kept outside cookies (a single-page app's tokens in
+`localStorage`), one bound to the browser (device-bound session credentials), and a renewal
+through Entra, which sends the pane back to the strip once per site session.
+
 ## Pull requests
 
 The aim is to review a run's pushed code as GitHub shows it: the diff, review comments,
@@ -2156,6 +2244,11 @@ one 908-byte version from January 2021, a library only, with no command and no r
 | 2026-12-24 | A scratchpad is a tab of plain text in no file, "Untitled" then "Untitled 2", italic until its first save, which goes through Save As and makes it that file's tab. Ctrl+Shift+E and "Untitled" in the tabs' "+" menu open one. Its text is kept across a quit and closing one with text asks first. Asked for by the user, who picked it from mockups over a scratchpad named by its first line or highlighted from the start, and chose keeping and asking |
 | 2026-12-24 | The app's separate agents check their work before it's pushed. Sync stack's, once it has resolved a conflict and the rebase is done, runs the project's build, lint and test commands, fixes what the rebase broke in commits of their own, reports what was already failing, and ends with a report of each check; the sync pushes only when none it ran still fails. Fix CI's and Address review comments' run the same checks and get them passing before they commit and push, or say they couldn't and don't push; Fix CI's runs the failing check's command first. The checks are picked from the commands the Commands tab lists, passed in the prompt, and are all a separate agent may run beside git and its `gh` commands. The user's decision, after a sync's agent pushed a resolution that didn't build and a Fix CI agent, refused a build, pushed a fix it hadn't checked. Left for the user to decide: checking a rebase with no conflict too, which can break the build the same way but would slow every sync |
 | 2026-12-24 | Sync stack's options have Check a clean rebase too, off by default and not kept between syncs. Ticked, a rebase with no conflict is checked before the push: the script runs the project's checks on the top branch it moved, up to the first that fails, with no agent while they pass; a failure starts the separate agent to fix what the rebase broke, and the push waits on its report. The user's decision, settling what the previous row left open: the checkbox, proposed by the user, and the agent fixing a failure, picked over stopping with no agent; the script running the checks itself and checking only the top branch were proposed and accepted. Built as its own pull request, stacked on the previous row's |
+| 2026-12-23 | A cookie handoff, as an advanced setting, off unless turned on: a site whose sign-in refuses the pane (Entra ID's Conditional Access, AADSTS53000) signs the pane in with the session from the user's own browser, through a browser extension. After spikes #64, #65 and #66 showed it working on a Mac. The user's decision |
+| 2026-12-23 | The extension for Chrome and Firefox is a generic Ridgerunner extension, not a cookie-only one, as more features may be added later (none planned now); its native messaging host and helper are named for it. The user's decision |
+| 2026-12-23 | The pane's browser tab detects, ideally, that a handoff is needed; when it doesn't, or the check fails, something in the browser UI starts one by hand. The user's decision |
+| 2026-12-23 | When Ridgerunner controls a tab in the user's browser, the UI makes it obvious that it's a controlled tab. The user's decision |
+| 2026-12-23 | From mockups with several options for each: a strip under the page's bar while a handoff runs, rather than a card over the page or a chip on the bar; "Sign in through …" in the ⋯ menu to start one by hand, rather than a key in the address field or a strip offered when a page loops; the tab in the user's browser in a tab group named Ridgerunner, with the extension's button counting its tabs and its popup saying what it's doing, rather than a window of its own or a strip in the page; and the setting in a third Settings tab, Advanced, rather than at the end of General or with the extension's setup steps in it. The user's picks |
 
 ## References
 
