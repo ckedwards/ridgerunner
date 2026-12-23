@@ -1,0 +1,13 @@
+[package]
+name = "cookie-host"
+version = "0.0.0"
+edition = "2024"
+publish = false
+license = "MIT"
+
+# A project of its own, not part of any workspace.
+[workspace]
+
+[dependencies]
+rusqlite = { version = "0.43", features = ["bundled"] }
+serde_json = "1"

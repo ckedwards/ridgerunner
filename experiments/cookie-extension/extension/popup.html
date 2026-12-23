@@ -1,0 +1,39 @@
+<!doctype html>
+<html>
+  <head>
+    <meta charset="utf-8" />
+    <style>
+      body { font: 13px system-ui, sans-serif; width: 360px; margin: 10px; }
+      h1 { font-size: 14px; margin: 0 0 8px; }
+      .muted { color: #666; }
+      .bad { color: #a00; }
+      button { margin: 4px 4px 4px 0; }
+      input[type="url"] { width: 100%; box-sizing: border-box; }
+      ol { padding-left: 18px; margin: 4px 0; max-height: 220px; overflow-y: auto; }
+      li { margin: 2px 0; word-break: break-word; }
+      section { margin: 10px 0; }
+    </style>
+  </head>
+  <body>
+    <h1>Hand off to Ridgerunner</h1>
+    <section id="helper" class="muted">…</section>
+    <section>
+      <div>Site: <b id="site">…</b> <span id="store" class="muted"></span></div>
+      <button id="send">Send its cookies to the pane</button>
+      <div>
+        <label>Sign-in start (opened in a new tab, closed when done):
+          <input id="url" type="url" />
+        </label>
+        <button id="signin">Sign in there, then send</button>
+      </div>
+      <label><input id="dry" type="checkbox" /> Dry run: the helper writes nothing</label><br />
+      <label><input id="heartbeat" type="checkbox" /> Heartbeat every 20 s (for the keep-alive test; reconnects)</label>
+    </section>
+    <section>
+      <div class="muted">What happened (newest last):</div>
+      <ol id="events"></ol>
+    </section>
+    <script src="sites.js"></script>
+    <script src="popup.js"></script>
+  </body>
+</html>

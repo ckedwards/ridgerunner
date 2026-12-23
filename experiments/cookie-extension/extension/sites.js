@@ -1,0 +1,55 @@
+// What the extension knows about sites, shared by the background script and
+// the popup. Firefox loads it beside background.js; Chrome's service worker
+// imports it.
+
+"use strict";
+
+// The cookies that carry each site's session, by domain: one of them set or
+// changed during a sign-in says it finished.
+const SESSION_COOKIES = {
+  "github.com": ["user_session"],
+  "sharepoint.com": ["FedAuth", "rtFa"],
+};
+
+function hostOf(url) {
+  try {
+    const u = new URL(url);
+    return u.protocol === "https:" || u.protocol === "http:" ? u.hostname.toLowerCase() : null;
+  } catch {
+    return null;
+  }
+}
+
+// The domain whose cookies a handoff for `host` may need: its parent, for a
+// host of three labels or more (contoso.sharepoint.com → sharepoint.com,
+// where rtFa lives), else the host itself. Without the public suffix list
+// this is a guess, but it covers the sites this spike is for.
+function baseDomain(host) {
+  const labels = host.split(".");
+  return labels.length > 2 ? labels.slice(1).join(".") : host;
+}
+
+// The host permission the extension asks for to read a site's cookies. A
+// cookie's domain must match one (Chrome checks `http://` for a cookie
+// without Secure), and `*.base` matches the base itself too.
+function originsFor(host) {
+  return [`*://*.${baseDomain(host)}/*`];
+}
+
+function sessionCookieNames(host) {
+  for (const [domain, names] of Object.entries(SESSION_COOKIES)) {
+    if (host === domain || host.endsWith(`.${domain}`)) return names;
+  }
+  return [];
+}
+
+// Whether a request to `host` carries the cookie (cookie.rs's applies_to).
+function appliesTo(cookie, host) {
+  const domain = cookie.domain.replace(/^\./, "").toLowerCase();
+  if (host === domain) return true;
+  return !cookie.hostOnly && domain.includes(".") && host.endsWith(`.${domain}`);
+}
+
+function onSite(host, sites) {
+  return !!host && sites.some((s) => host === s || host.endsWith(`.${s}`));
+}

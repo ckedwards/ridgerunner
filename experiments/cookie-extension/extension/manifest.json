@@ -1,0 +1,23 @@
+{
+  "manifest_version": 3,
+  "name": "Ridgerunner cookie handoff",
+  "version": "0.1.0",
+  "description": "Hands a site's session from this browser to Ridgerunner's browser pane.",
+  "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAui5isty22qAc0rCQK18I6rLNbFt1EIJN7eGxAgOcdudkM2eozuqOOUsbitOIvmcNZ29VUUPoC6nRRr6ARQKxX81zJvKp4dM5LrOBbWo9HEN2CPeWZ5Nz7y78TMQQWBfhCcunFoaF9k4s4a3S2rDOI62ZbELfdNJTnajOzlLiG4ltKtSAm/86SKcdfh4Awsf4v4pzPd7uWcxkMJ+zTCoF9xr7mOWjQUnShP5wWMhdhUOiIaTnA5172i3TbXgrxjFzMGwDJLcrCdqfQ4sQTbAbWHEFVnxH4/M8XVKw1NmoVJEgXLTlYhJjVt0kD+OkHyF/UlmV0OKn1EuEk/jF8h0XgwIDAQAB",
+  "browser_specific_settings": {
+    "gecko": {
+      "id": "cookie-handoff@ridgerunner.local",
+      "strict_min_version": "128.0"
+    }
+  },
+  "permissions": ["cookies", "nativeMessaging", "activeTab", "storage"],
+  "optional_host_permissions": ["*://*/*"],
+  "background": {
+    "service_worker": "background.js",
+    "scripts": ["sites.js", "background.js"]
+  },
+  "action": {
+    "default_title": "Hand off to Ridgerunner",
+    "default_popup": "popup.html"
+  }
+}
