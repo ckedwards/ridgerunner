@@ -2876,6 +2876,7 @@ impl Root {
         ws: &Workspace,
         run: &Run,
         t: &Theme,
+        window: &Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let agent = &run.agent;
@@ -2998,7 +2999,7 @@ impl Root {
             .child(div().flex_1().min_h_0().child(agent.view.clone()))
             // Last, so it's over the agent's terminal.
             .when(!wide, |d| {
-                d.child(split::handle("agent-edge", AgentEdge, true, t).left_0())
+                d.child(split::handle("agent-edge", AgentEdge, true, t, window, cx).left_0())
             })
             .into_any_element()
     }
@@ -3240,7 +3241,7 @@ impl Root {
                             .child(div().flex_1().min_h_0().child(content)),
                     )
                 })
-                .child(self.agent_bar(ws, run, &t, cx)),
+                .child(self.agent_bar(ws, run, &t, window, cx)),
         )
     }
 }

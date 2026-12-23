@@ -888,3 +888,18 @@ whose agent ran `copilot -p "say hi"`, a Copilot run, and `copilot` typed in a s
       conversation.
 - [ ] **The run's own agents still report,** Claude Code's and Copilot's: working, needs you
       on a permission prompt, and done.
+
+## Edges a drag passes over
+
+Tested with simulated events in a test window, and in the app with events sent to its window:
+a page's scrollbar, a selection in the page and a selection in the agent's terminal, each
+dragged onto the agent's edge, leave it unlit; a drag of the edge itself keeps it lit. The
+cursor couldn't be seen: a test can't read it and a capture of the window doesn't show it.
+
+- [ ] **No resize cursor mid-drag:** drag a long page's scrollbar thumb, and a selection in the
+      page, onto the agent's edge. The cursor stays an arrow and the edge stays unlit, and the
+      page keeps scrolling. The same for a terminal's selection dragged onto it.
+- [ ] **The files tab's edges** stay quiet the same way under a drag from the tree, the shown
+      file or the open files.
+- [ ] **A drag of an edge** still shows the resize cursor the whole way, and the edge stays lit
+      until it's let go.
