@@ -1374,12 +1374,14 @@ Firefox and in Chrome, for a GitHub organization's pull requests and a SharePoin
   sending and closing the tab once the test passes. There's no deadline while you sign in.
 - **The strip:** under the page's bar while a handoff runs, with a line down its left edge
   in the accent. "Signing in through Firefox…" while the extension tests; "Finish it in the
-  tab Firefox opened", with Show Firefox, once it opens a tab; Cancel on both, which closes the
-  tab. Once the cookies are in, the page wanted loads, and the strip goes. A strip in the
-  needs-you color says what failed: no extension connected, with "Open in your browser" and
-  "Set it up", which opens the setting; the tab closed before the sign-in finished; or the
-  page still sent to sign in after a handoff, which a second handoff wouldn't mend (a session
-  bound to the browser, say). It never hands off twice in a row on its own.
+  tab Firefox opened", with Show Firefox, once it opens a tab, or "Allow github.com in
+  Firefox" when the tab asks for the site; Cancel on all three, which closes the tab. Once the
+  cookies are in, the page wanted loads, and the strip goes. A strip in the needs-you color,
+  with Dismiss, says what failed: no extension connected, with "Open in your browser" and
+  "Set it up", which opens the setting; the tab closed before the sign-in finished; access to
+  the site refused; or the page still sent to sign in after a handoff, which a second handoff
+  wouldn't mend (a session bound to the browser, say), with "Open in your browser". It never
+  hands off twice in a row on its own.
 - **By hand:** "Sign in through Firefox" in the ⋯ menu, for a page the pane didn't notice,
   such as one that loops: a handoff for the site on screen, with that page as the test page.
 - **Which browser:** the one whose extension is connected; with more than one, the system's
