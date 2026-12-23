@@ -3019,8 +3019,6 @@ impl Render for Root {
             .children(self.settings_dialog(&t, window, cx))
             .children(self.tab_menu(&t, cx))
             .children(self.new_menu(&t, cx))
-            .children(self.chip_panel_card(&t, cx))
-            .children(self.run_menu_card(&t, cx))
             .children(self.switch_agent_dialog(&t, cx))
             .children(self.onboarding_dialog(&t, cx))
     }
