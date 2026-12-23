@@ -11,6 +11,7 @@ function job(kind) {
     kind,
     sites,
     url: $("url").value,
+    tabId: tab?.id ?? null,
     storeId: tab?.cookieStoreId ?? null,
     dryRun: $("dry").checked,
   };
@@ -50,6 +51,8 @@ async function refresh() {
     b.onclick = () => api.runtime.sendMessage({ cmd: "connect" });
     h.append(b);
   }
+  const waiting = tab && s.asking?.includes(tab.id);
+  $("asking").hidden = !waiting;
   const list = $("events");
   list.replaceChildren(
     ...s.events.map((e) => {
@@ -72,6 +75,7 @@ async function init() {
   $("url").value = host ? `https://${host}/` : "";
   $("send").onclick = () => start("send");
   $("signin").onclick = () => start("signin");
+  $("sendnow").onclick = () => api.runtime.sendMessage({ cmd: "sendnow", tabId: tab.id });
   const { heartbeat } = await api.storage.local.get("heartbeat");
   $("heartbeat").checked = !!heartbeat;
   $("heartbeat").onchange = async (e) => {

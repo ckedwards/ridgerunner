@@ -225,14 +225,14 @@ mod tests {
 
         let d = from_extension(
             &chrome(
-                "rtFa",
-                ".sharepoint.com",
+                "sso",
+                ".example.com",
                 json!({"sameSite": "no_restriction", "httpOnly": false}),
             ),
             NOW,
         )
         .unwrap();
-        assert_eq!((d.domain.as_str(), d.host_only), ("sharepoint.com", false));
+        assert_eq!((d.domain.as_str(), d.host_only), ("example.com", false));
         assert_eq!(d.same_site, SameSite::None);
         assert!(!d.http_only);
 
@@ -286,11 +286,11 @@ mod tests {
         emu.value = "emu".into();
         let mut theirs = sample(github::SAVED, "github.com");
         theirs.value = "2%3Aemu".into();
-        let stray = sample("FedAuth", "contoso.sharepoint.com");
+        let stray = sample("session", "app.example.com");
         let sent = vec![emu, theirs, sample("logged_in", ".github.com"), stray];
         let out = write(&dir, &["github.com".into()], sent, &RUN).unwrap();
         assert_eq!(out.removed, 3);
-        assert_eq!(out.ignored, 1, "SharePoint's cookie wasn't asked for");
+        assert_eq!(out.ignored, 1, "another site's cookie wasn't asked for");
         assert_eq!(out.github_accounts, Some(2));
         assert!(out.backup_made && out.backup.is_file());
 
@@ -300,7 +300,7 @@ mod tests {
         assert_eq!(value(github::SAVED), Some("2%3Aemu%2C1%3Apersonal"));
         assert_eq!(value("tz"), None, "the pane's own cookies for the site go");
         assert!(after.contains(&other), "other sites' cookies stay");
-        assert_eq!(value("FedAuth"), None);
+        assert_eq!(value("session"), None);
 
         // A second handoff keeps the first backup.
         let again = write(
@@ -317,16 +317,16 @@ mod tests {
     }
 
     #[test]
-    fn sharepoint_takes_the_hosts_and_the_parent_domains_cookies() {
-        let dir = profile("handoff-sharepoint", &[]);
+    fn a_site_takes_its_hosts_and_its_parent_domains_cookies() {
+        let dir = profile("handoff-parent-domain", &[]);
         let sent = vec![
-            sample("FedAuth", "contoso.sharepoint.com"),
-            sample("rtFa", ".sharepoint.com"),
-            sample("FedAuth", "fabrikam.sharepoint.com"),
+            sample("session", "app.example.com"),
+            sample("sso", ".example.com"),
+            sample("session", "other.example.com"),
         ];
-        let out = write(&dir, &["contoso.sharepoint.com".into()], sent, &RUN).unwrap();
-        assert_eq!(out.written, ["FedAuth", "rtFa"]);
-        assert_eq!(out.ignored, 1, "another tenant's session stays out");
+        let out = write(&dir, &["app.example.com".into()], sent, &RUN).unwrap();
+        assert_eq!(out.written, ["session", "sso"]);
+        assert_eq!(out.ignored, 1, "another host's session stays out");
         assert_eq!(out.github_accounts, None);
         assert_eq!(pane(&dir).len(), 2);
     }
@@ -339,15 +339,15 @@ mod tests {
             &[
                 sample("user_session", "github.com"),
                 sample("logged_in", ".github.com"),
-                sample("FedAuth", "contoso.sharepoint.com"),
-                sample("rtFa", ".sharepoint.com"),
+                sample("session", "app.example.com"),
+                sample("sso", ".example.com"),
                 other.clone(),
             ],
         );
-        let sites = ["github.com".into(), "contoso.sharepoint.com".into()];
+        let sites = ["github.com".into(), "app.example.com".into()];
         let mut gone = clear(&dir, &sites, false).unwrap();
         gone.sort();
-        assert_eq!(gone, ["FedAuth", "logged_in", "rtFa", "user_session"]);
+        assert_eq!(gone, ["logged_in", "session", "sso", "user_session"]);
         assert_eq!(pane(&dir), vec![other]);
         let db = ladybird::database(&dir);
         let conn = ladybird::open(&backup_path(&db)).unwrap();

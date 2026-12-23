@@ -130,12 +130,10 @@ async function cookiesFor(sites, storeId) {
 
 async function sendCookies(sites, storeId, id, dryRun) {
   const cookies = await cookiesFor(sites, storeId);
-  const names = cookies.map((c) => c.name);
-  const session = sites.flatMap(sessionCookieNames).filter((n) => names.includes(n));
   record(
-    `read ${cookies.length} cookies for ${sites.join(", ")} (${
-      session.length ? `session: ${session.join(", ")}` : "no session cookie"
-    }; HttpOnly: ${cookies.filter((c) => c.httpOnly).length})`,
+    `read ${cookies.length} cookies for ${sites.join(", ")} (HttpOnly: ${
+      cookies.filter((c) => c.httpOnly).length
+    }): ${cookies.map((c) => c.name).join(", ")}`,
   );
   const p = await connect();
   if (!p) {
@@ -154,19 +152,22 @@ async function permitted(sites) {
   return api.permissions.contains({ origins: sites.flatMap(originsFor) });
 }
 
+// How long the tab sits on the address opened before the extension asks
+// whether it's signed in.
+const SETTLE_MS = 3000;
+
 // Opens `url` in a tab and hands the site off once the sign-in there has
-// finished: the tab has finished loading a page on the site, and the site's
-// session cookie is there. Pages before it (GitHub's "Continue" page, Entra's)
-// are waited through. For a site whose session cookie isn't known, the tab
-// coming back to the site after a page elsewhere is taken instead.
+// finished. Nothing here knows the site; it goes by what a sign-in does:
+//
+// - the tab went to another site (the identity provider) and came back:
+//   signed in;
+// - the site sent the tab on from the address opened without leaving: signed
+//   in already;
+// - the tab sits on the address opened: either a page to click through (such
+//   as GitHub's "Continue") or the site signed in already, which nothing
+//   tells apart without knowing the site. The extension asks: a badge on its
+//   button, and "Signed in: send now" in the popup.
 async function openSignIn(url, sites, storeId, id, dryRun) {
-  // The session cookies as they are before the sign-in: one whose value
-  // changes says the sign-in happened. (GitHub renews user_session as it's
-  // used, with the same value, so a set alone says nothing.)
-  const names = sites.flatMap(sessionCookieNames);
-  const before = new Map(
-    (await cookiesFor(sites, storeId)).filter((c) => names.includes(c.name)).map((c) => [c.name, c.value]),
-  );
   const options = { url, active: true };
   if (storeId && api.runtime.getBrowserInfo) options.cookieStoreId = storeId;
   const tab = await api.tabs.create(options);
@@ -174,20 +175,16 @@ async function openSignIn(url, sites, storeId, id, dryRun) {
     id,
     sites,
     url,
-    before,
     storeId: storeId ?? tab.cookieStoreId ?? null,
     dryRun,
-    seenOnSite: false,
+    loadingSeen: false,
     leftSite: false,
-    waitingSaid: false,
+    asking: false,
+    timer: null,
     finishing: false,
     opened: Date.now(),
   });
-  record(
-    `opened ${url} in tab ${tab.id}; waiting for the sign-in to finish (${
-      before.size ? `${[...before.keys()].join(", ")} there already` : "no session cookie yet"
-    })`,
-  );
+  record(`opened ${url} in tab ${tab.id}; waiting for the sign-in to finish`);
 }
 
 async function handoffAsked(m) {
@@ -202,58 +199,50 @@ async function handoffAsked(m) {
   openSignIn(m.url, sites, null, m.id, m.dry_run);
 }
 
-function withoutHash(url) {
-  return url.split("#")[0].replace(/\/$/, "");
+function stopAsking(tabId, p) {
+  clearTimeout(p.timer);
+  p.timer = null;
+  if (p.asking) {
+    p.asking = false;
+    api.action.setBadgeText({ tabId, text: "" }).catch(() => {});
+  }
 }
 
-async function check(tabId, tab) {
+function check(tabId, tab) {
   const p = pending.get(tabId);
-  if (!p || p.finishing || tab.status !== "complete") return;
-  const host = hostOf(tab.url ?? "");
+  if (!p || p.finishing) return;
+  stopAsking(tabId, p);
+  // The new tab's own blank page may report itself loaded before the
+  // address opened starts loading; it doesn't count.
+  if (!p.loadingSeen) return;
+  const url = tab.url;
+  const host = hostOf(url ?? "");
   if (!onSite(host, p.sites)) {
-    // A page elsewhere: Entra's, most likely, whose URL is hidden without
-    // access to it. Before the tab has been on the site it's the new tab's
-    // blank page, which doesn't count.
-    if (p.seenOnSite && !p.leftSite) {
-      record(`tab ${tabId} left the site (${host ?? "a page it can't see"})`);
-      p.leftSite = true;
-    }
+    // A visible page that isn't on the web (about:) doesn't count. A hidden
+    // address is a site the extension has no access to: the identity
+    // provider, most likely.
+    if (url && !host) return;
+    if (!p.leftSite) record(`tab ${tabId} left the site (${host ?? "for a site it can't see"})`);
+    p.leftSite = true;
     return;
   }
-  p.seenOnSite = true;
-  const names = p.sites.flatMap(sessionCookieNames);
-  // Whether the site sent the tab on from the address opened, as GitHub's
-  // /sso does when the enterprise's sign-in is still good. A page that shows
-  // itself there (GitHub's "Continue") is one to click through.
-  const moved = !!tab.url && withoutHash(tab.url) !== withoutHash(p.url);
-  const signInPage = !!tab.url && isSignInPage(tab.url);
-  let why = null;
-  let have = false;
-  if (names.length) {
-    const cookies = (await cookiesFor(p.sites, p.storeId)).filter((c) => names.includes(c.name));
-    have = cookies.length > 0;
-    const changed = cookies.some((c) => p.before.get(c.name) !== c.value);
-    if (have && !signInPage) {
-      why = changed
-        ? "new session cookie"
-        : p.leftSite
-          ? "back on the site"
-          : moved
-            ? "already signed in"
-            : null;
-    }
-  } else if (p.leftSite && !signInPage) {
-    why = "back on the site";
+  if (p.leftSite) return finish(tabId, p, "back on the site from the sign-in");
+  if (url && withoutHash(url) !== withoutHash(p.url)) {
+    return finish(tabId, p, "sent on from the address opened: signed in already");
   }
-  if (!why) {
-    if (!p.waitingSaid) {
-      const where = signInPage ? "a sign-in page" : have ? "the site, nothing signed in yet" : "the site, no session cookie";
-      record(`tab ${tabId} is on ${where} (${withoutHash(tab.url ?? "")}): waiting for the sign-in`);
-      p.waitingSaid = true;
-    }
-    return;
-  }
-  if (!why) return;
+  p.timer = setTimeout(() => {
+    if (pending.get(tabId) !== p || p.finishing) return;
+    p.asking = true;
+    api.action.setBadgeText({ tabId, text: "send" }).catch(() => {});
+    record(
+      `tab ${tabId} stays on the address opened: sign in there, or if it's signed in already, ` +
+        `click the extension's button and "Signed in: send now"`,
+    );
+  }, SETTLE_MS);
+}
+
+function finish(tabId, p, why) {
+  stopAsking(tabId, p);
   p.finishing = true;
   record(`tab ${tabId}: sign-in finished (${why}, ${Math.round((Date.now() - p.opened) / 1000)} s)`);
   // Let the last Set-Cookie headers of the redirect chain land.
@@ -265,24 +254,21 @@ async function check(tabId, tab) {
 }
 
 api.tabs.onUpdated.addListener((tabId, info, tab) => {
-  if (pending.has(tabId) && info.status === "complete") check(tabId, tab);
+  const p = pending.get(tabId);
+  if (!p) return;
+  if (info.status === "loading") {
+    p.loadingSeen = true;
+    stopAsking(tabId, p);
+  }
+  if (info.status === "complete") check(tabId, tab);
 });
 
 api.tabs.onRemoved.addListener((tabId) => {
   const p = pending.get(tabId);
   if (p && !p.finishing) {
+    stopAsking(tabId, p);
     pending.delete(tabId);
     failed(p.id, `the sign-in tab for ${p.sites.join(", ")} was closed before it finished`);
-  }
-});
-
-api.cookies.onChanged.addListener(({ removed, cookie }) => {
-  if (removed) return;
-  for (const [tabId, p] of pending) {
-    if (p.storeId && cookie.storeId !== p.storeId) continue;
-    const site = p.sites.find((s) => appliesTo(cookie, s));
-    if (!site || !sessionCookieNames(site).includes(cookie.name)) continue;
-    api.tabs.get(tabId).then((tab) => check(tabId, tab), () => {});
   }
 });
 
@@ -290,7 +276,10 @@ function runQueued() {
   const job = queued;
   queued = null;
   if (!job) return;
-  if (job.kind === "send") sendCookies(job.sites, job.storeId, null, job.dryRun);
+  // Sending from a tab the extension opened for a sign-in finishes that.
+  const p = job.tabId != null ? pending.get(job.tabId) : null;
+  if (job.kind === "send" && p && !p.finishing) finish(job.tabId, p, "you sent it");
+  else if (job.kind === "send") sendCookies(job.sites, job.storeId, null, job.dryRun);
   else openSignIn(job.url, job.sites, job.storeId, null, job.dryRun);
 }
 
@@ -307,6 +296,7 @@ api.runtime.onMessage.addListener((m, _sender, reply) => {
         lastError,
         events,
         pending: pending.size,
+        asking: [...pending].filter(([, p]) => p.asking && !p.finishing).map(([id]) => id),
         backgroundUpSecs: Math.round((Date.now() - startedAt) / 1000),
       });
       return;
@@ -323,6 +313,12 @@ api.runtime.onMessage.addListener((m, _sender, reply) => {
       record("access not granted: nothing sent");
       reply({});
       return;
+    case "sendnow": {
+      const p = pending.get(m.tabId);
+      if (p && !p.finishing) finish(m.tabId, p, "you said it's signed in");
+      reply({});
+      return;
+    }
     case "connect":
       connect().then(() => reply({}));
       return true;

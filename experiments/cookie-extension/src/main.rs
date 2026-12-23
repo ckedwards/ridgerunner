@@ -240,6 +240,10 @@ fn ask(o: &Options) -> Result<(), String> {
         url,
         sites.join(", ")
     );
+    println!(
+        "Sign in in the tab it opens. If the tab stays on the site because you're signed in \
+         already, click the extension's button, then \"Signed in: send now\"."
+    );
     let reply = host::request(
         &chosen.0,
         &json!({"type": "ask", "url": url, "sites": sites, "dry_run": o.dry_run}),
@@ -392,8 +396,8 @@ mod tests {
             Some("github.com")
         );
         assert_eq!(
-            host_of("https://Contoso.SharePoint.com:443/sites/x?y").as_deref(),
-            Some("contoso.sharepoint.com")
+            host_of("https://App.Example.com:443/sites/x?y").as_deref(),
+            Some("app.example.com")
         );
         assert_eq!(host_of("github.com"), None);
     }

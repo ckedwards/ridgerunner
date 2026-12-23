@@ -161,10 +161,10 @@ mod tests {
 
     #[test]
     fn a_domain_cookie_goes_to_subdomains() {
-        let c = sample("rtFa", ".sharepoint.com");
-        assert!(c.applies_to("contoso.sharepoint.com"));
-        assert!(c.applies_to("sharepoint.com"));
-        assert!(!c.applies_to("evilsharepoint.com"));
+        let c = sample("sso", ".example.com");
+        assert!(c.applies_to("app.example.com"));
+        assert!(c.applies_to("example.com"));
+        assert!(!c.applies_to("evilexample.com"));
         let tld = sample("x", ".com");
         assert!(!tld.applies_to("github.com"));
     }

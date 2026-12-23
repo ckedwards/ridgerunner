@@ -1,24 +1,28 @@
 # Cookie handoff extension spike
 
-Can a browser extension hand a site's session from the user's own browser to the browser
-pane? Conditional Access refuses a sign-in in Ladybird (AADSTS53000) but lets one in the
-user's browser through. The extension would copy the session that comes out, in Firefox and in
-Chromium browsers (Chrome, Edge, Brave), but not Safari. This is a feasibility probe for macOS,
-not the feature, and it isn't in `docs/design.md`'s list.
+Can a browser extension hand any site's session from the user's own browser to the browser
+pane? The case behind it: Entra ID's Conditional Access refuses a sign-in in Ladybird
+(AADSTS53000) but lets one in the user's browser through. A cookie handoff carries the session
+that comes out into the pane.
+
+- **Which browsers:** Firefox and the Chromium family (Chrome, Edge, Brave), not Safari.
+- **Which sites:** nothing in it is tied to a particular site; GitHub is the worked example.
+- **What it is:** a feasibility probe for macOS, not the feature. It isn't in
+  `docs/design.md`'s list.
 
 ## Where it starts
 
 - PR #64 (`experiments/entra-handoff/`): a sign-in handed to the system browser passes
   Conditional Access on the work Mac.
 - PR #65 (`experiments/github-cookie-handoff/`): copying a site's cookies from Firefox's files
-  into the pane's Ladybird profile, with the app closed, opens a work GitHub EMU pull request
-  and the work tenant's SharePoint site in the pane. Its `ladybird.rs`, `cookie.rs` and
-  `github.rs` are reused here as they were, less what went unused.
+  into the pane's Ladybird profile, with the app closed, opens sites behind the work sign-in in
+  the pane, a GitHub Enterprise Managed Users pull request among them. This spike reuses its
+  `ladybird.rs`, `cookie.rs` and `github.rs` as they were, less what went unused.
 
 Reading cookie files works for Firefox but not well beyond it, since Chrome and Edge encrypt
 theirs with a key in the Keychain. An extension gets the cookies the same way in every browser,
-through the `cookies` API, HttpOnly ones included. It also sees when a sign-in has finished, so
-nobody has to press "Done".
+through the `cookies` API, HttpOnly ones included. It can also watch a sign-in and send the
+cookies once it has finished.
 
 ## How it fits together
 
@@ -38,12 +42,14 @@ extension ⇄ native messaging (stdin/stdout) ⇄ cookie-host ⇄ local socket �
   - It can open a sign-in in a tab, watch for it to finish and close the tab.
 - **`cookie-host`** (Rust) is the native messaging host.
   - It writes the cookies into the pane's jar in place of the pane's own for that site, as
-    #65's `copy` does. That includes keeping the pane's GitHub accounts in
-    `saved_user_sessions`, after the browser's.
+    #65's `copy` does.
+  - For github.com, it keeps the pane's accounts in `saved_user_sessions` after the
+    browser's. This is the one place that knows a site, kept from #65 so the pane's personal
+    GitHub account stays in the account switcher.
   - It refuses to write while Ladybird's host (`zgx-ladybird-host`) holds the jar, going by
     `lsof`: the app is running, or its host was left behind. Any other process with the file
     open (Spotlight, a backup) gets a note, not a refusal.
-  - It backs the jar up once, before the first handoff, to
+  - It backs the jar up once, before the first handoff or `clear`, to
     `Ladybird.db.before-cookie-extension`; `cookie-host restore` puts that back.
   - It listens on a Unix socket so that a command, standing in for the app, can ask the
     extension for a handoff.
@@ -58,50 +64,37 @@ The helper's manifests name those IDs, so only this extension can start it.
 
 ### When a sign-in counts as finished
 
-The extension opens the URL it was given in a new tab. It sends the cookies, and closes the
-tab, once that tab has finished loading a page on the site that isn't a sign-in page (GitHub's
-`/sso` and `/saml/` pages, SharePoint's `/_forms/`), with the site's session cookie
-(`user_session` for github.com, `FedAuth` for SharePoint) there, **and** with some sign of a
-sign-in in that tab:
+The extension opens the address it was given in a new tab and goes by what any sign-in does,
+not by knowledge of the site:
 
-- **new session cookie:** the cookie's value differs from the one it had when the tab opened.
-  GitHub renews `user_session` as it's used, with the same value, so a set alone says
-  nothing;
-- **back on the site:** the tab was on the site, went elsewhere (Entra, whose URL the extension
-  can't see), and came back;
-- **already signed in:** the site sent the tab on from the address opened, as GitHub's `/sso`
-  does when the enterprise's sign-in is still good.
+- **back on the site from the sign-in:** the tab went to another site (the identity provider,
+  whose address the extension can't see without access to it) and came back. It sends the
+  cookies and closes the tab.
+- **sent on from the address opened:** the site redirected to another page of its own without
+  leaving, which a site does when you're signed in already. It sends and closes too.
+- **sits on the address opened:** this is either a page to click through, such as GitHub's
+  *Continue*, or a site you're signed in to already. Nothing tells those apart without knowing
+  the site.
+  - After 3 s the extension asks: a `send` badge on its button, and *Signed in: send now* in
+    its popup.
+  - If you click through instead, the tab goes to the sign-in, and the first case takes over.
 
-A site whose session cookie isn't known (not GitHub or SharePoint) finishes when the tab comes
-back to it after a page elsewhere.
+The new tab's own blank page, which may report itself loaded before the address starts
+loading, doesn't count as having left.
 
-How it got there, on the work Mac:
+So open the site's sign-in start or its home page, not a deep page. A deep page that redirects
+to a sign-in page of the site's own (`/sso?return_to=…`) would look signed in already. In the
+feature, the app takes the sign-in start from the request Ladybird was sent to the identity
+provider with (SAML's `AssertionConsumerServiceURL`, OIDC's `redirect_uri`), as #65's README
+sketches. For GitHub Enterprise Managed Users, that start is
+`https://github.com/enterprises/<slug>/sso`.
 
-1. The first version counted "back on the site" without the cookie. Firefox finished on
-   GitHub's *Continue* page and sent cookies without a session, most likely because the new
-   tab's blank page counted as "elsewhere".
-2. The second waited for the session cookie, and finished on the *Continue* page again.
-   `user_session` was there already: an EMU session outlives the enterprise's Entra sign-in,
-   and when that lapses `/sso` asks to *Continue* while `user_session` stays. A session cookie
-   being there doesn't mean signed in.
-
-The fake GitHub plays both:
-
-- its `/sso` shows a self-clicking *Continue* page even with a session, renewing the
-  session's cookie unchanged;
-- each sign-in gives a new token;
-- `/go` redirects on when there's a session.
-
-The extension waits through *Continue* with no session and with a lapsed one, and finishes at
-once when `/go` redirects.
-
-Where it should start: for GitHub EMU, `https://github.com/enterprises/<slug>/sso`; for
-SharePoint, the site's address. That is the *site's* sign-in start, not Entra's URL, as #65's
-README explains.
-
-A known gap: a personal GitHub account signed in in the browser has a `user_session` too. If
-the address opened redirects, "already signed in" would hand that one over. The log names what
-was sent, and `cookie-host pane` shows which account the pane got.
+**How it got there.** Two earlier versions knew each site's session cookie and finished when
+it was there. On the work Mac, both sent too early, on GitHub's *Continue* page. An EMU session
+(`user_session`) outlives the enterprise's Entra sign-in. When that lapses, `/sso` asks you to
+*Continue* while `user_session` stays, so a session cookie being there doesn't mean signed in.
+Another site, already signed in in the browser, loaded at the address opened, and that
+version waited forever. The rules above need no site knowledge, and cover both.
 
 ## On the work Mac
 
@@ -112,25 +105,33 @@ The run is under way; what it has shown so far:
   github.com cookies into the pane's jar. Ridgerunner had to be closed, as designed. Started
   again, **the pane opened the work pull request.** The extension carries the session as
   #65's file copy did, through the `cookies` API instead of Firefox's files.
+- **Firefox, GitHub, a watched sign-in (`ask`): it works.**
+  - `cookie-host ask` on the enterprise's `/sso` opened the tab, and the extension waited
+    through *Continue* and the Entra sign-in. Then it sent the session and closed the tab, and
+    the pane opened the work pull request.
+  - So the app's side of the design works as far as the socket: something outside the
+    browser asks, and the extension carries out the sign-in and hands the session over.
+  - Two earlier tries had sent too early (see "How it got there").
+- **Another site behind the work sign-in, already signed in in Firefox:** the tab loaded and
+  `ask` waited forever. That led to the rules above; to try again.
 - **Setup:** `cookie-host install` didn't find Firefox at first, and `install --browser firefox`
   registered it. `install` now also looks for each browser's app in `/Applications`.
-- **Firefox, GitHub, a watched sign-in (`ask`): it works.** `cookie-host ask` on the
-  enterprise's `/sso` opened the tab. The extension waited through *Continue* and the Entra
-  sign-in, then sent the session and closed the tab, and the pane opened the work pull
-  request. Two earlier tries had sent too early, on the *Continue* page; how that was fixed is
-  in "When a sign-in counts as finished". So the app's side of the design works as far as the
-  socket: something outside the browser asks, and the extension carries out the sign-in and
-  hands the session over.
-- **Still to try:** SharePoint, keeping alive, the prompts' wording, and Chrome or Edge.
+- **Still to try:** keeping alive, the prompts' wording, and Chrome or Edge.
 
 ## What it showed here
 
 Linux, Chromium 158 headless, with a throwaway `--user-data-dir` and the helper registered in it.
-A local HTTPS server played `github.com` and an Entra-like `login.example` (via
-`--host-resolver-rules`). The fake Entra page answers with a form that posts itself back to
-`/saml/consume`, which sets GitHub's cookies, as SAML does. The pane was a fixture jar holding
-a personal `user_session`.
 
+**The setup:**
+- A local HTTPS server played `github.com` and an identity provider, `login.example` (via
+  `--host-resolver-rules`).
+- The fake GitHub's `/sso` shows a *Continue* page that clicks itself after 1.5 s, with a
+  session or without, renewing the session cookie unchanged, as GitHub does.
+- The fake identity provider answers with a form that posts itself back to `/saml/consume`,
+  which sets GitHub's cookies with a new token, as SAML does.
+- The pane was a fixture jar holding a personal `user_session`.
+
+**What happened:**
 - **Reading:** all six cookies were read, all HttpOnly:
   - `user_session`;
   - `__Host-user_session_same_site`, with SameSite Strict;
@@ -140,12 +141,18 @@ a personal `user_session`.
 - **Writing:** they reached the helper over native messaging, and it wrote them with their
   flags, SameSite and expiry. `_gh_sess` went in the way Ladybird stores a session cookie.
   `saved_user_sessions` held both accounts, the EMU one first. Another site's cookie stayed put.
-- **Finished:** `cookie-host ask https://github.com/sso` opened the tab, which went to the fake
-  Entra page and came back. The extension saw it leave the site and `user_session` set, then
-  sent the cookies and closed the tab, a second after it opened. Asked again with the session
-  in place, it finished at once (already signed in).
-- **App open:** with another process holding the jar, the write was refused and the refusal
-  reached both the extension and the command.
+- **Watched sign-ins (`ask`):**
+
+  | Case | What the extension did |
+  |---|---|
+  | no session: *Continue*, then the identity provider | waited through both; finished back on the site, 2 s |
+  | a lapsed session: *Continue* shown with `user_session` there | the same |
+  | signed in, the site redirects on (`/go`) | finished at once: sent on from the address opened |
+  | signed in, the page stays at the address opened (`/home`) | asked after 3 s; *Signed in: send now* from the popup finished it |
+
+- **App open:** with Ladybird's host holding the jar, the write was refused, naming the host's
+  pid, and the refusal reached both the extension and the command. Another process holding it
+  only got a note.
 - **Coming back:** killed, the helper was started again by the extension 2 s later. A
   rebuilt helper takes over the same way.
 - **Keeping alive:** see below.
@@ -172,7 +179,7 @@ the helper's log says when (`the browser closed the port after N s`).
   native port is meant to keep the page alive. The idle timer has had quirks
   ([bug 1905504](https://bugzilla.mozilla.org/show_bug.cgi?id=1905504),
   [bug 1874406](https://bugzilla.mozilla.org/show_bug.cgi?id=1874406)). Not tried here: the
-  Mac run's step 6 measures it.
+  Mac run measures it.
 - **Fallback:** if a browser drops the port, the popup's *Heartbeat* checkbox has the helper
   send a message every 20 s, which counts as activity. Whether that's needed is part of
   the same test.
@@ -182,7 +189,7 @@ the helper's log says when (`the browser closed the port after N s`).
 ## Running it on the work Mac
 
 Rust is pinned by `rust-toolchain.toml`, and rustup installs it on the first build. SQLite is
-built in.
+built in. Ridgerunner itself needs no rebuild: nothing here changes the app.
 
 ```sh
 cd experiments/cookie-extension
@@ -201,59 +208,68 @@ cargo build --release
 | Edge | `~/Library/Application Support/Microsoft Edge/NativeMessagingHosts/` |
 | Chromium, Brave | their own, likewise |
 
-The manifest names `target/release/cookie-host` by its absolute path: rebuild in place and
-don't move it. `cookie-host uninstall` takes them away. If `install` misses a browser you use, name it: `install --browser firefox` (on the work Mac it missed Firefox at first).
+- The manifest names `target/release/cookie-host` by its absolute path: rebuild in place and
+  don't move it.
+- `cookie-host uninstall` takes the manifests away.
+- If `install` misses a browser you use, name it: `install --browser firefox`. On the work Mac
+  it missed Firefox at first.
 
 ### Load the extension
 
 - **Firefox:** `about:debugging#/runtime/this-firefox` → *Load Temporary Add-on…* → pick
-  `experiments/cookie-extension/extension/manifest.json`. It lasts until Firefox quits. Pin its
-  toolbar button from the puzzle-piece menu.
+  `experiments/cookie-extension/extension/manifest.json`.
+  - It lasts until Firefox quits, and *Reload* there picks up changed files.
+  - If it was removed in `about:addons`, close that tab before loading it again.
+  - A freshly loaded add-on has lost the sites it was allowed.
+  - Pin its toolbar button from the puzzle-piece menu.
 - **Chrome:** `chrome://extensions` → turn on *Developer mode* → *Load unpacked* → pick the
   `extension` folder. Check that the ID shown is `pgkinanpddpmpjchakblondkadccccko`.
 - **Edge:** `edge://extensions` → *Developer mode* → *Load unpacked*, likewise, with the
   same ID.
 
 Then the helper should be running: `./target/release/cookie-host status` lists one line per
-browser with the extension loaded. Its log is `~/Library/Logs/Ridgerunner/cookie-host.log`,
-which holds names, counts and times, never a cookie's value.
+browser with the extension loaded, and the popup says *Helper connected*. The helper's log is
+`~/Library/Logs/Ridgerunner/cookie-host.log`, which holds names, counts and times, never a
+cookie's value.
 
 ### The runs
 
-Do these in Firefox first (the default browser), then in Chrome or Edge.
+Do these in Firefox first (the default browser), then in Chrome or Edge. Any site behind the
+work sign-in will do; GitHub is the example, and `app.example.com` stands for another site.
 
-0. **Start the pane signed out.** #65's copy left the work GitHub and SharePoint sessions in
-   the pane's jar, and with them the pane opens both sites whatever the extension does. Quit
-   Ridgerunner, then:
+0. **Start the pane signed out.** #65's copy left work sessions in the pane's jar, and with
+   them the pane opens those sites whatever the extension does. Quit Ridgerunner, then:
    ```sh
-   ./target/release/cookie-host clear --site github.com --site <tenant>.sharepoint.com
+   ./target/release/cookie-host clear --site github.com --site app.example.com
    ```
-   That takes out only those sites' cookies (`.github.com` and `.sharepoint.com` ones
-   included), after backing the whole jar up once. Start Ridgerunner and check that the pane
-   fails as before: AADSTS53000 for the PR, the loop for SharePoint. Then quit it again. Run
-   `clear` again before each browser's turn, so each run starts from nothing.
+   - That takes out only those sites' cookies, domain ones of their parents included, after
+     backing the whole jar up once.
+   - Start Ridgerunner and check that the pane fails on them as before. Then quit it again.
+   - Run `clear` again before each browser's turn, so each run starts from nothing.
 1. **The popup:** click the extension's button. It should say *Helper connected (pid …)*,
    naming the pane profile `~/Library/Application Support/Ridgerunner/browser`.
-2. **GitHub, from a tab:** sign in to the work enterprise in the browser as usual and open the
-   work pull request. **Quit Ridgerunner** (⌘Q). Open the popup on the PR's tab:
+2. **From a tab:** sign in to the site in the browser as usual and open the page. **Quit
+   Ridgerunner** (⌘Q). Open the popup on the page's tab:
    1. Tick *Dry run*, click *Send its cookies to the pane*, and allow access when the browser
-      asks. The list should end with `read N cookies for github.com (session: user_session;
-      HttpOnly: …)` and `would write …`.
-   2. Untick *Dry run* and send again: `wrote N cookies for github.com into the pane`.
-   3. Start Ridgerunner and open the PR in the pane. Then quit Ridgerunner again.
-3. **SharePoint, from a tab:** the same on the work tenant's SharePoint site. The site is
-   `<tenant>.sharepoint.com`, and the list should show `session: FedAuth`.
-4. **A sign-in the extension watches:** with Ridgerunner quit, sign out of the site in the
-   browser, or use a site you're not signed in to in that browser. Then run:
+      asks. The list should end with `read N cookies for <site> (HttpOnly: …): <names>` and
+      `would write …`.
+   2. Untick *Dry run* and send again: `wrote N cookies for <site> into the pane`.
+   3. Start Ridgerunner and open the page in the pane. Then quit Ridgerunner again.
+3. **A sign-in the extension watches:** with Ridgerunner quit, run `ask` with the site's
+   sign-in start or home page:
    ```sh
    ./target/release/cookie-host ask 'https://github.com/enterprises/<slug>/sso'
-   ./target/release/cookie-host ask 'https://<tenant>.sharepoint.com/'
+   ./target/release/cookie-host ask 'https://app.example.com/'
    ```
-   The browser opens a tab, goes through Entra, and should close the tab by itself once back
-   on the site. The command prints what it wrote. Start Ridgerunner and open the page.
-   (`--browser firefox` or `--browser edge` picks one when several have the extension.)
-5. **The permission prompts:** note each prompt's exact wording, in both browsers (see below).
-6. **Keeping alive:** leave the browser alone for 10 minutes or more, with the popup closed and
+   - The browser opens a tab. Sign in there if asked, *Continue* included.
+   - The tab should close by itself once you're back on the site, and the command prints what
+     it wrote.
+   - If you're signed in already and the page just stays, the extension's button shows `send`
+     after 3 s: click it, then *Signed in: send now*.
+   - Start Ridgerunner and open the page.
+   - `--browser firefox` or `--browser edge` picks a browser when several have the extension.
+4. **The permission prompts:** note each prompt's exact wording, in both browsers (see below).
+5. **Keeping alive:** leave the browser alone for 10 minutes or more, with the popup closed and
    no devtools open (a toolbox keeps Firefox's event page alive). Then run
    `cookie-host status`.
    - Still listed, with a large `last message … s ago`: the port keeps the background alive.
@@ -271,9 +287,9 @@ backup.
 | Step | Good | Bad |
 |---|---|---|
 | `status` / popup | *Helper connected* | *Specified native messaging host not found* (`install` not run, or for another browser); *Access to the specified native messaging host is forbidden* (the extension's ID isn't the one the manifest names) |
-| send | `wrote N cookies`, with `user_session` (GitHub) or `FedAuth` (SharePoint) | `no session cookie` (not signed in in that cookie store, or a Firefox container: open the popup on a tab in that container); `Ridgerunner's browser pane holds its cookie jar (pid …)` (quit it, or kill a host left behind) |
+| send | `wrote N cookies` | `has no cookies for …` (not signed in in that cookie store, or a Firefox container: open the popup on a tab in that container); `Ridgerunner's browser pane holds its cookie jar (pid …)` (quit it, or kill a host left behind) |
+| `ask` | the tab closes by itself, or after *Signed in: send now*, and the command prints `Wrote …` | *no access to …* (allow the site once from the popup); the tab closes before you've signed in (say which page it was on) |
 | the page in the pane | opens signed in | sign-in page, AADSTS53000 or a loop |
-| `ask` | the tab closes by itself and the command prints `Wrote …` | the tab stays open: say which page it rests on |
 | keeping alive | still listed after 10 min | gone: the log line, per browser |
 
 Worth pasting back: the popup's list, `cookie-host status`, and the log's lines. Check them
@@ -286,9 +302,13 @@ first: they name sites and cookie names, never values.
   - `activeTab`, for the popup to see the current tab's address;
   - `storage`, for the heartbeat setting.
 - **Optional:** host access, `optional_host_permissions: ["*://*/*"]`, granted per site when
-  the popup is used on it. The popup asks for `*://*.<parent>/*`: `*://*.github.com/*`, and
-  for a SharePoint site `*://*.sharepoint.com/*`, because `rtFa` lives on `.sharepoint.com`.
-  That covers every tenant's host, though only the asked site's cookies are sent.
+  the popup is used on it.
+  - The popup asks for `*://*.<parent>/*`: `*://*.github.com/*` for github.com, and
+    `*://*.example.com/*` for `app.example.com`. A sign-in may leave a cookie on the parent
+    domain, and reading it needs access there.
+  - That covers the parent's other hosts too, though only the asked site's cookies are sent.
+  - Without the public suffix list, the parent is a guess: a host of three labels or more
+    loses its first one.
 - **Expected wording, to be confirmed on the Mac:**
   - **Chrome/Edge:** an unpacked extension installs without a prompt; its details page lists
     *Communicate with cooperating native applications*. Access to a site prompts with
@@ -336,10 +356,10 @@ Not built: setting cookies in the running pane needs a change to the Ladybird ho
 (`crates/browser/engine/host/main.cpp`), and building the host means building Ladybird. It
 would go like this, with the pieces above unchanged.
 
-1. **The app notices the sign-in:** it watches `FromHost::Url` for an Entra URL
-   (`experiments/entra-handoff/src/detect.rs`), stops the page, and takes the site's sign-in
-   start from the request (SAML's `AssertionConsumerServiceURL`, OIDC's `redirect_uri`), as
-   #65's README sketches.
+1. **The app notices the sign-in:** it watches `FromHost::Url` for an identity provider's URL
+   (Entra's, `experiments/entra-handoff/src/detect.rs`), stops the page, and takes the site's
+   sign-in start from the request (SAML's `AssertionConsumerServiceURL`, OIDC's
+   `redirect_uri`), as #65's README sketches.
 2. **The app asks the extension, through the helper:** it connects to the helper's socket and
    sends what `cookie-host ask` sends, `{"type":"ask","url":…,"sites":[…]}`.
    - The difference: the helper answers with the cookies themselves, rather than writing the
@@ -351,6 +371,8 @@ would go like this, with the pieces above unchanged.
      `status` does.
    - If no helper is running, no browser has the extension, and the app falls back to opening
      the URL in the default browser, with #65's file copy for Firefox.
+   - When the tab stays at the address opened, the app, not the extension's badge, would be
+     the natural place to ask "signed in?": a bar over the pane's page.
 3. **The app gives them to the pane:** a new message, `ToHost::SetCookies = 30`, carries the
    site's URL and one `Set-Cookie` line per cookie in `protocol.rs`'s encoding (a `u32` count,
    then strings). It goes to no view in particular, as `ColorScheme` does. The app writes each
@@ -373,8 +395,8 @@ would go like this, with the pieces above unchanged.
    The host would answer a `GetCookie` for it, as `Evaluate` answers with `Evaluated`. The
    alternative, letting the browser's account list replace the pane's, loses the pane's
    personal account from the switcher.
-5. **Renewals** would then be cheap: the extension forwards changes to the site's session
-   cookies (`cookies.onChanged`), and the app sets them the same way.
+5. **Renewals** would then be cheap: the extension forwards changes to the site's cookies
+   (`cookies.onChanged`), and the app sets them the same way.
 
 ## Another use, later
 
@@ -387,12 +409,12 @@ part of this spike.
 
 ## Left open
 
-- The rest of the Mac run: SharePoint, keeping alive, the prompts, Chrome or Edge.
-- Renewals: the extension could forward later changes of a site's session cookies
+- The rest of the Mac run: the already-signed-in site again, keeping alive, the prompts,
+  Chrome or Edge.
+- Renewals: the extension could forward later changes of a site's cookies
   (`cookies.onChanged`) to keep the pane's session fresh. That only makes sense with the live
   path, since the jar can't be written while the app runs. Not built.
 - Firefox containers: the popup sends from the current tab's container, which is untested.
   `ask` uses the default store.
 - Chrome's device-bound session credentials (DBSC): a session bound to a key in Chrome would
-  not work when copied. Neither GitHub nor SharePoint was seen using it in #65's run, but that
-  run read Firefox.
+  not work when copied. #65's run saw none, but it read Firefox.
