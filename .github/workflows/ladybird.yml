@@ -24,26 +24,68 @@
 #
 # They're saved even when the build fails, and restored from the newest entry
 # when there's no exact one.
+#
+# Each platform's job is a required check on master, so it runs on every pull
+# request: one that changes neither the engine nor this file passes it at once,
+# on a Linux runner, without pulling or building anything. A skipped job won't
+# do for that, as a matrix job skipped by its `if:` reports one check under the
+# unexpanded name rather than one for each platform. A push to master runs it
+# only for such a change, and a workflow that calls it, as release.yml does,
+# always gets the install, whatever its pull request changed.
 name: Ladybird
 
 on:
   pull_request:
-    paths:
-      - crates/browser/engine/**
-      - .github/workflows/ladybird.yml
   push:
     branches: [master]
     paths:
       - crates/browser/engine/**
       - .github/workflows/ladybird.yml
   workflow_call:
+    inputs:
+      always:
+        description: Get the install whatever the pull request changed
+        type: boolean
+        default: true
 
 permissions:
   contents: read
 
 jobs:
+  # whether this run needs the install: a pull request only when it changes
+  # the engine or this file, as its merge with master's tip shows
+  changes:
+    name: Engine changes
+    runs-on: ubuntu-24.04
+    outputs:
+      build: ${{ steps.diff.outputs.build }}
+    steps:
+      - uses: actions/checkout@v7.0.1
+        if: github.event_name == 'pull_request' && !inputs.always
+        with:
+          fetch-depth: 2
+      - name: Compare with the base
+        id: diff
+        env:
+          SCOPED: ${{ github.event_name == 'pull_request' && !inputs.always }}
+        run: |
+          if [ "$SCOPED" != true ]; then
+            echo "build=true" >>"$GITHUB_OUTPUT"
+          elif git diff --name-only HEAD^1 HEAD \
+            | grep -qE '^(crates/browser/engine/|\.github/workflows/ladybird\.yml$)'; then
+            echo "The engine changed: getting the install"
+            echo "build=true" >>"$GITHUB_OUTPUT"
+          else
+            echo "The engine didn't change: nothing to build"
+            echo "build=false" >>"$GITHUB_OUTPUT"
+          fi
+
   build:
     name: Ladybird (${{ matrix.platform }})
+    needs: changes
+    # runs even when `changes` fails, and builds then: only its plain answer
+    # that nothing changed skips the build
+    if: ${{ !cancelled() }}
     strategy:
       fail-fast: false
       matrix:
@@ -55,7 +97,7 @@ jobs:
           # Ladybird needs Xcode 26
           - platform: macos-aarch64
             os: macos-26
-    runs-on: ${{ matrix.os }}
+    runs-on: ${{ needs.changes.outputs.build == 'false' && 'ubuntu-24.04' || matrix.os }}
     timeout-minutes: 330
     permissions:
       contents: read
@@ -68,10 +110,18 @@ jobs:
       CCACHE_DIR: ${{ github.workspace }}-ccache
       # each platform's entry stays within the repository's 10 GB of caches
       CCACHE_MAXSIZE: 2500M
+      BUILD: ${{ needs.changes.outputs.build != 'false' }}
+    # every step but the first runs only when BUILD is true
     steps:
+      - name: Skip the build
+        if: env.BUILD != 'true'
+        run: echo "This pull request changes neither the engine nor ladybird.yml"
       - uses: actions/checkout@v7.0.1
+        if: env.BUILD == 'true'
       - uses: oras-project/setup-oras@v2.0.5
+        if: env.BUILD == 'true'
       - name: Name the install
+        if: env.BUILD == 'true'
         id: install
         run: |
           name=$(python3 crates/browser/engine/ladybird/build.py --print-install-name)
@@ -81,12 +131,14 @@ jobs:
           owner=$(echo "$GITHUB_REPOSITORY_OWNER" | tr '[:upper:]' '[:lower:]')
           echo "ref=ghcr.io/$owner/ridgerunner-ladybird:${{ matrix.platform }}-$name" >>"$GITHUB_OUTPUT"
       - name: Sign in to the registry
+        if: env.BUILD == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
         run: echo "$GH_TOKEN" | oras login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
       # accepted only as master's run of this workflow attested it, for this
       # platform's archive, holding this install
       - name: Pull the install
+        if: env.BUILD == 'true'
         id: cached
         env:
           REF: ${{ steps.install.outputs.ref }}
@@ -120,12 +172,12 @@ jobs:
           rm -f "$ARCHIVE"
       # Ladybird's build needs room the Linux runners don't leave free
       - name: Make room
-        if: steps.cached.outputs.cache-hit != 'true' && runner.os == 'Linux'
+        if: env.BUILD == 'true' && steps.cached.outputs.cache-hit != 'true' && runner.os == 'Linux'
         run: sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /usr/local/.ghcup /opt/hostedtoolcache/CodeQL
       # As Ladybird's build instructions list them, less Qt, with clang 22
       # from LLVM's repository for C++23
       - name: Install build tools (Linux)
-        if: steps.cached.outputs.cache-hit != 'true' && runner.os == 'Linux'
+        if: env.BUILD == 'true' && steps.cached.outputs.cache-hit != 'true' && runner.os == 'Linux'
         run: |
           sudo wget -qO /usr/share/keyrings/llvm-snapshot.gpg.key https://apt.llvm.org/llvm-snapshot.gpg.key
           echo "deb [signed-by=/usr/share/keyrings/llvm-snapshot.gpg.key] https://apt.llvm.org/noble/ llvm-toolchain-noble-22 main" \
@@ -139,12 +191,12 @@ jobs:
           echo "CC=clang-22" >>"$GITHUB_ENV"
           echo "CXX=clang++-22" >>"$GITHUB_ENV"
       - name: Install build tools (macOS)
-        if: steps.cached.outputs.cache-hit != 'true' && runner.os == 'macOS'
+        if: env.BUILD == 'true' && steps.cached.outputs.cache-hit != 'true' && runner.os == 'macOS'
         run: |
           brew install autoconf autoconf-archive automake ccache libtool nasm ninja pkg-config
           xcodebuild -version
       - name: Restore vcpkg's ports
-        if: steps.cached.outputs.cache-hit != 'true'
+        if: env.BUILD == 'true' && steps.cached.outputs.cache-hit != 'true'
         uses: actions/cache/restore@v6.1.0
         with:
           path: ${{ env.VCPKG_DEFAULT_BINARY_CACHE }}
@@ -153,7 +205,7 @@ jobs:
             vcpkg-${{ matrix.platform }}-${{ steps.install.outputs.release }}-
             vcpkg-${{ matrix.platform }}-
       - name: Restore ccache
-        if: steps.cached.outputs.cache-hit != 'true'
+        if: env.BUILD == 'true' && steps.cached.outputs.cache-hit != 'true'
         uses: actions/cache/restore@v6.1.0
         with:
           path: ${{ env.CCACHE_DIR }}
@@ -162,25 +214,25 @@ jobs:
             ccache-${{ matrix.platform }}-${{ steps.install.outputs.release }}-
             ccache-${{ matrix.platform }}-
       - name: Build
-        if: steps.cached.outputs.cache-hit != 'true'
+        if: env.BUILD == 'true' && steps.cached.outputs.cache-hit != 'true'
         run: |
           mkdir -p "$VCPKG_DEFAULT_BINARY_CACHE"
           ccache --zero-stats
           python3 crates/browser/engine/ladybird/build.py --build
       - name: ccache's hits
-        if: always() && steps.cached.outputs.cache-hit != 'true'
+        if: always() && env.BUILD == 'true' && steps.cached.outputs.cache-hit != 'true'
         run: ccache --show-stats
       # kept even when the build fails, as the ports are much of its time;
       # an entry can't be overwritten, so each run that built saves its own,
       # and the oldest go first when the repository's caches are full
       - name: Keep vcpkg's ports
-        if: always() && steps.cached.outputs.cache-hit != 'true'
+        if: always() && env.BUILD == 'true' && steps.cached.outputs.cache-hit != 'true'
         uses: actions/cache/save@v6.1.0
         with:
           path: ${{ env.VCPKG_DEFAULT_BINARY_CACHE }}
           key: vcpkg-${{ matrix.platform }}-${{ steps.install.outputs.release }}-${{ github.run_id }}-${{ github.run_attempt }}
       - name: Keep ccache
-        if: always() && steps.cached.outputs.cache-hit != 'true'
+        if: always() && env.BUILD == 'true' && steps.cached.outputs.cache-hit != 'true'
         uses: actions/cache/save@v6.1.0
         with:
           path: ${{ env.CCACHE_DIR }}
@@ -188,12 +240,12 @@ jobs:
 
       # a tarball keeps the install's symlinks and modes, which an artifact doesn't
       - name: Pack the install
-        if: steps.cached.outputs.cache-hit != 'true'
+        if: env.BUILD == 'true' && steps.cached.outputs.cache-hit != 'true'
         run: tar -C "$ZGX_LADYBIRD_CACHE" -czf "ladybird-${{ matrix.platform }}.tar.gz" "${{ steps.install.outputs.name }}"
       # only from master: what's pulled is checked for this
       - name: Push the install
         if: >-
-          steps.cached.outputs.cache-hit != 'true' &&
+          env.BUILD == 'true' && steps.cached.outputs.cache-hit != 'true' &&
           github.event_name == 'push' && github.ref == 'refs/heads/master'
         env:
           REF: ${{ steps.install.outputs.ref }}
@@ -206,12 +258,13 @@ jobs:
             "ladybird-${{ matrix.platform }}.tar.gz:application/gzip"
       - name: Attest the install
         if: >-
-          steps.cached.outputs.cache-hit != 'true' &&
+          env.BUILD == 'true' && steps.cached.outputs.cache-hit != 'true' &&
           github.event_name == 'push' && github.ref == 'refs/heads/master'
         uses: actions/attest-build-provenance@v4.2.2
         with:
           subject-path: ladybird-${{ matrix.platform }}.tar.gz
       - uses: actions/upload-artifact@v7.0.2
+        if: env.BUILD == 'true'
         with:
           name: ladybird-${{ matrix.platform }}
           path: ladybird-${{ matrix.platform }}.tar.gz
