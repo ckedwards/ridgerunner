@@ -6,8 +6,9 @@
 //! "The look".
 
 use gpui::{
-    AnyView, App, Div, ElementId, IntoElement, Pixels, Render, SharedString, Stateful, Styled,
-    Window, canvas, div, prelude::*, px,
+    AnyElement, AnyView, App, AvailableSpace, Bounds, Div, Element, ElementId, GlobalElementId,
+    InspectorElementId, IntoElement, LayoutId, Pixels, Render, SharedString, Stateful, Style,
+    Styled, Window, canvas, div, prelude::*, px,
 };
 use gpui_kit::component::tooltip::Tooltip;
 use std::{cell::Cell, rc::Rc};
@@ -75,6 +76,97 @@ impl Clipped {
     /// and hover. It shows nothing while the text fits.
     pub fn tooltip(&self) -> impl Fn(&mut Window, &mut App) -> AnyView + 'static {
         tooltip_of(vec![self.clone()])
+    }
+}
+
+impl Clipped {
+    /// The text, which in a narrow row shortens down to `least` wide before
+    /// what's beside it gives way, and otherwise takes its whole width. Its
+    /// tooltip goes on the row, as for `text`. `text` in a `min_w` box can't
+    /// do that: toward the least width of the row it's in, it counts as its
+    /// whole text, so the row can't shrink; and a row with its overflow
+    /// hidden, which can, squeezes past what's beside it and cuts it off.
+    pub fn shortening(&self, least: Pixels) -> Shortening {
+        Shortening {
+            text: self.clone(),
+            least,
+            shown: None,
+        }
+    }
+}
+
+/// A `Clipped` that counts as `least` wide, or its own width when that's
+/// less, toward its row's least width, and as its whole width otherwise.
+pub struct Shortening {
+    text: Clipped,
+    least: Pixels,
+    /// The text, laid out in the width the row gave it.
+    shown: Option<AnyElement>,
+}
+
+impl Element for Shortening {
+    type RequestLayoutState = ();
+    type PrepaintState = ();
+
+    fn id(&self) -> Option<ElementId> {
+        None
+    }
+
+    fn source_location(&self) -> Option<&'static std::panic::Location<'static>> {
+        None
+    }
+
+    fn request_layout(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        window: &mut Window,
+        _: &mut App,
+    ) -> (LayoutId, ()) {
+        let whole = px(text_width(&self.text.shown, window));
+        let height = window.text_style().line_height_in_pixels(window.rem_size());
+        // Short text never stretches to `least`.
+        let least = self.least.min(whole);
+        let mut layout = Style::default();
+        layout.min_size.width = least.into();
+        let id = window.request_measured_layout(layout, move |known, space, _, _| {
+            let width = match space.width {
+                AvailableSpace::MinContent => least,
+                _ => whole,
+            };
+            gpui::size(known.width.unwrap_or(width), known.height.unwrap_or(height))
+        });
+        (id, ())
+    }
+
+    fn prepaint(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        bounds: Bounds<Pixels>,
+        _: &mut (),
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        let mut shown = self.text.text().w(bounds.size.width).into_any_element();
+        shown.layout_as_root(bounds.size.map(Into::into), window, cx);
+        shown.prepaint_at(bounds.origin, window, cx);
+        self.shown = Some(shown);
+    }
+
+    fn paint(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        _: Bounds<Pixels>,
+        _: &mut (),
+        _: &mut (),
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        if let Some(shown) = &mut self.shown {
+            shown.paint(window, cx);
+        }
     }
 }
 
@@ -254,6 +346,32 @@ mod tests {
         };
         assert_eq!(built(&own, window), TypeId::of::<Nothing>());
         assert_eq!(built(&narrow, window), TypeId::of::<Tooltip>());
+    }
+
+    /// Shortening text in a row too narrow for it, and in one wide enough.
+    struct Rows([Clipped; 2]);
+
+    impl Render for Rows {
+        fn render(&mut self, _: &mut Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
+            let [narrow, wide] = &self.0;
+            let row = |w: f32| div().w(px(w)).h(px(20.)).flex().text_size(px(12.5));
+            div()
+                .flex()
+                .flex_col()
+                .child(row(120.).child(narrow.shortening(px(40.))))
+                .child(row(800.).child(wide.shortening(px(40.))))
+        }
+    }
+
+    #[gpui::test]
+    fn shortened_text_is_cut_only_where_it_shortens(cx: &mut gpui::TestAppContext) {
+        let texts = [LONG, LONG].map(Clipped::new);
+        let shown = texts.clone();
+        let (_, cx) = cx.add_window_view(|_, _| Rows(shown));
+        cx.run_until_parked();
+        let [narrow, wide] = texts;
+        assert!(narrow.cut.get(), "a row too narrow");
+        assert!(!wide.cut.get(), "a row wide enough");
     }
 
     #[test]

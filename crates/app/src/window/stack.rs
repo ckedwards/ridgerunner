@@ -437,10 +437,6 @@ impl Root {
                 .my(px(6.))
                 .mx(px(4.))
                 .px(px(10.))
-                // In a narrow window the chip gives way before the tabs:
-                // its branch shortens first.
-                .min_w(px(90.))
-                .overflow_hidden()
                 .rounded(px(7.))
                 .border_1()
                 .border_color(if open { t.faint } else { t.border })
@@ -460,7 +456,9 @@ impl Root {
                 .when(alert, |d| {
                     d.child(div().flex_none().text_color(t.input).child("⚠"))
                 })
-                .child(branch.text().min_w(px(40.)))
+                // It hugs what it shows; in a narrow window the branch
+                // shortens, and the rest stays whole.
+                .child(branch.shortening(px(40.)))
                 .children(stack.map(|s| {
                     (div().flex_none().text_color(t.muted)).child(format!(
                         "{}/{}",
@@ -1032,6 +1030,82 @@ mod tests {
         cx.simulate_resize(size(px(300.), px(500.)));
         let (_, panel) = placed(cx);
         assert_eq!(panel.left(), px(8.));
+    }
+
+    /// The tab row in short: tabs that scroll, the chip with its branch,
+    /// and the ⋯.
+    struct ChipRow(&'static str);
+
+    impl Render for ChipRow {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let tabs = div().flex_none().w(px(600.));
+            let chip = div()
+                .debug_selector(|| "chip".into())
+                .flex()
+                .items_center()
+                .gap(px(7.))
+                .mx(px(4.))
+                .px(px(10.))
+                .border_1()
+                .child(Clipped::new(self.0).shortening(px(40.)))
+                .child(div().flex_none().child("2/3"))
+                .child(
+                    div()
+                        .debug_selector(|| "caret".into())
+                        .flex_none()
+                        .child("▾"),
+                );
+            div().size_full().child(
+                div()
+                    .h(px(32.))
+                    .flex()
+                    .child(div().min_w_0().flex().child(tabs))
+                    .child(div().flex_1())
+                    .child(chip)
+                    .child(div().flex_none().w(px(30.))),
+            )
+        }
+    }
+
+    /// The chip's width, and the room after its ▾ inside it.
+    fn chip_at(branch: &'static str, width: f32, cx: &mut gpui::TestAppContext) -> (f32, f32) {
+        let (_, cx) = cx.add_window_view(|_, _| ChipRow(branch));
+        cx.simulate_resize(size(px(width), px(400.)));
+        cx.run_until_parked();
+        let chip = cx.debug_bounds("chip").unwrap();
+        let caret = cx.debug_bounds("caret").unwrap();
+        (
+            f32::from(chip.size.width),
+            f32::from(chip.right() - caret.right()),
+        )
+    }
+
+    #[gpui::test]
+    fn the_chip_hugs_its_branch_and_keeps_its_caret(cx: &mut gpui::TestAppContext) {
+        // Its padding and border, and nothing more.
+        const AFTER: f32 = 11.;
+        let long = "a-long-branch-name-that-goes-on-and-on-past-the-tabs";
+
+        for short in ["master", "a"] {
+            let (_, after) = chip_at(short, 1200., cx);
+            assert_eq!(after, AFTER, "{short}");
+        }
+        // A branch shorter than its least takes only its own room.
+        let letter = chip_at("a", 1200., cx).0 - chip_at("", 1200., cx).0;
+        assert!(letter > 0. && letter < 20., "{letter}");
+        let (whole, after) = chip_at(long, 1200., cx);
+        assert_eq!(after, AFTER);
+
+        // A narrow window shortens the branch, and the ▾ stays.
+        let (narrow, after) = chip_at(long, 300., cx);
+        assert!(narrow < whole, "{narrow} < {whole}");
+        assert_eq!(after, AFTER);
+
+        // Down to the branch's least, and no further.
+        let (least, after) = chip_at(long, 150., cx);
+        assert!(least < narrow, "{least} < {narrow}");
+        assert_eq!(after, AFTER);
+        assert_eq!(chip_at(long, 100., cx).0, least);
     }
 
     #[test]
