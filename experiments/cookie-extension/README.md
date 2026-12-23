@@ -40,8 +40,9 @@ extension ⇄ native messaging (stdin/stdout) ⇄ cookie-host ⇄ local socket �
   - It writes the cookies into the pane's jar in place of the pane's own for that site, as
     #65's `copy` does. That includes keeping the pane's GitHub accounts in
     `saved_user_sessions`, after the browser's.
-  - It refuses to write while another process holds the jar (the app running), going by
-    `lsof`.
+  - It refuses to write while Ladybird's host (`zgx-ladybird-host`) holds the jar, going by
+    `lsof`: the app is running, or its host was left behind. Any other process with the file
+    open (Spotlight, a backup) gets a note, not a refusal.
   - It backs the jar up once, before the first handoff, to
     `Ladybird.db.before-cookie-extension`; `cookie-host restore` puts that back.
   - It listens on a Unix socket so that a command, standing in for the app, can ask the
@@ -222,7 +223,7 @@ backup.
 | Step | Good | Bad |
 |---|---|---|
 | `status` / popup | *Helper connected* | *Specified native messaging host not found* (`install` not run, or for another browser); *Access to the specified native messaging host is forbidden* (the extension's ID isn't the one the manifest names) |
-| send | `wrote N cookies`, with `user_session` (GitHub) or `FedAuth, rtFa` (SharePoint) | `no session cookie` (not signed in in that cookie store, or a Firefox container: open the popup on a tab in that container); `Ridgerunner is running` |
+| send | `wrote N cookies`, with `user_session` (GitHub) or `FedAuth, rtFa` (SharePoint) | `no session cookie` (not signed in in that cookie store, or a Firefox container: open the popup on a tab in that container); `Ridgerunner's browser pane holds its cookie jar (pid …)` (quit it, or kill a host left behind) |
 | the page in the pane | opens signed in | sign-in page, AADSTS53000 or a loop |
 | `ask` | the tab closes by itself and the command prints `Wrote …` | the tab stays open: say which page it rests on |
 | keeping alive | still listed after 10 min | gone: the log line, per browser |

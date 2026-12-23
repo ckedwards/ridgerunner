@@ -83,6 +83,8 @@ pub struct Outcome {
     pub backup_made: bool,
     /// For github.com: the accounts the switcher holds after the merge.
     pub github_accounts: Option<usize>,
+    /// Other processes that had the jar open, which didn't stop the write.
+    pub notes: Vec<String>,
 }
 
 /// The name of the one backup kept: the jar as it was before the first
@@ -117,16 +119,11 @@ pub fn write(
 
     let db = ladybird::database(profile);
     let mut conn = ladybird::open(&db)?;
-    if o.check_closed
-        && !o.dry_run
-        && let Some(holders) = ladybird::holders(&db)
-        && !holders.is_empty()
-    {
-        return Err(format!(
-            "Ridgerunner is running ({} holds its cookie jar): quit it, then send again",
-            holders.join(", ")
-        ));
-    }
+    let notes = if o.check_closed && !o.dry_run {
+        ladybird::check_closed(&db)?
+    } else {
+        Vec::new()
+    };
     let existing = ladybird::cookies(&conn)?;
     let remove = for_sites(&existing, sites);
 
@@ -155,6 +152,7 @@ pub fn write(
         backup: backup.clone(),
         backup_made: false,
         github_accounts,
+        notes,
     };
     if o.dry_run {
         return Ok(outcome);
@@ -177,14 +175,10 @@ pub fn clear(profile: &Path, sites: &[String], check_closed: bool) -> Result<Vec
     }
     let db = ladybird::database(profile);
     let mut conn = ladybird::open(&db)?;
-    if check_closed
-        && let Some(holders) = ladybird::holders(&db)
-        && !holders.is_empty()
-    {
-        return Err(format!(
-            "Ridgerunner is running ({} holds its cookie jar): quit it first",
-            holders.join(", ")
-        ));
+    if check_closed {
+        for note in ladybird::check_closed(&db)? {
+            eprintln!("note: {note}");
+        }
     }
     let existing = ladybird::cookies(&conn)?;
     let remove = for_sites(&existing, sites);

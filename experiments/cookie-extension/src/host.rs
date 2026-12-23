@@ -295,6 +295,9 @@ impl Host {
         let result = pane_profile().and_then(|p| handoff::write(&p, &sites, cookies, &options));
         match result {
             Ok(out) => {
+                for note in &out.notes {
+                    log.line(&format!("note: {note}"));
+                }
                 log.line(&format!(
                     "{} {} cookies for {} from {} (store {}): {}; replaced {} of the pane's{}",
                     if options.dry_run {

@@ -168,31 +168,91 @@ pub fn restore(backup: &Path, db: &Path) -> Result<(), String> {
     Ok(())
 }
 
-/// The other processes that hold the database open, as `lsof` lists them:
-/// Ladybird's while the app runs. This process is left out, as it has the
-/// database open itself by the time it asks. None if `lsof` isn't there.
-pub fn holders(db: &Path) -> Option<Vec<String>> {
+/// A process that holds the database open, as `lsof` and `ps` show it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Holder {
+    pub pid: String,
+    pub name: String,
+    /// Its full command line, from `ps`; the name if `ps` can't say.
+    pub command: String,
+}
+
+impl Holder {
+    /// Ladybird's host: the app's browser pane, which reads the jar at its
+    /// start and writes it back on a timer. Nothing else does.
+    pub fn is_pane(&self) -> bool {
+        self.name.starts_with("zgx-ladybird") || self.command.contains("zgx-ladybird-host")
+    }
+}
+
+/// The other processes that hold the database open, as `lsof` lists them.
+/// This process is left out, as it has the database open itself by the time
+/// it asks. None if `lsof` isn't there.
+pub fn holders(db: &Path) -> Option<Vec<Holder>> {
     let out = std::process::Command::new("lsof")
         .args(["-F", "pc", "--"])
         .arg(db)
         .output()
         .ok()?;
     // lsof exits 1 when nothing holds the file.
-    let text = String::from_utf8_lossy(&out.stdout);
-    let own = std::process::id().to_string();
-    let mut names = Vec::new();
+    Some(parse_lsof(
+        &String::from_utf8_lossy(&out.stdout),
+        &std::process::id().to_string(),
+    ))
+}
+
+fn parse_lsof(text: &str, own: &str) -> Vec<Holder> {
+    let mut found: Vec<Holder> = Vec::new();
     let mut pid = String::new();
     for line in text.lines() {
         if let Some(p) = line.strip_prefix('p') {
             pid = p.to_string();
         } else if let Some(c) = line.strip_prefix('c')
             && pid != own
-            && !names.iter().any(|n| n == c)
+            && !found.iter().any(|h| h.pid == pid)
         {
-            names.push(c.to_string());
+            let command = std::process::Command::new("ps")
+                .args(["-o", "command=", "-p", &pid])
+                .output()
+                .ok()
+                .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+                .filter(|c| !c.is_empty())
+                .unwrap_or_else(|| c.to_string());
+            found.push(Holder {
+                pid: pid.clone(),
+                name: c.to_string(),
+                command,
+            });
         }
     }
-    Some(names)
+    found
+}
+
+/// Refuses while the pane's Ladybird host holds the jar, naming it. Any other
+/// holder (Spotlight, a backup, a helper writing) doesn't stop a write, as
+/// SQLite's locks keep the file whole; it comes back as a note.
+pub fn check_closed(db: &Path) -> Result<Vec<String>, String> {
+    let Some(holders) = holders(db) else {
+        return Ok(vec![
+            "no lsof to check that Ridgerunner is closed: make sure it is".into(),
+        ]);
+    };
+    if let Some(pane) = holders.iter().find(|h| h.is_pane()) {
+        return Err(format!(
+            "Ridgerunner's browser pane holds its cookie jar (pid {}: {}). Quit Ridgerunner; if \
+             it isn't running, that process was left behind: kill {}",
+            pane.pid, pane.command, pane.pid
+        ));
+    }
+    Ok(holders
+        .iter()
+        .map(|h| {
+            format!(
+                "also open in pid {} ({}), which isn't the pane",
+                h.pid, h.command
+            )
+        })
+        .collect())
 }
 
 #[cfg(test)]
@@ -281,6 +341,28 @@ pub mod tests {
         restore(&saved, &db).unwrap();
         let conn = open(&db).unwrap();
         assert_eq!(cookies(&conn).unwrap(), vec![personal]);
+    }
+
+    #[test]
+    fn only_ladybirds_host_counts_as_the_app() {
+        let text = "p11\nczgx-ladybird-ho\nf5\np22\ncmds_stores\np33\nccookie-host\n";
+        let found = parse_lsof(text, "33");
+        let names: Vec<&str> = found.iter().map(|h| h.name.as_str()).collect();
+        assert_eq!(
+            names,
+            ["zgx-ladybird-ho", "mds_stores"],
+            "its own pid left out"
+        );
+        assert!(
+            found[0].is_pane(),
+            "lsof cuts names short; the prefix is enough"
+        );
+        let spotlight = Holder {
+            pid: "22".into(),
+            name: "mds_stores".into(),
+            command: "/System/Library/.../mds_stores".into(),
+        };
+        assert!(!spotlight.is_pane());
     }
 
     #[test]

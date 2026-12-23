@@ -356,13 +356,8 @@ fn restore(o: &Options) -> Result<(), String> {
         [b] => PathBuf::from(b),
         _ => return Err("restore takes at most one backup".into()),
     };
-    if let Some(holders) = ladybird::holders(&db)
-        && !holders.is_empty()
-    {
-        return Err(format!(
-            "{} holds the jar: quit Ridgerunner first",
-            holders.join(", ")
-        ));
+    for note in ladybird::check_closed(&db)? {
+        eprintln!("note: {note}");
     }
     ladybird::restore(&backup, &db)?;
     println!("Put {} back as {}", backup.display(), db.display());
