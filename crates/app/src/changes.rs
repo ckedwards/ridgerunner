@@ -1308,7 +1308,7 @@ impl Render for ChangesView {
             .relative()
             .border_t_1()
             .when(both, |d| {
-                d.child(split::handle("open-edge", OpenEdge, false, &t).top(px(-3.)))
+                d.child(split::handle("open-edge", OpenEdge, false, &t, window, cx).top(px(-3.)))
             });
         let open_list = div()
             .id("open-files")
@@ -1371,7 +1371,7 @@ impl Render for ChangesView {
                     .child(Scrollbar::vertical(&self.open_scroll).id("open-files-scrollbar"))
             })
             // Last, so it's over the rows.
-            .child(split::handle("tree-edge", TreeEdge, true, &t).right_0());
+            .child(split::handle("tree-edge", TreeEdge, true, &t, window, cx).right_0());
         div()
             .id("changes")
             .size_full()
