@@ -310,11 +310,17 @@ pub fn user_files() -> Vec<(String, String)> {
 }
 
 pub fn user_dir() -> Option<PathBuf> {
+    Some(config_dir()?.join("repos"))
+}
+
+/// The user's own files for the app: `$XDG_CONFIG_HOME/ridgerunner/`, or
+/// `~/.config/ridgerunner/`.
+pub fn config_dir() -> Option<PathBuf> {
     let config = std::env::var_os("XDG_CONFIG_HOME")
         .map(PathBuf::from)
         .filter(|p| p.is_absolute())
         .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config")))?;
-    Some(config.join("ridgerunner/repos"))
+    Some(config.join("ridgerunner"))
 }
 
 /// The list for a worktree: the repository's commands, then the user's from

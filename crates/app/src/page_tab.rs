@@ -119,6 +119,7 @@ impl PageTab {
                     this.handoff_page_changed(cx);
                 }
                 PageEvent::SignIn(plan) => this.sign_in(plan.clone(), false, cx),
+                PageEvent::NotFound => this.offer_handoff(cx),
                 PageEvent::NewWindow(_) => {}
             }),
             // The agent's own page has a profile of its own, with no

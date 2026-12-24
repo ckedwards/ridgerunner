@@ -1,7 +1,8 @@
 //! The cookie handoff's setting and setup: the Ridgerunner extension's files
 //! and its helper, put where they outlive an update and registered with the
 //! browsers while it's on; which browsers have the extension connected; and
-//! the cookies the extension sends, as lines for the pane's jar. A page tab
+//! the cookies the extension sends, as lines for the pane's jar; and where
+//! the browser starts a sign-in, from the user's own file. A page tab
 //! runs each handoff (`page_tab::strip`). See "Cookie handoff" in
 //! `docs/design.md`.
 
@@ -21,8 +22,8 @@ impl Global for Enabled {}
 
 /// The extension's folder and the helper as the app carries them:
 /// `RIDGERUNNER_EXTENSION_DIR` (scripts/install-from-source.sh sets it), the
-/// release it runs from, or, built from source, the crate's folder and the
-/// helper built beside the app.
+/// release it runs from, or, built from source, the repository's
+/// `extensions/browser/` and the helper built beside the app.
 fn shipped() -> Result<(PathBuf, PathBuf), String> {
     let carried = std::env::var_os("RIDGERUNNER_EXTENSION_DIR")
         .filter(|d| !d.is_empty())
@@ -164,9 +165,89 @@ pub fn lines(
     cookies.iter().map(|c| c.set_cookie(site)).collect()
 }
 
+/// The user's file of sign-in starts, `cookie-handoff.yaml` beside the
+/// files of commands: for pages whose sign-in request doesn't name one, the
+/// page a browser signs in from, by the start of the pages' address.
+///
+/// ```yaml
+/// starts:
+///   https://github.com/contoso-emu/: https://github.com/enterprises/contoso/sso
+/// ```
+pub const STARTS: &str = "cookie-handoff.yaml";
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Starts {
+    #[serde(default)]
+    starts: std::collections::BTreeMap<String, String>,
+}
+
+/// Where the browser starts the sign-in for `wanted`, from the user's file:
+/// None with no file or no address in it that `wanted` starts with. Blocks
+/// on the file system.
+pub fn start_for(wanted: &str) -> Result<Option<String>, String> {
+    let Some(path) = crate::commands::config_dir().map(|d| d.join(STARTS)) else {
+        return Ok(None);
+    };
+    match std::fs::read_to_string(&path) {
+        Ok(text) => start_in(&text, wanted).map_err(|e| format!("{}: {e}", path.display())),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(format!("{}: {e}", path.display())),
+    }
+}
+
+/// The start in a file of them for `wanted`: the longest address it starts
+/// with wins.
+fn start_in(text: &str, wanted: &str) -> Result<Option<String>, String> {
+    let starts = serde_saphyr::from_str::<Option<Starts>>(text)
+        .map_err(|e| {
+            e.to_string()
+                .lines()
+                .next()
+                .unwrap_or("not YAML")
+                .to_string()
+        })?
+        .map(|s| s.starts)
+        .unwrap_or_default();
+    for (pages, start) in &starts {
+        for url in [pages, start] {
+            let ok = url::Url::parse(url).is_ok_and(|u| matches!(u.scheme(), "https" | "http"));
+            if !ok {
+                return Err(format!("{url} isn't a web address"));
+            }
+        }
+    }
+    Ok(starts
+        .into_iter()
+        .filter(|(pages, _)| wanted.starts_with(pages.as_str()))
+        .max_by_key(|(pages, _)| pages.len())
+        .map(|(_, start)| start))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_sign_in_starts_where_the_longest_address_the_page_begins_with_says() {
+        let file = "starts:\n  https://github.com/: https://github.com/login\n  https://github.com/contoso-emu/: https://github.com/enterprises/contoso/sso\n";
+        let start = |wanted| start_in(file, wanted).unwrap();
+        assert_eq!(
+            start("https://github.com/contoso-emu/api/pull/42").as_deref(),
+            Some("https://github.com/enterprises/contoso/sso")
+        );
+        assert_eq!(
+            start("https://github.com/rust-lang/rust").as_deref(),
+            Some("https://github.com/login")
+        );
+        assert_eq!(start("https://contoso.sharepoint.com/"), None);
+        assert_eq!(start_in("", "https://github.com/").unwrap(), None);
+        assert!(start_in("starts:\n  github.com: https://github.com/login\n", "x").is_err());
+        assert!(
+            start_in("start: {}\n", "x").is_err(),
+            "a misspelled key says so"
+        );
+    }
     use extension::cookie::SameSite;
 
     fn cookie(name: &str, value: &str, domain: &str) -> Cookie {

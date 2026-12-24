@@ -32,6 +32,10 @@ pub(super) struct Handoff {
 
 #[derive(Clone, PartialEq)]
 enum Stage {
+    /// Not started: the page at this address was a 404, which may be one
+    /// the site shows only signed in (GitHub's private pages are), so the
+    /// strip offers a handoff until the page moves on.
+    Offer(String),
     /// Asking the extension, which tests the page with no tab.
     Asking,
     /// A tab asks the user for the site.
@@ -79,22 +83,33 @@ impl PageTab {
             return;
         }
         self.handed = None;
-        let ask = Ask {
-            url: plan.wanted.clone(),
-            check: plan.wanted.clone(),
-            sites: vec![plan.site.clone()],
-        };
+        let (wanted, site, start) = (plan.wanted.clone(), plan.site.clone(), plan.start.clone());
         let task = cx.spawn(async move |this, cx| {
             let found = cx.background_spawn(async move {
-                let (helper, name) = handoff::helper()?;
-                let asking = Asking::start(&helper.socket, &ask).ok()?;
-                Some((asking, name))
+                // The browser signs in from where the request said, else
+                // where the user's file says, else the page itself.
+                let start = match start {
+                    Some(start) => start,
+                    None => handoff::start_for(&wanted)
+                        .map_err(Failure::Message)?
+                        .unwrap_or_else(|| wanted.clone()),
+                };
+                let ask = Ask {
+                    url: start,
+                    check: wanted,
+                    sites: vec![site],
+                };
+                let (helper, name) = handoff::helper().ok_or(Failure::NoExtension)?;
+                let asking =
+                    Asking::start(&helper.socket, &ask).map_err(|_| Failure::NoExtension)?;
+                Ok((asking, name))
             });
-            let Some((mut asking, name)) = found.await else {
-                let _ = this.update(cx, |this, cx| {
-                    this.failed(generation, Failure::NoExtension, cx)
-                });
-                return;
+            let (mut asking, name) = match found.await {
+                Ok(found) => found,
+                Err(failure) => {
+                    let _ = this.update(cx, |this, cx| this.failed(generation, failure, cx));
+                    return;
+                }
             };
             let control = asking.control().ok().map(|c| Arc::new(Mutex::new(c)));
             let (tx, mut rx) = mpsc::unbounded();
@@ -234,6 +249,41 @@ impl PageTab {
         }
     }
 
+    /// The page was a 404: offers a handoff for it, unless one is under way.
+    pub(super) fn offer_handoff(&mut self, cx: &mut Context<Self>) {
+        if self.handoff.is_some() {
+            return;
+        }
+        let page = self.page.read(cx);
+        let Some(plan) = page.handoff_by_hand() else {
+            return;
+        };
+        let shown = page.url().to_string();
+        self.generation += 1;
+        let generation = self.generation;
+        // The strip names the browser it would go through, once known.
+        let named = cx.spawn(async move |this, cx| {
+            let found = cx.background_spawn(async move { handoff::helper() });
+            let Some((_, name)) = found.await else { return };
+            let _ = this.update(cx, |this, cx| {
+                this.handoff_name = Some(name);
+                if let Some(h) = this.handoff.as_mut().filter(|h| h.generation == generation) {
+                    h.browser = name;
+                }
+                cx.notify();
+            });
+        });
+        self.handoff = Some(Handoff {
+            plan,
+            browser: self.handoff_browser(),
+            stage: Stage::Offer(shown),
+            control: None,
+            generation,
+            _task: Some(named),
+        });
+        cx.notify();
+    }
+
     /// Ends the handoff under way, if any, closing its tab in the browser.
     pub(super) fn end_handoff(&mut self) {
         if let Some(control) = self.handoff.take().and_then(|h| h.control) {
@@ -242,8 +292,20 @@ impl PageTab {
     }
 
     /// The page changed: once a page of the site handed off has loaded, the
-    /// handoff worked, and a later sign-in there is a new one.
+    /// handoff worked, and a later sign-in there is a new one. An offer ends
+    /// once the page moves on.
     pub(super) fn handoff_page_changed(&mut self, cx: &mut Context<Self>) {
+        let page = self.page.read(cx);
+        let moved = |shown: &String| page.loading() || page.url() != shown;
+        if let Some(Handoff {
+            stage: Stage::Offer(shown),
+            ..
+        }) = &self.handoff
+            && moved(shown)
+        {
+            self.handoff = None;
+            cx.notify();
+        }
         let Some(site) = &self.handed else { return };
         let page = self.page.read(cx);
         let on_site = url::Url::parse(page.url())
@@ -263,7 +325,12 @@ impl PageTab {
         let h = self.handoff.as_ref()?;
         let (b, site) = (h.browser, h.plan.site.as_str());
         let failed = matches!(h.stage, Stage::Failed(_));
+        let offer = matches!(h.stage, Stage::Offer(_));
         let (title, detail): (String, String) = match &h.stage {
+            Stage::Offer(_) => (
+                "This page wasn't found.".into(),
+                format!("If {site} shows it only to you signed in, sign in through {b}."),
+            ),
             Stage::Asking => (format!("Signing in through {b}…"), String::new()),
             Stage::Access => (
                 format!("Allow {site} in {b}."),
@@ -290,10 +357,20 @@ impl PageTab {
             }
             Stage::Failed(Failure::Message(e)) => ("The handoff failed.".into(), e.clone()),
         };
-        let edge = if failed { t.input } else { t.accent };
+        let edge = if failed || offer { t.input } else { t.accent };
         let mut actions = div().flex().flex_none().items_center().gap(px(6.));
         let show = SharedString::from(format!("Show {b}"));
         match &h.stage {
+            Stage::Offer(_) => {
+                let label = SharedString::from(format!("Sign in through {b}"));
+                actions = actions.child(text_button(t, "handoff-offer", label, false).on_click(
+                    cx.listener(|this, _, _, cx| {
+                        if let Some(h) = this.handoff.take() {
+                            this.sign_in(h.plan, true, cx);
+                        }
+                    }),
+                ));
+            }
             Stage::Asking => {}
             Stage::Access | Stage::Tab => {
                 actions = actions.child(text_button(t, "handoff-show", show, false).on_click(
@@ -321,7 +398,7 @@ impl PageTab {
             Stage::Failed(Failure::StillSent) => actions = actions.child(open_elsewhere(t, cx)),
             Stage::Failed(_) => {}
         }
-        let close = if failed { "Dismiss" } else { "Cancel" };
+        let close = if failed || offer { "Dismiss" } else { "Cancel" };
         actions = actions.child(text_button(t, "handoff-end", close.into(), true).on_click(
             cx.listener(|this, _, _, cx| {
                 this.end_handoff();
