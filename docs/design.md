@@ -657,19 +657,47 @@ starts from its row.
     events, not its terminal. The model defaults to the run's agent's: Claude Code writes each
     reply's model into its transcript (`message.model`), Copilot into its session's
     `events.jsonl`; before a first reply, the agent's settings.
+  - **Then it checks the result,** as each side can be fine alone and break together, as when
+    one adds a field to a struct the other's new code builds. Once the rebase is done (for a
+    stack, on each branch it resolved a conflict on, from the bottom), it runs the project's
+    checks and fixes what the rebase broke, each fix a commit of its own after the rebased
+    commits, following the repository's commit rules; on a stack's lower branch, `gh stack
+    rebase --no-trunk` then carries it up. Failures already there on either side it reports
+    and leaves. It still never pushes. The checks are the project's build, lint and test
+    commands, from those the Commands tab lists: by their names (`build`, `check`, `lint`,
+    `clippy`, `test` and the like), one of each for each folder, the repository's and yours
+    before those found, and none that stays up or takes a port. The prompt names them, and
+    they are all it may run beside git and `gh stack`: `Bash(cargo clippy:*)` for Claude, and
+    for Copilot, whose rules stop at a subcommand, `shell(cargo clippy)`. Claude Code reads the
+    repository's `CLAUDE.md` and `AGENTS.md` itself; Copilot's prompt points it at them. With
+    no such commands, it says it couldn't check, and Done shows that. While a check runs, its
+    step says so, as one can take minutes. A rebase with no conflict isn't checked, so a
+    sync stays quick.
   - **Done,** it says what was resolved, a line for each file from the agent, which its
-    prompt asks for, then the branches, the push and the command to undo. No review button.
+    prompt asks for; what it changed beyond the conflicts; each check, passed or failing
+    before the rebase too, or why none ran; then the branches, the push and the command to
+    undo. No review button.
   - **When that agent fails too,** it says why and what's left, mid-rebase or aborted, with
     Hand to Claude, Abort and a shell. Hand to Claude sends the run's agent the conflict, the
     files, what was tried, why it stopped and the worktree's state, and shows its tab; with the
     agent working, it waits for its turn to end.
+  - **When the checks still fail,** with the rebase done, as what the rebase broke the agent
+    couldn't fix with confidence, or it didn't say how they went, nothing is pushed. It says
+    what fails, from the agent's report, with Hand to Claude, the command to undo and a shell;
+    Hand to Claude asks the run's agent to get the checks passing and push.
 - **Fix CI,** tagged AI, while the pull request's checks fail: the failing jobs' logs
   (`gh run view --log-failed`), cut to their last lines, with the checks' names. Its options ask
-  who takes it: the run's agent, the default, or a separate agent in this worktree.
+  who takes it: the run's agent, the default, or a separate agent in this worktree. The agent is
+  given the project's checks, picked as Sync stack's are: it runs the failing check's command
+  first, to see it fail, then gets them all passing before it commits and pushes, or says
+  plainly that it couldn't, and why, and doesn't push. A separate agent may run them and
+  nothing else beside git and the `gh` commands it reads with, as `claude -p` refuses what
+  isn't allowed rather than asking.
 - **Address review comments,** tagged AI, while the pull request has unresolved threads. Its
   options give their count, a link to read them on GitHub's page, and who takes them, as Fix
   CI's do. The comments aren't shown in the app, as threads run long and need their code around
-  them; the agent reads them with `gh`. Replying and resolving stay on GitHub's page.
+  them; the agent reads them with `gh`. Replying and resolving stay on GitHub's page. The agent
+  runs the project's checks before it commits and pushes, as Fix CI's does.
 
 ### Restoring after a restart
 
@@ -2118,6 +2146,7 @@ one 908-byte version from January 2021, a library only, with no command and no r
 | 2026-12-24 | A new file is made from the files tab, empty, in the run's worktree on its host, and opens like any other: from a "+" in the tree's header, with the shown file's folder written in and selected, and from New file… in a folder's or a file's right-click menu, typed in place in the tree, in that folder. A path makes the folders it needs; a name leaving the worktree or naming one that's there is refused under the field. `ridged`'s `CreateFile` makes the folders. Asked for by the user, who picked both ways from mockups over the "+" alone or the right-click alone |
 | 2026-12-24 | Save As is a dialog of the app's own, a folder on the workspace's host listed through `ridged`, as the add-workspace browser lists one, and a name, so it works on SSH hosts and in containers; it starts in the file's folder, its files show dimmed, and a name that's there turns Save into Replace. Ctrl+Shift+S (Cmd+Shift+S on macOS) and "Save as…" in a file tab's menu open it; the tab becomes the new file with its edits. Asked for by the user, who picked it from mockups over one path field with completion and a name field in the files tab's tree |
 | 2026-12-24 | A scratchpad is a tab of plain text in no file, "Untitled" then "Untitled 2", italic until its first save, which goes through Save As and makes it that file's tab. Ctrl+Shift+E and "Untitled" in the tabs' "+" menu open one. Its text is kept across a quit and closing one with text asks first. Asked for by the user, who picked it from mockups over a scratchpad named by its first line or highlighted from the start, and chose keeping and asking |
+| 2026-12-24 | The app's separate agents check their work before it's pushed. Sync stack's, once it has resolved a conflict and the rebase is done, runs the project's build, lint and test commands, fixes what the rebase broke in commits of their own, reports what was already failing, and ends with a report of each check; the sync pushes only when none it ran still fails. Fix CI's and Address review comments' run the same checks and get them passing before they commit and push, or say they couldn't and don't push; Fix CI's runs the failing check's command first. The checks are picked from the commands the Commands tab lists, passed in the prompt, and are all a separate agent may run beside git and its `gh` commands. The user's decision, after a sync's agent pushed a resolution that didn't build and a Fix CI agent, refused a build, pushed a fix it hadn't checked. Left for the user to decide: checking a rebase with no conflict too, which can break the build the same way but would slow every sync |
 
 ## References
 

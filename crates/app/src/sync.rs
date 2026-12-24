@@ -2,8 +2,10 @@
 //! `sh` run as a command, and what its end means. The plain way first: `gh
 //! stack rebase`, or a fetch and `git rebase` for a branch in no stack. On a
 //! conflict, a separate agent in the worktree resolves it, its steps shown
-//! through `ridged steps`; then, with Push after, `gh stack sync` or a push.
+//! through `ridged steps`, and runs the project's checks on the result; then,
+//! with Push after and the checks passing, `gh stack sync` or a push.
 
+use crate::checks::{self, Check};
 use crate::workspace::AgentKind;
 
 /// The script's exit when the agent stopped and the rebase is left going:
@@ -83,6 +85,9 @@ pub struct Plan {
     /// default.
     pub agent: AgentKind,
     pub model: Option<String>,
+    /// The project's build, lint and test commands, which the agent runs
+    /// once it has resolved the conflicts.
+    pub checks: Vec<Check>,
 }
 
 impl Plan {
@@ -156,6 +161,13 @@ impl Plan {
         }
     }
 
+    /// How the agent carries a fix on a stack's lower branch up through the
+    /// branches above it that this sync moves, run from the branch checked
+    /// out: the rebase again, without fetching.
+    fn carry_up(&self) -> String {
+        format!("{} --no-trunk", self.rebase())
+    }
+
     /// What each moved branch must hold once rebased, as (held, holder):
     /// the one below, and for a branch in no stack, its trunk as fetched.
     fn checks(&self) -> Vec<(String, String)> {
@@ -171,7 +183,8 @@ impl Plan {
 }
 
 /// What the agent is asked: to resolve the rebase's conflicts and go on
-/// until it's done, and nothing else.
+/// until it's done; then to run the project's checks and fix what the rebase
+/// broke; and to end with a report the app reads back, a line each.
 pub fn prompt(plan: &Plan) -> String {
     let what = match &plan.stack {
         Some(_) => format!(
@@ -185,22 +198,70 @@ pub fn prompt(plan: &Plan) -> String {
             plan.branch, plan.trunk
         ),
     };
-    format!(
-        "{what}. Resolve each conflict, keeping what both sides meant: read the files and \
-         the commits on each side as you need. Then `git add` the files and run `{cont}`, and \
-         again for each conflict it stops on, until the rebase is done. Don't push, don't \
-         abort the rebase, and change nothing but what the conflicts need. If you can't \
-         resolve one with confidence, stop and say why, leaving the rebase as it is. At the \
-         end, write one line for each file you resolved, as `path: what you kept, and why`, in \
-         a short sentence, and nothing else: no commands, branches or state, which are shown \
-         already.",
+    let resolve = format!(
+        "{what}. Resolve each conflict, keeping what both sides meant: read the files and the \
+         commits on each side as you need. Then `git add` the files and run `{cont}`, and again \
+         for each conflict it stops on, until the rebase is done. Don't push, and don't abort \
+         the rebase. If you can't resolve a conflict with confidence, stop and say why, leaving \
+         the rebase as it is.",
         cont = plan.continue_rebase()
+    );
+    let check = match plan.checks.is_empty() {
+        true => "The project has no build, lint or test commands that Ridgerunner knows of, so \
+                 the result can't be checked: say so in your report, as below."
+            .to_string(),
+        false => {
+            let (where_, fix_goes) = match &plan.stack {
+                Some(_) => (
+                    "Check each branch you resolved a conflict on, from the bottom of the \
+                     stack: check it out (`git checkout <branch>`) and run"
+                        .to_string(),
+                    format!(
+                        " For a fix on a branch below `{branch}`, then check out `{branch}` and \
+                         run `{carry}`, which carries it up the stack. End with `{branch}` \
+                         checked out.",
+                        branch = plan.branch,
+                        carry = plan.carry_up()
+                    ),
+                ),
+                None => ("Run".to_string(), String::new()),
+            };
+            format!(
+                "Then check that the result builds and passes: each side was fine alone, but \
+                 together they may not be, as when one side adds a field to a struct the other \
+                 side's new code builds. {where_} the project's checks:\n{list}\n{how} {inst}\n\n\
+                 Fix what the rebase broke: code that no longer fits the other side's changes. \
+                 Don't fix failures that were already there on either side before the rebase; \
+                 report them. Commit each fix on its own, after the rebased commits of the branch \
+                 it breaks, as the repository's commit rules say, so what the sync changed \
+                 beyond the conflicts can be seen apart.{fix_goes} Run the checks again until \
+                 they pass, or until you can't fix what fails with confidence.",
+                list = checks::listed(&plan.checks),
+                how = checks::HOW_TO_RUN,
+                inst = checks::instructions(plan.agent),
+            )
+        }
+    };
+    let report = match plan.checks.is_empty() {
+        true => "and last, `Not checked: why`.",
+        false => {
+            "one for each change beyond the conflicts, as `Fixed: path: what you changed, and \
+             why`; and one for each check, as `Passed: command`, `Failed: command: what fails` \
+             for what the rebase broke that you couldn't fix, or `Already failing: command: \
+             what fails, and on which side`; or, if you couldn't run them, `Not checked: why`."
+        }
+    };
+    format!(
+        "{resolve}\n\n{check}\n\nAt the end, write a report, a line for each thing in a \
+         short sentence, and nothing else: no commands, branches or state, which are shown \
+         already. One line for each file you resolved, as `path: what you kept, and why`; \
+         {report}"
     )
 }
 
 /// The separate agent's command line, its prompt in `PROMPT_VARIABLE`: it
-/// may read, edit, and run git and `gh stack`, and says what it does as a
-/// stream of events.
+/// may read, edit, and run git, `gh stack` and the project's checks, and
+/// says what it does as a stream of events.
 pub fn agent_command(plan: &Plan) -> String {
     let model = (plan.model.as_ref())
         .map(|m| format!(" --model {}", quote(m)))
@@ -209,12 +270,23 @@ pub fn agent_command(plan: &Plan) -> String {
         AgentKind::Claude => format!(
             "claude -p \"${PROMPT_VARIABLE}\"{model} --output-format stream-json --verbose \
              --permission-mode acceptEdits --allowedTools 'Bash(git:*)' 'Bash(gh stack:*)' \
-             Read Edit MultiEdit Write Grep Glob"
+             {checks}Read Edit MultiEdit Write Grep Glob",
+            checks = spaced(checks::claude_rules(&plan.checks)),
         ),
         AgentKind::Copilot => format!(
             "copilot -p \"${PROMPT_VARIABLE}\"{model} --output-format json \
-             --allow-tool 'shell(git:*)' --allow-tool 'shell(gh stack)' --allow-tool write"
+             --allow-tool 'shell(git:*)' --allow-tool 'shell(gh stack)' {checks}--allow-tool \
+             write",
+            checks = spaced(checks::copilot_rules(&plan.checks)),
         ),
+    }
+}
+
+/// Words with a space after them, or nothing.
+pub fn spaced(words: String) -> String {
+    match words.is_empty() {
+        true => words,
+        false => words + " ",
     }
 }
 
@@ -227,6 +299,9 @@ const AGENT_ENDED: &str = "The agent ended at ";
 const LEFT_AT: &str = "Left mid-rebase at ";
 const NOT_DONE: &str = "The rebase isn't done: ";
 const NO_CONFLICT: &str = "It stopped, with no conflict to resolve.";
+const CHECKS_STOP: &str = "Stopped after the rebase: ";
+const STILL_FAIL: &str = "the checks still fail: ";
+const UNREPORTED: &str = "the agent didn't say how the checks went";
 const SYNCED: &str = "Synced.";
 
 /// The script Sync stack runs, with `agent` as the agent's command line:
@@ -257,6 +332,31 @@ pub fn script(plan: &Plan, agent: &str) -> String {
             )
         })
         .collect();
+    // The agent's last word on each check, from its report: the push goes
+    // only with none still failing, and with some word on them at all.
+    let verdict = match plan.checks.is_empty() {
+        true => String::new(),
+        false => format!(
+            r#"  failing=$(awk '
+    {{ sub(/^[[:space:]]*[-*]?[[:space:]]*/, ""); gsub(/[*`]/, "") }}
+    /^(Passed|Failed|Already failing|Not checked):/ {{ said = 1 }}
+    /^(Passed|Failed|Already failing): / {{
+      label = $0; sub(/: .*/, "", label)
+      command = $0; sub(/^[^:]*: /, "", command); sub(/: .*/, "", command)
+      last[command] = label
+    }}
+    END {{
+      for (c in last) if (last[c] == "Failed") list = list (list ? ", " : "") c
+      if (list) print list; else if (!said) print "-"
+    }}' "$said")
+  if [ "$failing" = "-" ]; then
+    step "{CHECKS_STOP}{UNREPORTED}."; exit {STOPPED}
+  elif [ -n "$failing" ]; then
+    step "{CHECKS_STOP}{STILL_FAIL}$failing."; exit {STOPPED}
+  fi
+"#
+        ),
+    };
     // `gh stack sync` backs out of a conflict: the rebase stops on it.
     let retry = match plan.plain_pushes() {
         true => format!(
@@ -308,10 +408,11 @@ code=$?
   files=$(conflicted)
   step "{STOPPED_AT}$(where_stopped)${{files:+, in $files}}."
   step "{AGENT_STARTS}{name}, at $(date +%H:%M:%S)."
+  said=$(mktemp); trap 'rm -f "$said"' EXIT
   if [ -n "${{RIDGED:-}}" ]; then
-    {agent} </dev/null | "$RIDGED" steps {kind}
+    {agent} </dev/null | "$RIDGED" steps {kind} | tee "$said"
   else
-    {agent} </dev/null
+    {agent} </dev/null | tee "$said"
   fi
   step "{AGENT_ENDED}$(date +%H:%M:%S)."
   if mid_rebase; then
@@ -319,7 +420,7 @@ code=$?
     step "{LEFT_AT}$(where_stopped); still conflicting: ${{left:-nothing}}."
     exit {STOPPED}
   fi
-{checks}fi
+{checks}{verdict}fi
 {push}step '{SYNCED}'
 "#,
         branches = branches.join(" "),
@@ -343,6 +444,9 @@ pub struct Progress {
     pub left: Option<(String, Vec<String>)>,
     /// Why the rebase isn't done, with none going: the agent aborted it.
     pub not_done: Option<String>,
+    /// Why it stopped with the rebase done: the checks that still fail, or
+    /// none if the agent didn't say how they went.
+    pub checks_stopped: Option<Vec<String>>,
     /// It failed with no conflict to resolve.
     pub no_conflict: bool,
     /// The push's command, once started.
@@ -390,11 +494,113 @@ impl AgentPart {
         out
     }
 
+    /// What it said of each check, as its prompt asks: `Passed: command`,
+    /// `Failed: command: what fails`. The last line for a command wins.
+    pub fn checks(&self) -> Vec<(String, Checked)> {
+        let mut out: Vec<(String, Checked)> = Vec::new();
+        for line in &self.lines {
+            let Some((label, rest)) = labeled(line) else {
+                continue;
+            };
+            let (command, what) = command_and_what(&rest);
+            let checked = match label {
+                "Passed" => Checked::Passed,
+                "Failed" => Checked::Failed(what),
+                "Already failing" => Checked::AlreadyFailing(what),
+                _ => continue,
+            };
+            out.retain(|(c, _)| *c != command);
+            out.push((command, checked));
+        }
+        out
+    }
+
+    /// What it said it changed beyond the conflicts: `Fixed: path: what`.
+    pub fn fixes(&self) -> Vec<(String, String)> {
+        let mut out: Vec<(String, String)> = Vec::new();
+        for line in &self.lines {
+            if let Some(("Fixed", rest)) = labeled(line)
+                && let Some((file, what)) = file_line(&rest)
+            {
+                out.retain(|(f, _)| *f != file);
+                out.push((file, what));
+            }
+        }
+        out
+    }
+
+    /// Why it couldn't check the result, if it said so: `Not checked: why`.
+    pub fn not_checked(&self) -> Option<String> {
+        (self.lines.iter().rev())
+            .filter_map(|l| labeled(l))
+            .find(|(label, _)| *label == "Not checked")
+            .map(|(_, why)| why)
+    }
+
+    /// Whether it has run a check: a command that isn't git's or `gh
+    /// stack`'s, the only others it may run.
+    pub fn checking(&self) -> bool {
+        self.steps.iter().any(|s| is_check_step(s))
+    }
+
     /// How long it took, from its clock times, in seconds.
     pub fn seconds(&self) -> Option<u32> {
         let from = clock_seconds(self.from.as_deref()?)?;
         let to = clock_seconds(self.to.as_deref()?)?;
         Some((to + 86_400 - from) % 86_400)
+    }
+}
+
+/// How a check went, by the agent's account.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Checked {
+    Passed,
+    /// The rebase broke it and the agent couldn't fix it: what fails.
+    Failed(String),
+    /// It failed before the rebase too: what fails, and on which side.
+    AlreadyFailing(String),
+}
+
+/// Whether a step of the agent's is a check it ran: a command, not git's or
+/// `gh stack`'s.
+pub fn is_check_step(step: &str) -> bool {
+    step.strip_prefix("$ ").is_some_and(|command| {
+        let first = command.split_whitespace().next().unwrap_or("");
+        first != "git" && !command.starts_with("gh stack")
+    })
+}
+
+/// A line of the agent's report that starts with one of its labels, as
+/// `Passed: cargo test`: the label and the rest, perhaps as a list item or
+/// in bold.
+fn labeled(line: &str) -> Option<(&'static str, String)> {
+    let line = line.trim().trim_start_matches(['-', '*', '•']).trim_start();
+    let line = line.replace("**", "");
+    [
+        "Passed",
+        "Failed",
+        "Already failing",
+        "Not checked",
+        "Fixed",
+    ]
+    .into_iter()
+    .find_map(|label| {
+        let rest = line.strip_prefix(label)?.strip_prefix(':')?;
+        Some((label, rest.trim().to_string()))
+    })
+}
+
+/// `command: what` from a line's rest, the command perhaps as code.
+fn command_and_what(rest: &str) -> (String, String) {
+    if let Some(code) = rest.strip_prefix('`')
+        && let Some((command, after)) = code.split_once('`')
+    {
+        let what = after.trim_start().trim_start_matches(':').trim();
+        return (command.to_string(), what.to_string());
+    }
+    match rest.split_once(": ") {
+        Some((command, what)) => (command.trim().to_string(), what.trim().to_string()),
+        None => (rest.trim().to_string(), String::new()),
     }
 }
 
@@ -524,6 +730,12 @@ pub fn progress(text: &str) -> Progress {
             let rest = rest.trim_end_matches('.');
             let (at, list) = (rest.split_once("; still conflicting: ")).unwrap_or((rest, ""));
             p.left = Some((at.to_string(), files(list)));
+        } else if let Some(rest) = line.strip_prefix(CHECKS_STOP) {
+            let rest = rest.trim_end_matches('.');
+            p.checks_stopped = Some(match rest.strip_prefix(STILL_FAIL) {
+                Some(list) => files(list),
+                None => Vec::new(),
+            });
         } else if let Some(why) = line.strip_prefix(NOT_DONE) {
             p.not_done = Some(why.trim_end_matches('.').to_string());
         } else if line == NO_CONFLICT {
@@ -552,6 +764,51 @@ pub fn hand_over(plan: &Plan, progress: &Progress, model: Option<&str>, output: 
         .or(model)
         .map(|m| format!(" ({})", model_name(m)))
         .unwrap_or_default();
+    let push = match plan.push {
+        true => format!(" and push (`{}`)", plan.push_command()),
+        false => String::new(),
+    };
+    if let Some(failing) = &progress.checks_stopped {
+        let how = match failing.is_empty() {
+            true => "didn't say how the project's checks went",
+            false => "the project's checks still fail",
+        };
+        let mut lines = vec![
+            format!(
+                "Ridgerunner: a rebase of {what} stopped on conflicts. A separate {name}{model} \
+                 resolved them, but {how}."
+            ),
+            String::new(),
+            "The rebase is done, and nothing was pushed.".to_string(),
+        ];
+        let said = agent.map(AgentPart::checks).unwrap_or_default();
+        for command in failing {
+            let what = said.iter().find_map(|(c, checked)| match checked {
+                Checked::Failed(what) if c == command && !what.is_empty() => Some(what.as_str()),
+                _ => None,
+            });
+            lines.push(match what {
+                Some(what) => format!("Still failing: `{command}`: {what}"),
+                None => format!("Still failing: `{command}`."),
+            });
+        }
+        if failing.is_empty()
+            && let Some(words) = agent.and_then(AgentPart::last_words)
+        {
+            lines.push(format!("What it said last: {words}"));
+        }
+        lines.push(format!("Its transcript: {output}"));
+        lines.push(String::new());
+        let checks: Vec<String> = (plan.checks.iter())
+            .map(|c| format!("`{}`", c.shown()))
+            .collect();
+        lines.push(format!(
+            "Fix what the rebase broke until the checks pass ({}){push}, or tell me why it \
+             shouldn't go ahead.",
+            checks.join(", ")
+        ));
+        return lines.join("\n");
+    }
     let mut lines = vec![
         format!(
             "Ridgerunner: a rebase of {what} stopped on conflicts, and a separate {name}{model} \
@@ -589,10 +846,6 @@ pub fn hand_over(plan: &Plan, progress: &Progress, model: Option<&str>, output: 
     }
     lines.push(format!("Its transcript: {output}"));
     lines.push(String::new());
-    let push = match plan.push {
-        true => format!(" and push (`{}`)", plan.push_command()),
-        false => String::new(),
-    };
     lines.push(match progress.left {
         Some(_) => format!(
             "Finish the rebase (`{}`){push} or abort it (`{}`), and tell me which and why.",
@@ -684,6 +937,7 @@ mod tests {
             push,
             agent: AgentKind::Claude,
             model: None,
+            checks: Vec::new(),
         }
     }
 
@@ -949,11 +1203,14 @@ Finish the rebase (`gh stack rebase --continue`) and push (`gh stack push`) or a
         /// Runs Sync branch with `agent` for the agent, as the Commands tab
         /// does: its exit and output.
         fn sync(&self, agent: &str) -> (Option<i32>, String) {
-            let plan = plan(None, true, true);
+            self.sync_plan(&plan(None, true, true), agent)
+        }
+
+        fn sync_plan(&self, plan: &Plan, agent: &str) -> (Option<i32>, String) {
             let out = Command::new("sh")
                 .args(["-c", &format!("exec {}", crate::commands::RUN_LINE)])
-                .env(crate::commands::LINE_VARIABLE, script(&plan, agent))
-                .env(PROMPT_VARIABLE, prompt(&plan))
+                .env(crate::commands::LINE_VARIABLE, script(plan, agent))
+                .env(PROMPT_VARIABLE, prompt(plan))
                 .env_remove("RIDGED")
                 .env("GIT_AUTHOR_NAME", "t")
                 .env("GIT_AUTHOR_EMAIL", "t@t")
@@ -1110,5 +1367,214 @@ The agent finished.
                 ),
             ]
         );
+    }
+
+    fn cargo_checks() -> Vec<Check> {
+        ["cargo build", "cargo clippy", "cargo test"]
+            .map(|line| Check {
+                line: line.into(),
+                folder: None,
+                env: Vec::new(),
+            })
+            .to_vec()
+    }
+
+    fn checked_plan(stack: Option<&[&str]>) -> Plan {
+        Plan {
+            checks: cargo_checks(),
+            ..plan(stack, true, true)
+        }
+    }
+
+    #[test]
+    fn the_prompt_names_the_checks_to_run_after_resolving() {
+        let prompt = prompt(&checked_plan(None));
+        assert!(
+            prompt.contains(
+                "the project's checks:\n- `cargo build`\n- `cargo clippy`\n- `cargo test`\nRun \
+                 each exactly as written"
+            ),
+            "{prompt}"
+        );
+        assert!(prompt.contains("Fix what the rebase broke"), "{prompt}");
+        assert!(prompt.contains("`Failed: command: what fails`"), "{prompt}");
+        assert!(prompt.contains("`Fixed: path: what you changed, and why`"));
+        assert!(prompt.contains("CLAUDE.md, AGENTS.md"));
+        assert!(!prompt.contains("Check each branch"), "a branch alone");
+        let stack = super::prompt(&checked_plan(Some(&["a", "feat-receipt"])));
+        assert!(stack.contains("Check each branch you resolved a conflict on, from the bottom"));
+        assert!(stack.contains("run `gh stack rebase --no-trunk`, which carries it up"));
+        let mut copilot = checked_plan(None);
+        copilot.agent = AgentKind::Copilot;
+        assert!(super::prompt(&copilot).contains(".github/copilot-instructions.md"));
+        let none = super::prompt(&plan(None, true, true));
+        assert!(none.contains("no build, lint or test commands"), "{none}");
+        assert!(none.contains("`Not checked: why`"), "{none}");
+        assert!(!none.contains("Passed: command"), "{none}");
+    }
+
+    #[test]
+    fn the_agent_may_run_exactly_the_checks() {
+        let claude = agent_command(&checked_plan(None));
+        assert!(
+            claude.ends_with(
+                "--allowedTools 'Bash(git:*)' 'Bash(gh stack:*)' 'Bash(cargo build:*)' \
+                 'Bash(cargo clippy:*)' 'Bash(cargo test:*)' Read Edit MultiEdit Write Grep Glob"
+            ),
+            "{claude}"
+        );
+        assert!(!claude.contains("'Bash'") && !claude.contains("Bash(cargo:*)"));
+        assert!(
+            agent_command(&plan(None, true, true))
+                .contains("'Bash(gh stack:*)' Read Edit MultiEdit Write Grep Glob")
+        );
+        let mut copilot = checked_plan(None);
+        copilot.agent = AgentKind::Copilot;
+        assert!(agent_command(&copilot).ends_with(
+            "--allow-tool 'shell(gh stack)' --allow-tool 'shell(cargo build)' --allow-tool \
+             'shell(cargo clippy)' --allow-tool 'shell(cargo test)' --allow-tool write"
+        ));
+    }
+
+    #[test]
+    fn its_report_says_what_was_checked_and_fixed() {
+        let out = "A separate agent resolves it: Claude, at 14:27:03.
+  Read crates/app/src/proto.rs
+  $ git rebase --continue
+  $ cargo build
+  $ cargo build
+
+- `crates/proto/src/lib.rs`: kept both sides' fields.
+- **Fixed:** `crates/app/src/fixes.rs`: added `auto_merge: false` to the pull request it builds.
+Failed: cargo build: missing field `auto_merge`.
+Passed: `cargo build`
+Passed: cargo clippy
+Already failing: `cargo test`: `link::tests::retries` fails on master too.
+The agent finished.
+";
+        let p = progress(out);
+        let agent = p.agent.unwrap();
+        assert!(agent.checking());
+        assert_eq!(
+            agent.resolutions(),
+            [(
+                "crates/proto/src/lib.rs".to_string(),
+                "kept both sides' fields.".to_string()
+            )]
+        );
+        assert_eq!(
+            agent.fixes(),
+            [(
+                "crates/app/src/fixes.rs".to_string(),
+                "added `auto_merge: false` to the pull request it builds.".to_string()
+            )]
+        );
+        assert_eq!(
+            agent.checks(),
+            [
+                ("cargo build".to_string(), Checked::Passed),
+                ("cargo clippy".to_string(), Checked::Passed),
+                (
+                    "cargo test".to_string(),
+                    Checked::AlreadyFailing("`link::tests::retries` fails on master too.".into())
+                ),
+            ]
+        );
+        assert_eq!(agent.not_checked(), None);
+        let unchecked = progress(
+            "A separate agent resolves it: Claude, at 14:27:03.
+  $ git add cart.rs
+cart.rs: kept both totals.
+Not checked: no build, lint or test commands were given.
+",
+        )
+        .agent
+        .unwrap();
+        assert!(!unchecked.checking() && unchecked.checks().is_empty());
+        assert_eq!(
+            unchecked.not_checked().as_deref(),
+            Some("no build, lint or test commands were given.")
+        );
+    }
+
+    #[test]
+    fn hand_over_after_failing_checks_says_the_rebase_is_done_and_what_fails() {
+        let out = "A separate agent resolves it: Claude, at 14:27:03.
+cart.rs: kept both totals.
+Failed: `cargo test`: `receipt_total` expects cents.
+The agent finished.
+The agent ended at 14:30:08.
+Stopped after the rebase: the checks still fail: cargo test.
+";
+        let p = progress(out);
+        assert_eq!(p.checks_stopped, Some(vec!["cargo test".to_string()]));
+        let message = hand_over(&checked_plan(None), &p, None, "/s/1.log");
+        assert_eq!(
+            message,
+            "Ridgerunner: a rebase of feat-receipt onto origin/main (`git rebase`) stopped on \
+             conflicts. A separate Claude resolved them, but the project's checks still fail.
+
+The rebase is done, and nothing was pushed.
+Still failing: `cargo test`: `receipt_total` expects cents.
+Its transcript: /s/1.log
+
+Fix what the rebase broke until the checks pass (`cargo build`, `cargo clippy`, `cargo \
+             test`) and push (`git push --force-with-lease origin HEAD`), or tell me why it \
+             shouldn't go ahead."
+        );
+        let quiet = progress("Stopped after the rebase: the agent didn't say how the checks went.");
+        assert_eq!(quiet.checks_stopped, Some(Vec::new()));
+    }
+
+    /// An agent that takes the branch's side, as `RESOLVES`, then reports
+    /// `report`.
+    fn resolves_and_says(report: &str) -> String {
+        format!(
+            "sh -c 'git checkout --theirs -- . && git add -A && git rebase --continue && printf \"%s\\n\" \"$0\"' {}",
+            quote(report)
+        )
+    }
+
+    #[test]
+    fn with_its_checks_passing_it_pushes() {
+        let repos = Repos::new("checks-pass", "cart.rs=total = 3\n");
+        let report = "cart.rs: kept the branch's total.\nPassed: cargo build\n- **Passed:** `cargo clippy`\nAlready failing: cargo test: it failed on main too.";
+        let (code, out) = repos.sync_plan(&checked_plan(None), &resolves_and_says(report));
+        assert_eq!(code, Some(0), "{out}");
+        assert!(repos.synced(), "{out}");
+        let p = progress(&out);
+        assert!(p.synced && p.checks_stopped.is_none(), "{p:?}");
+        assert_eq!(p.agent.unwrap().checks().len(), 3);
+    }
+
+    #[test]
+    fn with_a_check_still_failing_it_stops_without_the_push() {
+        let repos = Repos::new("checks-fail", "cart.rs=total = 3\n");
+        let report = "Failed: cargo build: missing field.\nPassed: cargo build\nFailed: `cargo test`: 2 tests fail.";
+        let (code, out) = repos.sync_plan(&checked_plan(None), &resolves_and_says(report));
+        assert_eq!(code, Some(STOPPED as i32), "{out}");
+        assert!(!repos.mid_rebase(), "the rebase is done");
+        assert!(!repos.synced(), "{out}");
+        let p = progress(&out);
+        assert_eq!(
+            p.checks_stopped,
+            Some(vec!["cargo test".to_string()]),
+            "{out}"
+        );
+        assert!(p.push.is_none() && !p.synced);
+    }
+
+    #[test]
+    fn with_no_word_on_its_checks_it_stops_without_the_push() {
+        let repos = Repos::new("checks-quiet", "cart.rs=total = 3\n");
+        let (code, out) = repos.sync_plan(&checked_plan(None), RESOLVES);
+        assert_eq!(code, Some(STOPPED as i32), "{out}");
+        assert!(!repos.synced(), "{out}");
+        assert_eq!(progress(&out).checks_stopped, Some(Vec::new()), "{out}");
+        // With none to run, it can't wait for a word on them.
+        let repos = Repos::new("checks-none", "cart.rs=total = 3\n");
+        let (code, out) = repos.sync(&resolves_and_says("Not checked: none were given."));
+        assert_eq!(code, Some(0), "{out}");
+        assert!(repos.synced(), "{out}");
     }
 }
