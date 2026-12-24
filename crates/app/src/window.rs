@@ -23,6 +23,7 @@ mod run_tools;
 mod settings;
 mod stack;
 mod start_run;
+mod status_bar;
 mod tab_bar;
 
 use crate::file::{FileView, OpenLink};
@@ -56,6 +57,7 @@ use gpui::{
 use gpui_kit::component::input::{IndentInline, InputState, MoveDown, MoveLeft, MoveRight, MoveUp};
 use gpui_kit::component::scroll::Scrollbar;
 use proto::{AgentState, Container, Place};
+use status_bar::{Notice, Source};
 use std::{
     cell::Cell,
     sync::Arc,
@@ -132,9 +134,12 @@ pub struct Root {
     pub(crate) engine: Entity<browser::Engine>,
     /// The window is in front, as the system last said.
     in_front: bool,
-    /// Something that went wrong out of sight, such as a worktree that
-    /// couldn't be removed, until dismissed.
-    notice: Option<String>,
+    /// What went wrong out of sight, such as a worktree that couldn't be
+    /// removed, oldest first, each until dismissed: on the status bar.
+    notices: Vec<Notice>,
+    /// The status bar's list of every notice is open.
+    notices_open: bool,
+    notice_scroll: ScrollHandle,
     /// A file with unsaved edits in the active run, asked about before it
     /// closes.
     discard: Option<Discard>,
@@ -381,7 +386,9 @@ impl Root {
                 browser::Engine::new(profile)
             }),
             in_front: window.is_window_active(),
-            notice,
+            notices: Vec::new(),
+            notices_open: false,
+            notice_scroll: ScrollHandle::new(),
             listening: std::collections::HashMap::new(),
             page_tabs: std::collections::HashMap::new(),
             discard: None,
@@ -488,16 +495,17 @@ impl Root {
                 );
             }
         }
+        // The state file set aside at startup, if it was.
+        if let Some(notice) = notice {
+            root.tell(Source::Ridgerunner, notice);
+        }
         if !unread.is_empty() {
             let kept = format!(
                 "Saved workspaces left closed, and kept in the state file as they were: {}.",
                 unread.join("; ")
             );
             eprintln!("ridge: {kept}");
-            root.notice = Some(match root.notice.take() {
-                Some(notice) => format!("{notice} {kept}"),
-                None => kept,
-            });
+            root.tell(Source::Ridgerunner, kept);
         }
         root.active = active
             .unwrap_or(0)
@@ -1332,6 +1340,7 @@ impl Root {
             here.then_some((ws, id))
         });
         let Some((ws, run)) = found else { return };
+        let from = (ws.runs.iter().find(|r| r.id == run)).map(|r| Source::Run(ws.run_name(r)));
         // Only into the workspace's own places: not a scratch worktree
         // elsewhere, which may be gone in a minute. And only onto the run's
         // own branches, its branch and its stack's: a worktree on any other
@@ -1340,10 +1349,14 @@ impl Root {
             return;
         }
         if !ws.move_run(run, ev.worktree.clone(), cx) {
-            self.notice = Some(format!(
-                "The agent moved to {}; the run stays, with unsaved edits here",
-                ev.worktree
-            ));
+            let from = from.unwrap_or(Source::Ridgerunner);
+            self.tell(
+                from,
+                format!(
+                    "The agent moved to {}; the run stays, with unsaved edits here.",
+                    ev.worktree
+                ),
+            );
         }
         self.save(cx);
         cx.notify();
@@ -1352,15 +1365,22 @@ impl Root {
     /// A folder watched on `host` is gone: each run that had moved to it,
     /// as its agent went there, goes back to the worktree it began in.
     fn folder_removed(&mut self, host: Entity<Host>, ev: &FolderRemoved, cx: &mut Context<Self>) {
-        let mut stayed = false;
+        let mut stayed = Vec::new();
         for ws in self.workspaces.iter_mut().filter(|ws| ws.host == host) {
-            stayed |= !ws.folder_removed(&ev.path, cx).is_empty();
+            for id in ws.folder_removed(&ev.path, cx) {
+                if let Some(run) = ws.runs.iter().find(|r| r.id == id) {
+                    stayed.push(ws.run_name(run));
+                }
+            }
         }
-        if stayed {
-            self.notice = Some(format!(
-                "{} was removed; the run stays there, with unsaved edits",
-                ev.path
-            ));
+        for name in stayed {
+            self.tell(
+                Source::Run(name),
+                format!(
+                    "{} was removed; the run stays there, with unsaved edits.",
+                    ev.path
+                ),
+            );
         }
         self.save(cx);
         cx.notify();
@@ -2283,6 +2303,10 @@ impl Root {
             }
             return;
         }
+        if ev.keystroke.key == "escape" && self.close_notice_list(cx) {
+            cx.stop_propagation();
+            return;
+        }
         if ev.keystroke.key == "escape" && (self.chip_panel.is_some() || self.run_menu.is_some()) {
             self.close_chip_panel(cx);
             cx.stop_propagation();
@@ -3008,7 +3032,14 @@ impl Root {
 impl Render for Root {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = Theme::get(cx);
-        let body = self.body(&t, window, cx);
+        // The status bar along the foot, always there, so nothing above it
+        // moves as what it says comes and goes.
+        let body = div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .child(self.body(&t, window, cx).flex_1().min_h_0())
+            .child(self.status_bar(&t, cx));
         // The dialog last, so it paints over the rest.
         // The app's keys come first, over the dialogs as well as the run;
         // and the field keys a dialog takes for its own, such as ↑ and ↓ for
@@ -3102,29 +3133,6 @@ impl Root {
             .text_size(px(13.))
             .track_focus(&self.focus)
             .child(self.title_bar(&t, window, cx));
-        if let Some(notice) = &self.notice {
-            root = root.child(
-                div()
-                    .flex_none()
-                    .flex()
-                    .items_center()
-                    .gap(px(8.))
-                    .px(px(12.))
-                    .py(px(4.))
-                    .bg(t.chrome)
-                    .border_b_1()
-                    .border_color(t.border)
-                    .text_size(px(12.))
-                    .text_color(t.error)
-                    .child(div().flex_1().child(notice.clone()))
-                    .child(close_x(&t, "notice-close".into()).on_click(cx.listener(
-                        |this, _, _, cx| {
-                            this.notice = None;
-                            cx.notify();
-                        },
-                    ))),
-            );
-        }
         root = root.children(self.elsewhere_bar(&t, cx));
         if self.overview {
             return root.child(self.overview(&t, cx));
@@ -3132,25 +3140,6 @@ impl Root {
         let Some(ws) = self.workspace() else {
             return root.child(look::empty(&t, 1.3, div()));
         };
-        let trouble = (ws.host.read(cx).trouble()).or_else(|| {
-            let run = ws.run()?;
-            let host = run.place.host.read(cx);
-            host.trouble().map(|t| format!("Container: {t}"))
-        });
-        if let Some(trouble) = trouble {
-            root = root.child(
-                div()
-                    .flex_none()
-                    .px(px(12.))
-                    .py(px(4.))
-                    .bg(t.chrome)
-                    .border_b_1()
-                    .border_color(t.border)
-                    .text_size(px(12.))
-                    .text_color(t.muted)
-                    .child(trouble),
-            );
-        }
         if let Some(strip) = self.run_strip(ws, &t, window, cx) {
             root = root.child(strip);
         }
@@ -3266,6 +3255,7 @@ impl Root {
             RunState::Working,
             RunState::Idle,
         ];
+        // Centered across the pane, as wide as a group gets.
         let mut page = div()
             .id("overview-page")
             .size_full()
@@ -3273,8 +3263,19 @@ impl Root {
             .overflow_y_scroll()
             .flex()
             .flex_col()
+            .items_center()
             .gap(px(18.))
-            .p(px(24.));
+            .p(px(24.))
+            .child(
+                div()
+                    .w_full()
+                    .max_w(px(900.))
+                    .mb(px(-6.))
+                    .text_size(px(16.))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(t.bright)
+                    .child("Runs"),
+            );
         for state in order {
             let mut group: Vec<_> = rows.iter().filter(|row| row.0 == state).collect();
             if group.is_empty() {
@@ -3290,7 +3291,7 @@ impl Root {
             for &&(state, since, w, r) in &group {
                 let ws = &self.workspaces[w];
                 let name = ws.run_name(&ws.runs[r]);
-                let host = ws.host.read(cx).target.short().to_string();
+                let host = ws.host.read(cx).status().who.name();
                 list = list.child(
                     div()
                         .id(SharedString::from(format!("row-{w}-{r}")))
@@ -3323,6 +3324,7 @@ impl Root {
             }
             page = page.child(
                 div()
+                    .w_full()
                     .flex()
                     .flex_col()
                     .gap(px(8.))
@@ -3336,12 +3338,97 @@ impl Root {
                     .child(list),
             );
         }
+        page = page.children(self.connections(t, cx));
         div()
             .relative()
             .flex_1()
             .min_h_0()
             .child(page)
             .child(Scrollbar::vertical(&self.overview_scroll).id("overview-scrollbar"))
+    }
+
+    /// The overview's Connections, under its runs: a card of its own, set
+    /// apart from the runs' groups, with a row for every machine a
+    /// workspace or run is on, what's there, and how its link is. The
+    /// status bar shows no link on the overview: this says it.
+    fn connections(&self, t: &Theme, cx: &App) -> Option<Div> {
+        if self.hosts.is_empty() {
+            return None;
+        }
+        let rows = self.hosts.iter().enumerate().map(|(i, host)| {
+            let status = host.read(cx).status();
+            // What's there: the workspaces on it, and the runs in it, for a
+            // container.
+            let mut there: Vec<String> = (self.workspaces.iter())
+                .filter(|ws| &ws.host == host)
+                .map(|ws| ws.name.clone())
+                .collect();
+            for ws in &self.workspaces {
+                for run in (ws.runs.iter()).filter(|r| &r.place.host == host && ws.host != *host) {
+                    there.push(format!("{}'s run {}", ws.name, ws.run_name(run)));
+                }
+            }
+            let troubled = status.troubled();
+            let detail = SharedString::from(status.detail());
+            div()
+                .id(SharedString::from(format!("connection-{i}")))
+                .flex()
+                .items_center()
+                .gap(px(10.))
+                .px(px(14.))
+                .py(px(7.))
+                .rounded(px(5.))
+                .hover(|s| s.bg(t.hover))
+                .tooltip(move |window, cx| {
+                    gpui_kit::component::tooltip::Tooltip::new(detail.clone())
+                        .max_w(px(420.))
+                        .text_size(px(12.5))
+                        .build(window, cx)
+                })
+                .child(dot(if troubled { t.input } else { t.faint }, false))
+                .child(
+                    div()
+                        .flex_none()
+                        .text_color(if troubled { t.bright } else { t.text })
+                        .child(status.who.name()),
+                )
+                .child(
+                    Clipped::new(there.join(", "))
+                        .el(SharedString::from(format!("connection-there-{i}")))
+                        .flex_1()
+                        .text_color(t.faint),
+                )
+                .child(
+                    div()
+                        .flex_none()
+                        .text_size(px(12.))
+                        .text_color(if troubled { t.input } else { t.faint })
+                        .child(status.state()),
+                )
+        });
+        Some(
+            div()
+                .w_full()
+                .max_w(px(900.))
+                .mt(px(10.))
+                .flex()
+                .flex_col()
+                .p(px(6.))
+                .bg(t.chrome)
+                .border_1()
+                .border_color(t.border)
+                .rounded(px(9.))
+                .child(
+                    heading("Connections")
+                        .px(px(14.))
+                        .pt(px(4.))
+                        .pb(px(4.))
+                        .text_size(px(12.))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(t.muted),
+                )
+                .children(rows),
+        )
     }
 }
 
@@ -3892,9 +3979,10 @@ impl Root {
         let (host, checkout) = (ws.host.clone(), ws.path.clone());
         for p in dropped {
             let Removing { worktree, branches } = removing(&p.path);
+            let from = Source::folder(&p.path);
             let worktree = (worktree && p.path != checkout).then_some(p.path);
             if worktree.is_some() || !branches.is_empty() {
-                self.clear_away(&host, &checkout, worktree, branches, None, cx);
+                self.clear_away(&host, &checkout, worktree, branches, from, None, cx);
             }
         }
         if closing.run.is_none() {
@@ -3930,6 +4018,7 @@ impl Root {
             return;
         };
         let run = ws.runs.remove(at);
+        let from = Source::Run(ws.run_name(&run));
         // Its name's field goes with it, and would keep the keys.
         let ws_id = ws.id;
         if matches!(self.renaming, Some((Renaming::Run { ws, id: r }, _)) if (ws, r) == (ws_id, id))
@@ -3975,6 +4064,7 @@ impl Root {
         match container {
             // Removing the container ends everything in it.
             Some(container) => {
+                let boxed = Source::Container(run.place.host.read(cx).target.short().to_string());
                 run.place.host.update(cx, |h, _| {
                     for session in &sessions {
                         h.close_session(session);
@@ -3989,11 +4079,16 @@ impl Root {
                         move |result, cx| {
                             let _ = this.update(cx, |root, cx| {
                                 if let Err(e) = result {
-                                    root.tell(format!("The run's container wasn't removed: {e}"));
+                                    root.tell(
+                                        boxed,
+                                        format!("The run's container wasn't removed: {e}"),
+                                    );
                                 }
                                 // Its folder is free once nothing in the
                                 // container holds it.
-                                root.clear_away(&host2, &checkout, worktree, branches, done, cx);
+                                root.clear_away(
+                                    &host2, &checkout, worktree, branches, from, done, cx,
+                                );
                                 cx.notify();
                             });
                         },
@@ -4012,7 +4107,9 @@ impl Root {
                         &sessions,
                         move |cx| {
                             let _ = this.update(cx, |root, cx| {
-                                root.clear_away(&host2, &checkout, worktree, branches, done, cx);
+                                root.clear_away(
+                                    &host2, &checkout, worktree, branches, from, done, cx,
+                                );
                                 cx.notify();
                             });
                         },
@@ -4028,12 +4125,14 @@ impl Root {
     /// from the repository at `repo`: each only if merged, unless forced.
     /// Only what wasn't done, a branch kept or a failure, shows in the
     /// notice; `done` hears all of it, a deleted branch's commit too.
+    #[allow(clippy::too_many_arguments)] // each is the close's own, none a setting
     fn clear_away(
         &mut self,
         host: &Entity<Host>,
         repo: &str,
         worktree: Option<String>,
         branches: Vec<close_plan::Deleting>,
+        from: Source,
         done: Option<Done>,
         cx: &mut Context<Self>,
     ) {
@@ -4047,6 +4146,7 @@ impl Root {
                     repo,
                     branches,
                     "Closed the run.".into(),
+                    from,
                     done,
                     cx,
                 )
@@ -4069,24 +4169,16 @@ impl Root {
                             );
                         }
                         let _ = this.update(cx, |root, cx| {
-                            root.tell(e.clone());
+                            root.tell(from, e.clone());
                             cx.notify();
                         });
                         return done.map_or((), |done| done(Err(e), cx));
                     }
                     let removed = format!("Removed the worktree {name}.");
-                    delete_branches(this, host2, repo, branches, removed, done, cx)
+                    delete_branches(this, host2, repo, branches, removed, from, done, cx)
                 },
                 cx,
             )
-        });
-    }
-
-    /// Adds to the notice, after what it says already.
-    pub(super) fn tell(&mut self, text: String) {
-        self.notice = Some(match self.notice.take() {
-            Some(notice) => format!("{notice} {text}"),
-            None => text,
         });
     }
 
@@ -4514,12 +4606,14 @@ fn unsaved_edits(ws: &Workspace, run: Option<u32>, cx: &App) -> Vec<String> {
 /// then tells `done` all of it after `answer`. A branch kept shows in the
 /// notice unless it was deleted only if merged without asking; one
 /// deleted, or gone already, is what was asked and doesn't.
+#[allow(clippy::too_many_arguments)] // each is the close's own, none a setting
 fn delete_branches(
     this: gpui::WeakEntity<Root>,
     host: Entity<Host>,
     repo: String,
     mut branches: Vec<close_plan::Deleting>,
     answer: String,
+    from: Source,
     done: Option<Done>,
     cx: &mut App,
 ) {
@@ -4546,8 +4640,9 @@ fn delete_branches(
                     Err(e) => {
                         let kept = format!("Kept the branch {b}: {e}.");
                         if deleting.tell {
+                            let from = from.clone();
                             let _ = this.update(cx, |root, cx| {
-                                root.tell(kept.clone());
+                                root.tell(from, kept.clone());
                                 cx.notify();
                             });
                         }
@@ -4555,7 +4650,7 @@ fn delete_branches(
                     }
                 };
                 let answer = format!("{answer} {said}");
-                delete_branches(this, host2, repo2, branches, answer, done, cx)
+                delete_branches(this, host2, repo2, branches, answer, from, done, cx)
             },
             cx,
         )

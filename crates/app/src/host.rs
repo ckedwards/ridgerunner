@@ -1,9 +1,11 @@
 //! A host: this machine, an SSH host or a container, reached through its
-//! `ridged`. Every workspace there shares its link. The link is pinged, and
-//! replaced when it drops or goes quiet; terminal sessions live in `ridged`,
-//! so they attach again as they were.
+//! `ridged`. Every workspace there shares its link. The link is replaced when
+//! it breaks; it's pinged too, and only said to be slow when it goes quiet,
+//! unless it stays silent long enough to give up on (see [`crate::status`]).
+//! Terminal sessions live in `ridged`, so they attach again as they were.
 
-use crate::link::{Daemon, Delivery, Link, Sender, Target};
+use crate::link::{Daemon, Delivery, Hop, Link, Sender, Target};
+use crate::status::{self, Health, LinkStatus, Quiet, Who};
 use crate::workspace::AgentKind;
 use futures::{StreamExt, channel::mpsc};
 use gpui::{App, AppContext, Context, Entity};
@@ -15,10 +17,9 @@ use std::{
 };
 use term::{Colors, Pty, TerminalView};
 
-/// How often the link is pinged, and how long without an answer before it
-/// is given up as dead and replaced.
+/// How often the link is pinged. How long without an answer counts as slow,
+/// and as gone, is in [`crate::status`].
 const PING: Duration = Duration::from_secs(1);
-const DEAD: Duration = Duration::from_secs(3);
 
 /// What arrives from the threads that connect and read links. Each link has
 /// a generation, so a late word from a replaced one is ignored.
@@ -172,6 +173,8 @@ pub struct Host {
     next_end: u64,
     /// Stopped for good: its container is gone.
     stopped: bool,
+    /// Connected at least once, so a failure since is a reconnect.
+    ever_up: bool,
     /// Questions with one answer each, by [`answer_key`], with the request
     /// to ask again on a new link: they're reads, so asking twice is
     /// harmless.
@@ -258,6 +261,7 @@ impl Host {
             wanted_ends: HashMap::new(),
             next_end: 0,
             stopped: false,
+            ever_up: false,
             asked: HashMap::new(),
             watched: HashMap::new(),
             next_listener: 0,
@@ -984,20 +988,46 @@ impl Host {
         matches!(self.link, LinkState::Up { .. })
     }
 
-    /// While the link is down: what to say about it.
-    pub fn trouble(&self) -> Option<String> {
-        match &self.link {
-            LinkState::Up { .. } => None,
+    /// How the link is, for the status bar.
+    pub fn status(&self) -> LinkStatus {
+        let who = match self.target.hops.last() {
+            None => Who::ThisMachine,
+            Some(Hop::Ssh(host)) => Who::Host(host.clone()),
+            Some(Hop::Container { name, .. }) => Who::Container(name.clone()),
+        };
+        let health = match &self.link {
+            LinkState::Up { last_pong, rtt, .. } => match status::quiet(last_pong.elapsed()) {
+                Quiet::Answering => Health::Up { rtt: *rtt },
+                Quiet::Slow(quiet) => Health::Slow { quiet },
+                // Until the next tick replaces it.
+                Quiet::GiveUp => Health::Slow {
+                    quiet: last_pong.elapsed(),
+                },
+            },
+            LinkState::Connecting {
+                last_error: None, ..
+            } => Health::Connecting,
             LinkState::Connecting {
                 attempt,
-                last_error: None,
-            } if *attempt == 0 => Some(format!("Connecting to {}…", self.target.short())),
-            LinkState::Connecting { last_error, .. } => Some(format!(
-                "Can't reach {}, trying again: {}",
-                self.target.short(),
-                last_error.as_deref().unwrap_or("no answer")
-            )),
-        }
+                last_error: Some(why),
+            } => match self.ever_up {
+                true => Health::Reconnecting {
+                    why: why.clone(),
+                    tries: *attempt,
+                },
+                false => Health::Unreachable {
+                    why: why.clone(),
+                    tries: *attempt,
+                },
+            },
+        };
+        LinkStatus { who, health }
+    }
+
+    /// While the link isn't up and answering: what the status bar says of it.
+    pub fn trouble(&self) -> Option<String> {
+        let status = self.status();
+        status.troubled().then(|| status.label())
     }
 
     fn sender(&self) -> Option<Sender> {
@@ -1103,10 +1133,19 @@ impl Host {
             link, last_pong, ..
         } = &self.link
         {
-            if last_pong.elapsed() > DEAD {
-                self.reconnect(format!("no answer for {} s", DEAD.as_secs()), cx);
-                cx.notify();
-                return;
+            // A slow link is only said to be slow: replacing it would send
+            // the busy `ridged` every watch and session again. It's replaced
+            // when it breaks, or as a last resort after a long silence.
+            match status::quiet(last_pong.elapsed()) {
+                Quiet::Answering => {}
+                // The seconds on the status bar count up.
+                Quiet::Slow(_) => cx.notify(),
+                Quiet::GiveUp => {
+                    let why = format!("no answer for {} s", status::GIVE_UP.as_secs());
+                    self.reconnect(why, cx);
+                    cx.notify();
+                    return;
+                }
             }
             let _ = link.sender().send(&Request::Ping { sent: now_micros() });
         }
@@ -1126,6 +1165,7 @@ impl Host {
                     link.server_pid
                 );
                 let sender = link.sender();
+                self.ever_up = true;
                 self.link = LinkState::Up {
                     link,
                     last_pong: Instant::now(),

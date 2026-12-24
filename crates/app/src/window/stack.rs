@@ -222,7 +222,8 @@ impl Root {
         let Some(workspace) = self.workspace_by_id(ws) else {
             return;
         };
-        let Some(path) = (workspace.runs.iter().find(|r| r.id == run)).map(|r| r.path.clone())
+        let Some((path, from)) = (workspace.runs.iter().find(|r| r.id == run))
+            .map(|r| (r.path.clone(), Source::Run(workspace.run_name(r))))
         else {
             return;
         };
@@ -234,7 +235,7 @@ impl Root {
                 move |result, cx| {
                     if let Err(e) = result {
                         let _ = this.update(cx, |root, cx| {
-                            root.notice = Some(format!("gh stack: {e}"));
+                            root.tell(from, format!("gh stack: {e}"));
                             cx.notify();
                         });
                     }
