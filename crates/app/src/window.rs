@@ -3035,13 +3035,6 @@ impl Root {
                         ))
                     }),
             )
-            .children(session_elsewhere_bar(
-                &run.place.host,
-                &agent.session,
-                true,
-                t,
-                cx,
-            ))
             .child(div().flex_1().min_h_0().child(agent.view.clone()))
             // Last, so it's over the agent's terminal.
             .when(!wide, |d| {
@@ -3201,13 +3194,6 @@ impl Root {
                     run.left_behind(tab)
                         .map(|b| behind_bar(&tab.session, b, &t, cx)),
                 )
-                .children(session_elsewhere_bar(
-                    &run.place.host,
-                    &tab.session,
-                    false,
-                    &t,
-                    cx,
-                ))
                 .child(div().flex_1().min_h_0().child(tab.view.clone())),
             (false, Some(Tab::File { view, .. })) => div().size_full().children(view.clone()),
             (false, Some(Tab::Page { view: Some(v), .. } | Tab::Agent { view: Some(v), .. })) => {
@@ -4748,67 +4734,6 @@ fn checkbox(
                 .when(on, |d| d.bg(t.accent)),
         )
         .child(label.to_string())
-}
-
-/// Across the top of a session still in another build's `ridged`, as after
-/// an update, whose screen there shows below it, read only: Restart here
-/// ends it there and starts it here. `None` for any other session.
-fn session_elsewhere_bar(
-    host: &Entity<Host>,
-    session: &str,
-    agent: bool,
-    t: &Theme,
-    cx: &mut Context<Root>,
-) -> Option<Div> {
-    let state = host.read(cx).session(session)?.elsewhere?;
-    let text = match (agent, state) {
-        (true, Some(state)) => format!(
-            "Still running in another version of Ridgerunner, read only here: {}. \
-             Restart here resumes its conversation.",
-            match state {
-                AgentState::Working => "working",
-                AgentState::NeedsYou => "needs you",
-                AgentState::Done => "done",
-            }
-        ),
-        (true, None) => "Still running in another version of Ridgerunner, read only here. \
-                         Restart here resumes its conversation."
-            .into(),
-        (false, _) => "Still running in another version of Ridgerunner, read only here. \
-                       Restart here starts a new shell, ending what runs in this one."
-            .into(),
-    };
-    let (host, session) = (host.clone(), session.to_string());
-    Some(
-        div()
-            .min_h(px(30.))
-            .flex_none()
-            .flex()
-            .items_center()
-            .gap(px(14.))
-            .px(px(12.))
-            .py(px(4.))
-            .border_b_1()
-            .border_color(t.border)
-            .bg(t.chrome)
-            .text_size(px(12.))
-            .text_color(t.input)
-            .child(div().flex_1().min_w_0().child(text))
-            .child(
-                div()
-                    .id(SharedString::from(format!("restart-here {session}")))
-                    .flex_none()
-                    .cursor_pointer()
-                    .text_color(t.bright)
-                    .hover(|s| s.text_color(t.input))
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        host.update(cx, |h, _| h.restart_here(&session));
-                        this.focus_active(window, cx);
-                        cx.notify();
-                    }))
-                    .child("Restart here"),
-            ),
-    )
 }
 
 /// A small "×" that closes something, without selecting what it sits on.

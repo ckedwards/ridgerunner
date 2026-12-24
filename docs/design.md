@@ -520,12 +520,13 @@ still in the old one, which the new app can't attach to. They aren't started a s
 the user restarts them at a stopping place.
 
 - **A run still in the old server** shows each of its sessions there as it is, read only: the
-  agent's pane and each shell tab show the old screen, kept up to date, under a bar saying it's
-  still running in another version of Ridgerunner, with the agent's state, and Restart here.
-  The run's state follows the old agent's, with its sound when it's done or needs you.
-- **Restart here** ends the old session and starts it in the new server, as after a restart:
+  agent's pane and each shell tab show the old screen, kept up to date, with no bar or mark of
+  their own. The agent's pane header shows its state, as for any run, and the run's state
+  follows the old agent's, with its sound when it's done or needs you.
+- **A bar across the window** is the one place that says so: it counts the runs still in
+  another version, with Restart all.
+- **Restart all** ends each old session and starts it in the new server, as after a restart:
   the agent resumes its conversation, and a shell starts afresh.
-- **A bar across the window** counts the runs still in another version, with Restart all.
 - **Closing a run** ends its sessions in the old server too.
 - **The old server** exits once it has no sessions left, by the idle rule.
 
@@ -1839,6 +1840,7 @@ one 908-byte version from January 2021, a library only, with no command and no r
 | 2026-12-23 | The overview shows no link on the status bar. Under its runs, which get a "Runs" heading, a Connections card lists every machine a workspace or run is on, with what's there and how its link is, and its content is centered across the pane. Picked from mockups over one line of machines as chips, above or under the runs, and over the bar showing a host only while in trouble, or every host always |
 | 2026-12-23 | A run can be set to close itself once its work is merged, removing its worktree and deleting its branches: from "Close when merged" in its right-click menu in the run strip and a switch in its branch menu, both. A set run has a purple ◷ in the strip, whose hover says what it means; with one run, on its chip; and in the overview. No count of how much of a stack has merged. All or nothing: it closes only once every pull request is merged and all of it is safe to delete; if anything isn't, it's no longer set, its ◷ turns amber until next shown, and its hover, or with one run the branch menu, says why, in a few words; no notice. On screen, a 10 s countdown over its tabs with Keep open and Close now; off screen it closes at once. Once closed, a notice on the status bar that goes after 10 s of the window in front. Picked from mockups over setting it in the close dialog, by the agent, from GitHub's auto-merge or as a default in Settings; over closing a stack's branches as each merges; over a notice line, a system notification or a Closed group in the overview; and over closing at once or waiting until the run is left. The user's decisions, with the 10 s, the countdown's and the notice's, the chip and the overview proposed and accepted. How a merge is noticed, asking `gh` once a minute for each set run, on screen or not, which makes an exception to the first resource rule, is the implementation's, not decided by the user |
 | 2026-12-23 | Notices on the status bar are trouble or news: trouble stays until dismissed, and news, with nothing left to do, goes after 10 s of the window in front and isn't kept in the list. The first news is a run closed once merged. Proposed for that, and agreed by the user over every notice expiring, which could hide something left to deal with, as a worktree still on disk |
+| 2026-12-23 | After an update, only the bar across the window says runs are still in another version of Ridgerunner, with its count and Restart all. The bar over each session still there, with its Restart here, goes, and nothing takes its place, so the old sessions are restarted together by Restart all. The user found it excessive that a run on screen said the same thing three times, over the window, its shell and its agent, and, shown mockups of a small "old version" tag with Restart in each session's header instead, chose just the window bar. The user's decision |
 
 ## References
 
