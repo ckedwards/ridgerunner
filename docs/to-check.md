@@ -1085,8 +1085,9 @@ commands: the rows and their headings, a running server's header, a failure, the
 the taken-port card, the empty list and the collapsed strip match the mockups. The keys and
 clicks are untried.
 
-- [ ] **The tabs:** a click on Claude and on Commands switches between them; the agent's
-      state and time show only on its tab; ⇄ still switches the agent.
+- [ ] **The tabs:** a click on Claude and on Commands switches between them, and nothing in
+      the bar moves: both names, ⇄, Commands' dot and the agent's state and time stay put; ⇄
+      still switches the agent from either tab.
 - [ ] **Ctrl+Shift+K** opens the sidebar on Commands, and with Commands shown closes it;
       Ctrl+Shift+A shows the agent from Commands.
 - [ ] **The collapsed strip:** ⇤, the agent's mark with its dot, and ▶ with a blue dot while

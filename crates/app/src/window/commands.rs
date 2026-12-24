@@ -513,9 +513,12 @@ impl Root {
         cx: &mut Context<Self>,
     ) -> Div {
         let (state, _) = run.state(cx);
+        // Showing one changes its colors and nothing else: its contents, its
+        // weight and what follows stay where they are.
         let tab = |id: &'static str, shown: bool| {
             div()
                 .id(id)
+                .relative()
                 .h_full()
                 .flex()
                 .items_center()
@@ -526,7 +529,15 @@ impl Root {
                 .cursor_pointer()
                 .text_color(if shown { t.bright } else { t.muted })
                 .when(shown, |d| {
-                    d.bg(t.bg).border_t_2().border_color(t.accent).border_r_1()
+                    d.bg(t.bg).child(
+                        div()
+                            .absolute()
+                            .top_0()
+                            .left_0()
+                            .right_0()
+                            .h(px(2.))
+                            .bg(t.accent),
+                    )
                 })
                 .when(!shown, |d| d.hover(|s| s.text_color(t.bright)))
         };
@@ -536,46 +547,38 @@ impl Root {
             .on_click(cx.listener(|this, _, window, cx| this.show_pane(Pane::Agent, window, cx)))
             .child(state_dot(t, state))
             .child(crate::look::agent_icon(run.kind, 13., t))
+            .child(run.kind.short())
             .child(
                 div()
-                    .when(agent_shown, |d| d.font_weight(FontWeight::SEMIBOLD))
-                    .child(run.kind.short()),
-            )
-            .when(agent_shown, |d| {
-                d.child(
-                    div()
-                        .id("agent-kind")
-                        .text_color(t.muted)
-                        .rounded(px(4.))
-                        .px(px(3.))
-                        .hover(|s| s.bg(t.hover).text_color(t.bright))
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            cx.stop_propagation();
-                            this.ask_switch_agent(ws_id, run_id, cx)
-                        }))
-                        .child("⇄"),
-                )
-            });
+                    .id("agent-kind")
+                    .text_color(t.muted)
+                    .rounded(px(4.))
+                    .px(px(3.))
+                    .hover(|s| s.bg(t.hover).text_color(t.bright))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        cx.stop_propagation();
+                        this.ask_switch_agent(ws_id, run_id, cx)
+                    }))
+                    .child("⇄"),
+            );
         let commands_shown = run.pane == Pane::Commands;
         let commands = tab("pane-commands", commands_shown)
             .on_click(cx.listener(|this, _, window, cx| this.show_pane(Pane::Commands, window, cx)))
             .child(div().text_size(px(9.)).child("▶"))
             .child("Commands")
-            .children((!commands_shown).then(|| commands_dot(run, t)).flatten());
+            .children(commands_dot(run, t));
         div()
             .h_full()
             .flex()
             .items_center()
             .child(agent)
             .child(commands)
-            .when(agent_shown, |d| {
-                d.child(
-                    div()
-                        .pl(px(10.))
-                        .min_w_0()
-                        .child(Clipped::new(status).el("agent-status").text_color(t.muted)),
-                )
-            })
+            .child(
+                div()
+                    .pl(px(10.))
+                    .min_w_0()
+                    .child(Clipped::new(status).el("agent-status").text_color(t.muted)),
+            )
     }
 
     /// The collapsed sidebar's strip: ⇤, then each tab as an icon with its
@@ -1438,7 +1441,7 @@ fn shown_terminal(run: &Run, cx: &App) -> Option<Entity<TerminalView>> {
         .map(|(_, v)| v.clone())
 }
 
-/// The Commands tab's dot while it's hidden: red for a command failed since
+/// The Commands tab's dot: red for a command failed since
 /// it was looked at, else blue while one runs.
 fn commands_dot(run: &Run, t: &Theme) -> Option<Div> {
     let panel = &run.commands;
