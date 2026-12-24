@@ -876,8 +876,9 @@ into a run they started from the "+".
   `existing_branch`, a branch that exists and is in no worktree, a local one or a remote's as
   fetched, which gets a local branch tracking it, and its whole stack if it's in one on
   GitHub, as in [Stacks](#stacks); or `worktree`, the full path of a worktree of
-  the workspace's repository that no run has open. And `prompt`, the new agent's first message.
-  No title: the run is named after the branch it starts on.
+  the workspace's repository that no run has open. And `prompt`, the new agent's first message,
+  and `why`, a sentence on why the work was split out. No title: the run is named after the
+  branch it starts on.
 - **What it starts:** in the agent's workspace, a run in that worktree, as the "+" dialog makes
   one, its agent given the prompt. Never the checkout as it is, nor in another workspace.
 - **The setting:** with "Runs by the agent" Off, it's refused, saying so.
@@ -900,6 +901,12 @@ into a run they started from the "+".
   tell the user where to look. A failure, such as a branch that exists, comes back as the tool's error.
 - **The prompt stands alone:** the new agent has none of the other's conversation, which the
   tool's description says.
+- **The new agent is told who started its run and why,** so it, and the user reading its
+  terminal, can tell an agent's run from one the user started. Its first message opens with a
+  line the app writes, naming the calling run as `runs` does (its name in the strip, its branch
+  when that differs, its pull request when known) and saying an agent started it, not the user,
+  then the agent's `why`, refused when missing or empty, then the prompt. The app writes who, so
+  it can't be left out or wrong.
 - **Left out:** driving another run's agent once it has started. Closing runs is
   [`close_run`](#the-agent-closes-a-run)'s.
 
@@ -911,6 +918,8 @@ How it's built:
 - **The prompt goes to Claude Code as its prompt argument,** after `--` so a prompt starting with
   `-` isn't read as an option, and only on the first start, when `sh` picks `--session-id`. It
   isn't saved: a resume carries on the conversation that began with it.
+- **The opening line goes in front of the prompt** in the app, from the calling run it already
+  found for the call, before the prompt goes to Claude Code.
 - **The answer waits longer for `start_run`,** 15 minutes in place of 2, as a devcontainer's
   first build takes minutes.
 
@@ -1885,6 +1894,7 @@ one 908-byte version from January 2021, a library only, with no command and no r
 | 2026-12-23 | Every item in a right-click menu has an icon, in a column of its own before its label, so the labels line up: the run strip's (Close ×, Close when merged, Bring to front and Move to back as arrows to a line), the tab's (Rename ✎, Close ×) and a file's (Keep open as a pin, Close ×, Open in a tab as a window). An on-or-off item shows an empty box while off and a ticked one while on, in place of a ✓ beside it and a blank while off, which left its label out of line. The user's decision; which icons, and the file menu having them too, were proposed, not picked by the user |
 | 2026-12-23 | A page tab can be muted, through Ladybird's own per-tab mute rather than by suspending the page's audio, which a page can detect. A speaker on the tab shows while the page plays sound and mutes it on a click; a muted page keeps a crossed speaker, bright while it makes sound and faint once quiet, which unmutes it. The tab's right-click menu has Mute page or Unmute page. Per tab only, with no mute for every page; kept with the layout per tab, not per site; the agent's own page starts muted. The user's decision, approving the proposal and its mockup |
 | 2026-12-23 | Moving the tab shown left and right, Ctrl+Alt+PageUp and Ctrl+Alt+PageDown, are two shortcuts in the table, so the Shortcuts tab shows them and they can be changed. Asked for by the user |
+| 2026-12-23 | A run started by an agent's `start_run` tells its agent who started it and why: the user's decision, after finding a run another agent had started with nothing in its prompt saying so. How, proposed by the agent: the app opens the new agent's first message with a line naming the calling run (its name, its branch when that differs, its pull request) and saying an agent started it, not the user, and `start_run` takes a required `why`, a sentence that goes in that line. Left out: anything in the run strip saying who started a run |
 
 ## References
 

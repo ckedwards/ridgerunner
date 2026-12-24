@@ -91,7 +91,7 @@ fn tools() -> Value {
         },
         {
             "name": "start_run",
-            "description": "Starts another run in your workspace, for work that belongs on a branch of its own, such as a bug beside the one you're fixing or a follow-up, with its own agent, which begins with `prompt`. It works in a new worktree on a new branch (`branch`, from `from`), in a new worktree on a branch that exists (`existing_branch`, a local branch or a remote's such as `origin/fix`, which gets a local branch tracking it), or in a worktree that exists and no run has open (`worktree`): give one of the three. A branch that exists and is in a stack on GitHub brings the whole stack, which the new run can move along: for a stacked pull request, give its branch as `existing_branch` (`gh pr view <number> --json headRefName` names it). The run appears in the workspace's run strip without taking the user's screen. The new agent has none of your conversation, so the prompt has to stand alone: what to do, where, and what you found. Answers once the run has started, with its branch and folder. The run is named after the branch it starts on, and keeps that name as its branch changes.",
+            "description": "Starts another run in your workspace, for work that belongs on a branch of its own, such as a bug beside the one you're fixing or a follow-up, with its own agent, which begins with `prompt`. Ridgerunner opens that prompt with a line of its own, naming your run as the one that started it, not the user, and giving `why`, so the new agent and the user reading its terminal know where the run came from. It works in a new worktree on a new branch (`branch`, from `from`), in a new worktree on a branch that exists (`existing_branch`, a local branch or a remote's such as `origin/fix`, which gets a local branch tracking it), or in a worktree that exists and no run has open (`worktree`): give one of the three. A branch that exists and is in a stack on GitHub brings the whole stack, which the new run can move along: for a stacked pull request, give its branch as `existing_branch` (`gh pr view <number> --json headRefName` names it). The run appears in the workspace's run strip without taking the user's screen. The new agent has none of your conversation, so the prompt has to stand alone: what to do, where, and what you found; who started the run is Ridgerunner's line, not yours to write. Answers once the run has started, with its branch and folder. The run is named after the branch it starts on, and keeps that name as its branch changes.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -99,9 +99,10 @@ fn tools() -> Value {
                     "from": {"type": "string", "description": "With `branch`: the branch to start it from, your run's branch if not given."},
                     "existing_branch": {"type": "string", "description": "A branch that exists and is in no worktree: a local one, or a remote's as fetched, such as `origin/fix`."},
                     "worktree": {"type": "string", "description": "The full path of a worktree of your workspace's repository that no run has open, as `git worktree list` gives it."},
-                    "prompt": {"type": "string", "description": "The new run's agent's first message."}
+                    "prompt": {"type": "string", "description": "The new run's agent's first message, after Ridgerunner's line saying who started the run and why."},
+                    "why": {"type": "string", "description": "One sentence on what you were doing and why this work goes in a run of its own, such as what the user asked for or what you found."}
                 },
-                "required": ["prompt"]
+                "required": ["prompt", "why"]
             }
         },
         {
