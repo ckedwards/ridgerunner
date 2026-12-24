@@ -1185,6 +1185,17 @@ stack`; the clicks are untried.
       the sync pushes.
 - [ ] **With Copilot,** `shell(cargo build)` and the like let it run the checks without
       asking.
+- [ ] **Check a clean rebase too,** in the options under Push after, off each time they open,
+      with its note under it; with no build, lint or test commands, the note says so.
+- [ ] **A clean rebase, ticked:** ✓ Sync · no conflicts, then a "Check `cargo build`" row
+      for each, live with "· checking" and the command's own output below while it runs;
+      all passing, it pushes, and the card lists ✓ each check under "No conflicts.". In a
+      stack it runs on the top branch and ends back on yours; the whole stack starts with
+      `gh stack rebase`, not `gh stack sync`.
+- [ ] **A clean rebase that breaks a check:** the checks stop at the first that fails, ✗ it,
+      and "Claude fixes what the rebase broke" starts; fixed, the card lists what it changed
+      and the checks; not fixed, "The rebase broke the checks, and Claude couldn't fix
+      them", with Hand to Claude, Undo and a shell, and nothing pushed.
 - [ ] **⌄ Its whole output** shows the script's own output in place of the steps and the
       card, filling the area with one scrollbar, the terminal's; "⌃ Hide its whole output",
       at the top, brings them back. Hidden, the steps and card scroll with the source view's
