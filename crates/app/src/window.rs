@@ -2425,6 +2425,12 @@ impl Root {
             (true, "tab") if has_run => {
                 self.select_position((at + positions - 1) % positions, window, cx)
             }
+            // The workspace's runs, as a click in the run strip.
+            (true, "pagedown" | "pageup") if !self.overview => {
+                if let Some(run) = ws.neighbor_run(key == "pagedown") {
+                    self.select_run(run, window, cx)
+                }
+            }
             (false, "pagedown") => {
                 let next = (self.active + 1) % self.workspaces.len();
                 self.select_workspace(next, window, cx)
