@@ -212,6 +212,19 @@ fn answer_key(event: &Event) -> Option<String> {
 
 impl Host {
     pub fn new(target: Target, daemon: Arc<Daemon>, owner: String, cx: &mut Context<Self>) -> Self {
+        let mut host = Self::unconnected(target, daemon, owner, cx);
+        host.connect(Duration::ZERO);
+        host
+    }
+
+    /// A host that hasn't started connecting. Tests use one: connecting
+    /// starts a thread, which their deterministic scheduler can't follow.
+    fn unconnected(
+        target: Target,
+        daemon: Arc<Daemon>,
+        owner: String,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let (tx, mut rx) = mpsc::unbounded::<Message>();
         cx.spawn(async move |this, cx| {
             while let Some(message) = rx.next().await {
@@ -234,7 +247,7 @@ impl Host {
             }
         })
         .detach();
-        let mut host = Self {
+        Self {
             target,
             daemon,
             tx,
@@ -265,9 +278,7 @@ impl Host {
             asked: HashMap::new(),
             watched: HashMap::new(),
             next_listener: 0,
-        };
-        host.connect(Duration::ZERO);
-        host
+        }
     }
 
     /// Starts a terminal session, in the first folder of `cwd` there is, or
@@ -1656,11 +1667,13 @@ mod tests {
         }
     }
 
-    /// A host that never connects: there's no `ridged` to deploy.
+    /// A host that never connects. `Host::new` would try to on a thread of
+    /// its own, and its failing would wake the host from that thread, which
+    /// the test scheduler reports as nondeterminism.
     fn host(cx: &mut TestAppContext) -> Entity<Host> {
         let target = Target::parse("local").unwrap();
         let daemon = Arc::new(Daemon { builds: Vec::new() });
-        cx.new(|cx| Host::new(target, daemon, "me".into(), cx))
+        cx.new(|cx| Host::unconnected(target, daemon, "me".into(), cx))
     }
 
     fn open(host: &Entity<Host>, name: &str, cx: &mut TestAppContext) {
