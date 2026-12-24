@@ -134,11 +134,13 @@ impl Plan {
         }
     }
 
+    /// How it pushes, after the rebase: with a lease, as a rebased branch
+    /// needs. Not `gh stack sync`, whose own push doesn't force: after a
+    /// rebase that moved a branch it fails, says so, and exits 0.
     pub fn push_command(&self) -> &'static str {
-        match (&self.stack, self.whole) {
-            (Some(_), true) => "gh stack sync",
-            (Some(_), false) => "gh stack push",
-            (None, _) => "git push --force-with-lease origin HEAD",
+        match self.stack {
+            Some(_) => "gh stack push",
+            None => "git push --force-with-lease origin HEAD",
         }
     }
 
@@ -265,7 +267,7 @@ pub fn script(plan: &Plan, agent: &str) -> String {
     };
     let push = match plan.push {
         true => format!(
-            "if [ \"$pushed\" -eq 0 ]; then\n  step '$ {cmd}'\n  {cmd} || exit $?\nfi\n",
+            "step '$ {cmd}'\n{cmd} || exit $?\n",
             cmd = plan.push_command()
         ),
         false => String::new(),
@@ -299,8 +301,6 @@ done
 step '$ {plain}'
 {plain}
 code=$?
-pushed={pushed}
-[ "$code" -eq 0 ] || pushed=0
 {retry}if [ "$code" -ne 0 ]; then
   if ! mid_rebase; then
     step '{NO_CONFLICT}'; exit "$code"
@@ -324,7 +324,6 @@ pushed={pushed}
 "#,
         branches = branches.join(" "),
         plain = plan.plain(),
-        pushed = u8::from(plan.plain_pushes()),
         name = plan.agent.short(),
     )
 }
@@ -693,7 +692,7 @@ mod tests {
         let stack = ["feat-cart", "feat-receipt", "feat-email"];
         let whole = plan(Some(&stack), true, true);
         assert_eq!(whole.rebase(), "gh stack rebase");
-        assert_eq!(whole.push_command(), "gh stack sync");
+        assert_eq!(whole.push_command(), "gh stack push");
         assert_eq!(whole.continue_rebase(), "gh stack rebase --continue");
         assert_eq!(whole.moved(), stack);
         let mine = plan(Some(&stack), false, true);
@@ -852,7 +851,7 @@ Still conflicting: src/receipt.rs.
 Why it stopped: The branches disagree on rounding: that's a choice, not a merge.
 Its transcript: /s/1.log
 
-Finish the rebase (`gh stack rebase --continue`) and push (`gh stack sync`) or abort it \
+Finish the rebase (`gh stack rebase --continue`) and push (`gh stack push`) or abort it \
              (`gh stack rebase --abort`), and tell me which and why.";
         assert_eq!(message, expected);
     }
@@ -866,6 +865,9 @@ Finish the rebase (`gh stack rebase --continue`) and push (`gh stack sync`) or a
         assert!(script.contains("step '$ gh stack sync'"), "{script}");
         assert!(script.contains("step '$ gh stack rebase'"), "{script}");
         assert!(script.contains(", $i of 2"), "{script}");
+        // Its own push fails after a rebase, and it still exits 0.
+        let push = script.find("step '$ gh stack push'\ngh stack push || exit $?");
+        assert!(push > script.find("step '$ gh stack sync'"), "{script}");
         assert_eq!(plan(Some(&stack), true, false).plain(), "gh stack rebase");
         assert_eq!(
             plan(Some(&stack), false, true).plain(),

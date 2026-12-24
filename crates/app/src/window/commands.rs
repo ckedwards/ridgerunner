@@ -2244,8 +2244,7 @@ impl Root {
                         format!("{} branches on {}", stack.branches.len(), stack.trunk),
                     ));
                 }
-                let pushed = p.push.is_some() || p.plain.as_deref() == Some("gh stack sync");
-                match (pushed, in_stack) {
+                match (p.push.is_some(), in_stack) {
                     (true, true) => {
                         facts.push((true, "Pushed".into()));
                         facts.push((true, "The pull requests updated".into()));

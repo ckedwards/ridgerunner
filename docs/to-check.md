@@ -1150,7 +1150,8 @@ stack`; the clicks are untried.
 - [ ] **With Push after, the whole stack** starts with `gh stack sync`; on a conflict it backs
       out, `gh stack rebase` stops on it, and the steps still read "Sync `gh stack sync` ·
       stopped on a conflict at <branch>, 2 of 3, commit 3 of 5 (…)".
-- [ ] **A clean sync:** ✓ Sync · no conflicts, ✓ Push, then "Synced the stack", "No
+- [ ] **A clean sync:** ✓ Sync · no conflicts, ✓ Push `gh stack push`, and the branches on
+      GitHub are the new ones, then "Synced the stack", "No
       conflicts.", and ✓ 3 branches on master, ✓ Pushed, ✓ The pull requests updated, on one
       line; no review button; Undo copies the `git update-ref` lines, which set each branch
       back.

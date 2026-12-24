@@ -614,7 +614,9 @@ app knows or can find without touching the worktree. Sync stack shows only its n
 starts from its row.
 
 - **Sync stack** (Sync branch for a branch in no stack), tagged AI: `gh stack sync`, which
-  fetches, rebases each branch onto its updated parent, pushes and updates the pull requests;
+  fetches, rebases each branch onto its updated parent and updates the pull requests, then
+  `gh stack push`, as `gh stack sync`'s own push doesn't force: after a rebase that moved a
+  branch it fails, and still exits 0;
   for a branch, a fetch, a rebase onto its base and a push. Its options, opened from its row or
   the chip's rebase note: whether it's needed, and whether it will conflict, from a trial merge
   (`git merge-tree --write-tree`), a hint as a rebase applies one commit at a time; the whole
