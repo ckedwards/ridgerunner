@@ -899,6 +899,9 @@ uses. The app was seen with three runs and a test hack that opened the menu and 
 in place of right clicks: the middle run's menu had Close, Bring to front and Move to back,
 the first's no Bring to front and the last's no Move to back; both moves slid into place, left
 the run shown as it was, and were kept across a restart. The clicks and keys are untried.
+The strip scrolling with a move was seen the same way, with 14 runs in a narrow window,
+captured about every 50 ms: each run moved out of sight stayed in view as the strip scrolled
+under it and ended at its end; one moved with its place in sight didn't scroll it.
 
 - [ ] **A right click on a run** in the strip opens its menu under the mouse, without showing
       that run, as a right click on a run's tab opens the tab's menu.
@@ -906,6 +909,12 @@ the run shown as it was, and were kept across a restart. The clicks and keys are
 - [ ] **Close** asks as the run's × does, with the same dialog.
 - [ ] **Bring to front and Move to back** slide the run to the strip's start or end, before
       the "+", and the overview's ties follow the new order.
+- [ ] **The strip scrolls with the move:** with enough runs that the strip scrolls, Bring to
+      front and Move to back on a run whose new place is out of sight scroll the strip
+      smoothly along with its slide, the run in view all the way, ending at its end of the
+      strip with the "+" in place, and the run shown still shown. Neither slow nor jumpy,
+      and the end of a long scroll doesn't jerk. With the new place in sight, the strip
+      doesn't move.
 
 ## Only the run's own agent reports
 
