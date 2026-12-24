@@ -28,6 +28,7 @@ mod status_bar;
 mod tab_bar;
 
 use crate::file::{FileView, OpenLink};
+use crate::menu::{context_item, context_menu, context_toggle, icon};
 use crate::{
     attention::{self, Sound},
     changes::{ChangesView, FilesEvent},
@@ -4267,16 +4268,23 @@ impl Root {
                 this.tab_menu = None;
                 cx.notify();
             }))
-            .child(context_item(t, "tab-menu-rename", "Rename", None).on_click(
-                cx.listener(move |this, _, window, cx| this.start_rename(index, window, cx)),
-            ))
             .child(
-                context_item(t, "tab-menu-close", "Close", Some("Ctrl+Shift+W")).on_click(
-                    cx.listener(move |this, _, window, cx| {
-                        this.tab_menu = None;
-                        this.close_tab(index, window, cx);
-                    }),
+                context_item(t, "tab-menu-rename", icon::RENAME, "Rename", None).on_click(
+                    cx.listener(move |this, _, window, cx| this.start_rename(index, window, cx)),
                 ),
+            )
+            .child(
+                context_item(
+                    t,
+                    "tab-menu-close",
+                    icon::CLOSE,
+                    "Close",
+                    Some("Ctrl+Shift+W"),
+                )
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.tab_menu = None;
+                    this.close_tab(index, window, cx);
+                })),
             );
         Some(deferred(anchored().position(at).child(menu)).into_any_element())
     }
@@ -4299,44 +4307,38 @@ impl Root {
                 cx.notify();
             }))
             .child(
-                context_item(t, "strip-menu-close", "Close", None).on_click(cx.listener(
-                    move |this, _, window, cx| {
+                context_item(t, "strip-menu-close", icon::CLOSE, "Close", None).on_click(
+                    cx.listener(move |this, _, window, cx| {
                         this.strip_menu = None;
                         this.ask_close(ws_id, Some(run_id), window, cx);
-                    },
-                )),
+                    }),
+                ),
             )
             .child(
-                div()
-                    .id("strip-menu-merged")
-                    .flex()
-                    .gap(px(6.))
-                    .px(px(10.))
-                    .py(px(5.))
-                    .rounded(px(5.))
-                    .cursor_pointer()
-                    .text_color(t.text)
-                    .hover(|s| s.bg(t.hover).text_color(t.bright))
-                    .child(div().w(px(12.)).text_color(t.merged).child(if set {
-                        "✓"
-                    } else {
-                        ""
-                    }))
-                    .child("Close when merged")
+                context_toggle(t, "strip-menu-merged", "Close when merged", set, t.merged)
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.strip_menu = None;
                         this.set_close_when_merged(ws_id, run_id, !set, cx);
                     })),
             )
             .children(front.then(|| {
-                context_item(t, "strip-menu-front", "Bring to front", None).on_click(cx.listener(
-                    move |this, _, window, cx| this.move_run_to_end(run_id, false, window, cx),
-                ))
+                context_item(
+                    t,
+                    "strip-menu-front",
+                    icon::TO_FRONT,
+                    "Bring to front",
+                    None,
+                )
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.move_run_to_end(run_id, false, window, cx)
+                }))
             }))
             .children(back.then(|| {
-                context_item(t, "strip-menu-back", "Move to back", None).on_click(cx.listener(
-                    move |this, _, window, cx| this.move_run_to_end(run_id, true, window, cx),
-                ))
+                context_item(t, "strip-menu-back", icon::TO_BACK, "Move to back", None).on_click(
+                    cx.listener(move |this, _, window, cx| {
+                        this.move_run_to_end(run_id, true, window, cx)
+                    }),
+                )
             }));
         Some(deferred(anchored().position(at).child(menu)).into_any_element())
     }
@@ -4798,46 +4800,6 @@ fn folder_name(path: &str) -> &str {
         .rsplit('/')
         .next()
         .unwrap_or(path)
-}
-
-/// A right click's menu, as a tab's or a run's in the run strip: a card
-/// of [`context_item`]s, a click outside closing it.
-fn context_menu(t: &Theme) -> Div {
-    div()
-        .min_w(px(170.))
-        .p(px(4.))
-        .flex()
-        .flex_col()
-        .bg(t.raised)
-        .border_1()
-        .border_color(t.border)
-        .rounded(px(8.))
-        .shadow_lg()
-        .text_size(px(12.5))
-        .occlude()
-}
-
-/// An item in a [`context_menu`], with its shortcut, if it has one, at its
-/// right.
-fn context_item(
-    t: &Theme,
-    id: &'static str,
-    label: &'static str,
-    key: Option<&'static str>,
-) -> Stateful<Div> {
-    div()
-        .id(id)
-        .flex()
-        .justify_between()
-        .gap(px(18.))
-        .px(px(10.))
-        .py(px(5.))
-        .rounded(px(5.))
-        .cursor_pointer()
-        .text_color(t.text)
-        .hover(|s| s.bg(t.hover).text_color(t.bright))
-        .child(label)
-        .children(key.map(|k| div().text_size(px(11.)).text_color(t.faint).child(k)))
 }
 
 fn close_x(t: &Theme, id: SharedString) -> Stateful<Div> {

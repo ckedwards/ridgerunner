@@ -17,6 +17,7 @@ mod link;
 mod look;
 mod markdown;
 mod memory;
+mod menu;
 mod page_tab;
 mod split;
 mod state;

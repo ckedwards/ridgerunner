@@ -251,6 +251,10 @@ on one page (`identity/index.html`), with the files.
   theme's; an empty
   view shows layered ridges; a theme has one accent, for where you are and what you'd press,
   such as the line along the top of the selected tab.
+- **Right-click menus:** every item has an icon, at its label's color, in a column of its own
+  before the label, so the labels line up; a shortcut, where an item has one, is at its right.
+  The icons are Lucide's, as gpui-kit's are. An item that turns something on or off shows an
+  empty box while off and a ticked one while on.
 - **Text cut off:** text with no room is cut with "…" at its end, and hovering it shows its full
   value in a tooltip after a moment: a whole path where only a file's name and folder were
   shown. The tooltip comes only while the text is cut, as macOS's and Chrome's do, in the
@@ -407,9 +411,9 @@ for a stack, every one of its pull requests. It then closes as a close without a
 removing its worktree and deleting its branches. The flow in mind: turn on GitHub's
 auto-merge, set the run to close, and walk away.
 
-- **Where it's set:** "Close when merged" in the run's right-click menu in the run strip, a
-  ✓ beside it while set, and a switch of the same name in the run's chip panel, the branch
-  menu, under its branches. Either sets or unsets it.
+- **Where it's set:** "Close when merged" in the run's right-click menu in the run strip, an
+  empty box beside it while unset and a ticked one, in purple, while set, and a switch of the
+  same name in the run's chip panel, the branch menu, under its branches. Either sets or unsets it.
 - **How a set run looks:** a purple ◷ after its name in the run strip and in the overview,
   and, with one run and so no strip, at the start of its chip. Hovered, it says "Closes when
   merged" and that its worktree and branches are deleted then. There's no count of how much of
@@ -1842,6 +1846,7 @@ one 908-byte version from January 2021, a library only, with no command and no r
 | 2026-12-23 | Notices on the status bar are trouble or news: trouble stays until dismissed, and news, with nothing left to do, goes after 10 s of the window in front and isn't kept in the list. The first news is a run closed once merged. Proposed for that, and agreed by the user over every notice expiring, which could hide something left to deal with, as a worktree still on disk |
 | 2026-12-23 | After an update, only the bar across the window says runs are still in another version of Ridgerunner, with its count and Restart all. The bar over each session still there, with its Restart here, goes, and nothing takes its place, so the old sessions are restarted together by Restart all. The user found it excessive that a run on screen said the same thing three times, over the window, its shell and its agent, and, shown mockups of a small "old version" tag with Restart in each session's header instead, chose just the window bar. The user's decision |
 | 2026-12-23 | Bring to front and Move to back in the run strip's menu scroll the strip smoothly with the run's slide when its new place is out of sight, so it ends in view at its end of the strip, kept in view in place of the run shown; with its new place in sight, the strip doesn't scroll. The user found the run sliding out of sight with the strip left where it was. Drags and the keys that move a run one place are unchanged. The user's decision |
+| 2026-12-23 | Every item in a right-click menu has an icon, in a column of its own before its label, so the labels line up: the run strip's (Close ×, Close when merged, Bring to front and Move to back as arrows to a line), the tab's (Rename ✎, Close ×) and a file's (Keep open as a pin, Close ×, Open in a tab as a window). An on-or-off item shows an empty box while off and a ticked one while on, in place of a ✓ beside it and a blank while off, which left its label out of line. The user's decision; which icons, and the file menu having them too, were proposed, not picked by the user |
 
 ## References
 
