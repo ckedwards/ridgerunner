@@ -165,6 +165,10 @@ else.
   behind, or a state file set aside at startup. The newest shows, cut short to fit, with the
   whole of it in a tooltip when it's cut, "1 of 3" when there are more, and × to dismiss it, the
   one before it showing next. A notice stays until dismissed: it never folds into a count.
+- **News goes by itself:** a notice that's only news, with nothing left to do, as a run
+  closed once merged, goes after 10 s of the window in front, so news that came while the
+  user was away waits for them; × takes it sooner. Once gone it isn't in the list. Trouble
+  stays until dismissed.
 - **Where it's from:** each notice says, in a tag before its text: its run ("run feat/x"), even
   once the run is closed, as a close's results are; its container ("container shop-dev"); or
   "Ridgerunner", for the app's own at startup.
@@ -395,6 +399,39 @@ A run closes from the "×" on its place in the run strip, or, with one run and s
   without asking; otherwise the dialog shows, as it does when the checks take more than a
   few seconds. Nothing is drawn while they run.
 - **Closing the last workspace** opens the add-workspace dialog, as at a first launch.
+
+### Closing a run once it's merged
+
+A run can be set to close itself once its work is merged: when its pull request merges, or
+for a stack, every one of its pull requests. It then closes as a close without asking does,
+removing its worktree and deleting its branches. The flow in mind: turn on GitHub's
+auto-merge, set the run to close, and walk away.
+
+- **Where it's set:** "Close when merged" in the run's right-click menu in the run strip, a
+  ✓ beside it while set, and a switch of the same name in the run's chip panel, the branch
+  menu, under its branches. Either sets or unsets it.
+- **How a set run looks:** a purple ◷ after its name in the run strip and in the overview,
+  and, with one run and so no strip, at the start of its chip. Hovered, it says "Closes when
+  merged" and that its worktree and branches are deleted then. There's no count of how much of
+  a stack has merged: the branch menu shows each pull request's state.
+- **All or nothing:** it closes only once every pull request is merged, not as a stack
+  shrinks, and only if all of it is safe to delete, by the same checks as "Don't ask again":
+  the worktree clean, every branch merged, and no unsaved edits. If anything isn't, it's no
+  longer set to close and nothing is deleted.
+- **When it didn't close:** its ◷ turns amber until the run is next shown. Hovered, it says
+  "Didn't close when merged" and why in a few words, as "2 uncommitted changes" or "1 commit
+  on feat/receipt isn't merged"; with one run, the branch menu says the same under its
+  switch. No notice.
+- **On screen as it merges:** a bar over the run's tabs, as slim as the status bar, counts
+  down 10 s, "Merged. Closing in 10 s.", with Keep open, which unsets it, and Close now.
+  Leaving the run before the end closes it then. A run not on screen closes at once.
+- **Once it's closed:** a notice on the status bar from the run, "Closed when merged:
+  worktree and 3 branches deleted.", which goes by itself, as news does (see
+  [The status bar](#the-status-bar)). What a close couldn't do is told as for any close.
+- **Noticing the merge:** the app asks `gh` for the pull requests of each set run's branches
+  once a minute, on screen or not, an exception to the first resource rule. A run whose host
+  is out of reach, or with the app closed, is looked at again once it's back. Whether it's
+  set, and why one didn't close, are kept with the run in the state file.
 
 ### The agent
 
@@ -1282,7 +1319,9 @@ rope data structure.
 The shell itself will be cheap. The real costs are browser pages, language servers and the
 agents, so the rules target those:
 
-1. Nothing loads for a run that is not on screen.
+1. Nothing loads for a run that is not on screen, but for a run set to close when merged,
+   whose pull requests are asked about once a minute (see
+   [Closing a run once it's merged](#closing-a-run-once-its-merged)).
 2. Hidden browser tabs are told they're hidden, and dropped after 30 minutes or when memory
    runs low; they load only once shown.
 3. Language servers are opt-in and shut down when idle.
@@ -1798,6 +1837,8 @@ one 908-byte version from January 2021, a library only, with no command and no r
 | 2026-12-23 | A branch nothing was ever committed to is shown in the close dialog as having no commits of its own, not as merged, and starts ticked as nothing is lost. The user found 'merged into master' misleading for a branch never pushed. The user's decision |
 | 2026-12-23 | A status bar along the window's foot, always there, so nothing moves as what it says comes and goes, in place of the link's trouble and the notice as lines under the workspace tabs. Notices on its left: the newest, cut short with the whole of it in a tooltip, "1 of N" and ×; a click opens the list of all of them, each in full with its own ×, and Close all. A notice never folds into a count. Each says where it's from: its run, even once closed; its container; or Ridgerunner, for the app's own at startup; not "system", which is the desktop's notifications. The link to the workspace's host at its right end, so the notices don't move as its words change length; a run's container by its name, as any host. Picked from mockups over the bar taking a message's color and notices folding into a count. A shell left behind and runs in another build's `ridged` keep their own bars |
 | 2026-12-23 | The overview shows no link on the status bar. Under its runs, which get a "Runs" heading, a Connections card lists every machine a workspace or run is on, with what's there and how its link is, and its content is centered across the pane. Picked from mockups over one line of machines as chips, above or under the runs, and over the bar showing a host only while in trouble, or every host always |
+| 2026-12-23 | A run can be set to close itself once its work is merged, removing its worktree and deleting its branches: from "Close when merged" in its right-click menu in the run strip and a switch in its branch menu, both. A set run has a purple ◷ in the strip, whose hover says what it means; with one run, on its chip; and in the overview. No count of how much of a stack has merged. All or nothing: it closes only once every pull request is merged and all of it is safe to delete; if anything isn't, it's no longer set, its ◷ turns amber until next shown, and its hover, or with one run the branch menu, says why, in a few words; no notice. On screen, a 10 s countdown over its tabs with Keep open and Close now; off screen it closes at once. Once closed, a notice on the status bar that goes after 10 s of the window in front. Picked from mockups over setting it in the close dialog, by the agent, from GitHub's auto-merge or as a default in Settings; over closing a stack's branches as each merges; over a notice line, a system notification or a Closed group in the overview; and over closing at once or waiting until the run is left. The user's decisions, with the 10 s, the countdown's and the notice's, the chip and the overview proposed and accepted. How a merge is noticed, asking `gh` once a minute for each set run, on screen or not, which makes an exception to the first resource rule, is the implementation's, not decided by the user |
+| 2026-12-23 | Notices on the status bar are trouble or news: trouble stays until dismissed, and news, with nothing left to do, goes after 10 s of the window in front and isn't kept in the list. The first news is a run closed once merged. Proposed for that, and agreed by the user over every notice expiring, which could hide something left to deal with, as a worktree still on disk |
 
 ## References
 
