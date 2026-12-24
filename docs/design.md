@@ -1360,7 +1360,9 @@ Firefox and in Chrome, for a GitHub organization's pull requests and a SharePoin
 - **The pane notices:** when a page tab is sent to an Entra sign-in (an authorize, SAML or
   WS-Federation address on Entra's hosts), the app stops the page and starts a handoff. Ladybird
   can't be told to cancel a navigation before it's sent, so Entra sees the request once and
-  refuses it, which does no harm.
+  refuses it, which does no harm. Until the next navigation begins, the pane shows the page
+  wanted: its address in the bar and on the tab, and nothing of Entra's page behind the
+  strip.
 - **The page wanted:** the address the pane was asked to open before its redirects (Ladybird's
   navigation listener gives it, through the host), or the site's own `return_to` on a sign-in
   page of the site's, such as GitHub's "Single sign-on" page. Its host is the site whose cookies
@@ -1410,11 +1412,14 @@ How it's built:
 - **The helper,** `ridgerunner-extension-host`, in the `extension` crate, is the native
   messaging host `ridgerunner`. The browser starts it; it listens on a socket of its own in a
   private folder, through which the app asks for a handoff and gets the cookies back. It
-  writes nothing.
+  answers only the Ridgerunner app that placed it, by the program at the other end of the
+  socket as the system reports it (`/proc` on Linux, `proc_pidpath` on macOS), named in a
+  file beside it, and refuses any other program running as the user. It writes nothing.
 - **Shipped with the app:** the extension's folder and the helper are in the release, and
   turning the setting on copies them to the app's data folder, so their paths outlive an
   update, and registers the helper with each browser found, by its manifest in the browser's
-  NativeMessagingHosts folder. Turning it off takes the manifests away. The extension is
+  NativeMessagingHosts folder. Each launch with it on copies them again, so an update's
+  helper and extension take the old ones' place. Turning it off takes the manifests away. The extension is
   added once by hand: unpacked in Chrome and Edge, and in Firefox as a temporary add-on until
   it's signed.
 - **The host:** `SetCookies` gives the jar a site's cookies, as `Set-Cookie` lines, which
@@ -2251,6 +2256,8 @@ one 908-byte version from January 2021, a library only, with no command and no r
 | 2026-12-23 | The pane's browser tab detects, ideally, that a handoff is needed; when it doesn't, or the check fails, something in the browser UI starts one by hand. The user's decision |
 | 2026-12-23 | When Ridgerunner controls a tab in the user's browser, the UI makes it obvious that it's a controlled tab. The user's decision |
 | 2026-12-23 | From mockups with several options for each: a strip under the page's bar while a handoff runs, rather than a card over the page or a chip on the bar; "Sign in through …" in the ⋯ menu to start one by hand, rather than a key in the address field or a strip offered when a page loops; the tab in the user's browser in a tab group named Ridgerunner, with the extension's button counting its tabs and its popup saying what it's doing, rather than a window of its own or a strip in the page; and the setting in a third Settings tab, Advanced, rather than at the end of General or with the extension's setup steps in it. The user's picks |
+| 2026-12-24 | The extension's helper answers only the Ridgerunner app, by the program the system says is at the other end of its socket, rather than any program running as the user: a site the user allowed and is signed in to hands over its cookies with no tab and no prompt, so the asker has to be the app. The user's decision |
+| 2026-12-24 | While a handoff runs, the pane shows the page wanted, its address in the bar and nothing behind the strip, rather than Entra's stopped page and its sign-in address. The user's decision |
 
 ## References
 

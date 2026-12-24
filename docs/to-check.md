@@ -1321,3 +1321,10 @@ the real sites are untried.
       organization's.
 - [ ] **Which browser,** with two connected: the system's default when it's one of them.
 - [ ] **The popup** on the extension's tab: what it's signing in to, Cancel and Send now.
+- [ ] **Only Ridgerunner is answered on a Mac:** a handoff from the app works, and the
+      helper's log (`~/Library/Logs/Ridgerunner/extension-host.log`) says "refused an ask" for
+      another program asking, such as `checks/ask.py` run by hand. Tried on Linux only.
+- [ ] **After an update** with the handoff on, the next launch puts the new helper and
+      extension in place, and a handoff works without turning the setting off and on.
+- [ ] **While a handoff runs,** the bar and the tab show the page wanted, the area behind the
+      strip is empty, and Reload loads the page wanted again.
