@@ -1274,20 +1274,17 @@ impl Root {
     /// Across the window while any run is still in another build's
     /// `ridged`, as after an update: how many, with Restart all.
     fn elsewhere_bar(&self, t: &Theme, cx: &mut Context<Self>) -> Option<Div> {
-        let runs = (self.workspaces.iter())
+        let waiting: Vec<_> = (self.workspaces.iter())
             .flat_map(|ws| ws.runs.iter())
             .filter(|run| !run.elsewhere(cx).is_empty())
-            .count();
-        if runs == 0 {
+            .collect();
+        if waiting.is_empty() {
             return None;
         }
-        let text = match runs {
-            1 => "A run is still running in another version of Ridgerunner, until restarted here."
-                .to_string(),
-            n => format!(
-                "{n} runs are still running in another version of Ridgerunner, until restarted here."
-            ),
-        };
+        // Read only if the version they're in is from before input could
+        // be passed on to it.
+        let read_only = waiting.iter().any(|run| run.read_only_elsewhere(cx));
+        let text = elsewhere_text(waiting.len(), read_only);
         Some(
             div()
                 .flex_none()
@@ -4659,6 +4656,20 @@ impl Root {
     }
 }
 
+/// The bar's words for `runs` runs still in another version: read only
+/// there if it's from before input could be passed on to it.
+fn elsewhere_text(runs: usize, read_only: bool) -> String {
+    let how = if read_only { "read only " } else { "" };
+    match runs {
+        1 => format!(
+            "A run is still running in another version of Ridgerunner, {how}until restarted here."
+        ),
+        n => format!(
+            "{n} runs are still running in another version of Ridgerunner, {how}until restarted here."
+        ),
+    }
+}
+
 /// A line of the close dialog's list: a box to tick, or none for what
 /// can't go (`on` None), the label, and a note on the right in its tone.
 fn close_row(
@@ -5239,6 +5250,18 @@ fn follow_link(
 mod tests {
     use super::*;
     use std::time::Duration;
+
+    #[test]
+    fn the_old_version_bar_says_read_only_only_when_it_is() {
+        assert_eq!(
+            elsewhere_text(1, false),
+            "A run is still running in another version of Ridgerunner, until restarted here."
+        );
+        assert_eq!(
+            elsewhere_text(2, true),
+            "2 runs are still running in another version of Ridgerunner, read only until restarted here."
+        );
+    }
 
     #[test]
     fn an_overview_group_is_by_when_its_runs_entered_the_state() {

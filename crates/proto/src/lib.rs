@@ -431,9 +431,9 @@ pub enum Event {
         session: String,
     },
     /// A session another build's server still holds, after an update, for a
-    /// `PtyOpen` that only attaches: the app shows it, read only, until it
-    /// is taken over (`take_over`). Sent again as it has more output or its
-    /// agent's state changes.
+    /// `PtyOpen` that only attaches: the app shows it until it is taken over
+    /// (`take_over`). Sent again as it has more output, its agent's state
+    /// changes or whether it takes input does.
     PtyElsewhere {
         session: String,
         /// Its agent's last reported state, if it runs one that reports.
@@ -441,6 +441,9 @@ pub enum Event {
         /// Output since the last, or all it keeps when `reset`.
         bytes: Vec<u8>,
         reset: bool,
+        /// That server takes `PtyInput` and `PtyResize` for it, passed on, as
+        /// one of this build or later does; else it's read only.
+        input: bool,
     },
     /// What `Request::Agents` found: the commands of those installed, such
     /// as `claude`.

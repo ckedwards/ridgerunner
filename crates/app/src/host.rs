@@ -75,12 +75,21 @@ pub struct Session {
     attach_only: bool,
     /// `ridged` had no such session to attach to: it starts when woken.
     pub asleep: bool,
-    /// Still in another build's `ridged`, as after an update, with its
-    /// agent's state there: shown from there, read only, until restarted
-    /// here with [`Host::restart_here`].
-    pub elsewhere: Option<Option<AgentState>>,
+    /// Still in another build's `ridged`, as after an update: shown from
+    /// there until restarted here with [`Host::restart_here`].
+    pub elsewhere: Option<Elsewhere>,
     /// Being restarted here: ended in the other build's `ridged` first.
     take_over: bool,
+}
+
+/// A session still in another build's `ridged`, as that one says it is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Elsewhere {
+    /// Its agent's state there.
+    pub agent: Option<AgentState>,
+    /// It takes what's typed into it, and its size, passed on to there; else
+    /// it's read only, as in a build from before that could.
+    pub input: bool,
 }
 
 /// An agent's conversation changed, as its hooks report: a new one, or
@@ -1312,6 +1321,7 @@ impl Host {
                 agent,
                 bytes,
                 reset,
+                input,
             } => {
                 let Some(s) = self.sessions.get_mut(&name) else {
                     return;
@@ -1319,7 +1329,7 @@ impl Host {
                 if s.take_over {
                     return;
                 }
-                let before = s.elsewhere.replace(agent);
+                let before = s.elsewhere.replace(Elsewhere { agent, input });
                 s.asleep = false;
                 s.exited = None;
                 if s.agent.map(|(state, _)| state) != agent {
@@ -1696,6 +1706,7 @@ mod tests {
             agent,
             bytes: b"screen".to_vec(),
             reset: true,
+            input: false,
         }
     }
 
@@ -1714,7 +1725,11 @@ mod tests {
         host.update(cx, |h, cx| {
             h.event(elsewhere("agent", Some(AgentState::Working)), cx);
             let s = h.session("agent").unwrap();
-            assert_eq!(s.elsewhere, Some(Some(AgentState::Working)));
+            let working = Elsewhere {
+                agent: Some(AgentState::Working),
+                input: false,
+            };
+            assert_eq!(s.elsewhere, Some(working));
             assert_eq!(s.agent.map(|(a, _)| a), Some(AgentState::Working));
             assert!(!s.asleep);
             // Shown, it doesn't start: it waits to be restarted here.

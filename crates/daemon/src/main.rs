@@ -57,6 +57,13 @@ const IDLE: Duration = Duration::from_secs(10 * 60);
 /// How often a session shown from another build's server is looked at again.
 const ELSEWHERE_EVERY: Duration = Duration::from_secs(1);
 
+/// How often instead while the user types into it, so what they type
+/// echoes at once, as the program's answer to a key takes a moment.
+const TYPING_EVERY: Duration = Duration::from_millis(10);
+
+/// For how long after they last typed.
+const TYPING_FOR: Duration = Duration::from_secs(2);
+
 fn main() {
     let build = proto::build_id(&own_executable().expect("read own executable"));
     match std::env::args().nth(1).as_deref() {
@@ -357,7 +364,8 @@ struct Server {
     busy: Mutex<Instant>,
     /// Sessions each client is shown from another build's server, until
     /// taken over or closed.
-    elsewhere: Mutex<HashSet<(u64, String)>>,
+    elsewhere: Mutex<HashMap<(u64, String), Follow>>,
+    next_follow: AtomicU64,
     /// Browser calls waiting on the app, by number: where each answer goes.
     calls: Mutex<HashMap<u64, Sender<Event>>>,
     next_call: AtomicU64,
@@ -373,6 +381,7 @@ impl Server {
             clients: Mutex::default(),
             busy: Mutex::new(Instant::now()),
             elsewhere: Mutex::default(),
+            next_follow: AtomicU64::new(1),
             calls: Mutex::default(),
             next_call: AtomicU64::new(1),
         }
@@ -595,7 +604,7 @@ fn client(server: &Arc<Server>, stream: UnixStream) {
         .elsewhere
         .lock()
         .unwrap()
-        .retain(|(client, _)| *client != id);
+        .retain(|(client, _), _| *client != id);
     server.clients.lock().unwrap().remove(&id);
     drop(tx);
     let _ = writing.join();
@@ -838,6 +847,8 @@ fn handle(
             let s = server.sessions.lock().unwrap().get(&session).cloned();
             if let Some(s) = s {
                 let _ = s.input.send(bytes);
+            } else {
+                poke_elsewhere(server, client, session, Poke::Input(bytes));
             }
         }
         Request::PtyResize {
@@ -847,6 +858,8 @@ fn handle(
         } => {
             if let Some(s) = server.sessions.lock().unwrap().get(&session).cloned() {
                 let _ = s.master.lock().unwrap().resize(size(cols, rows));
+            } else {
+                poke_elsewhere(server, client, session, Poke::Resize(cols, rows));
             }
         }
         Request::SessionCwd { session } => {
@@ -1683,9 +1696,19 @@ fn pty_open(
         // Missing, unless another build's server still has it, as after an
         // update: shown from there until taken over.
         let key = (client, name.to_string());
-        server.elsewhere.lock().unwrap().insert(key);
+        let (to, pokes) = mpsc::channel();
+        // At the app's size, if it takes one.
+        let _ = to.send(Poke::Resize(cols, rows));
+        let id = server.next_follow.fetch_add(1, Ordering::Relaxed);
+        server
+            .elsewhere
+            .lock()
+            .unwrap()
+            .insert(key, Follow { id, to });
         let (server, tx, name) = (server.clone(), tx.clone(), name.to_string());
-        std::thread::spawn(move || follow_elsewhere(&server, client, &tx, &name, &owner));
+        std::thread::spawn(move || {
+            follow_elsewhere(&server, client, &tx, &name, &owner, (id, pokes));
+        });
         return Ok(());
     }
 
@@ -1880,7 +1903,7 @@ fn answer_builds(server: &Arc<Server>, listener: UnixListener) {
     for stream in listener.incoming().flatten() {
         let server = server.clone();
         std::thread::spawn(move || {
-            let Some(ask) = builds::read_ask(&stream) else {
+            let Some((ask, input)) = builds::read_ask(&stream) else {
                 return;
             };
             let (answer, output) = match ask {
@@ -1890,6 +1913,15 @@ fn answer_builds(server: &Arc<Server>, listener: UnixListener) {
                     from,
                 } => look(&server, &owner, &session, from),
                 builds::Ask::End { owner, session } => (end(&server, &owner, &session), Vec::new()),
+                builds::Ask::Write { owner, session, .. } => {
+                    (write(&server, &owner, &session, input), Vec::new())
+                }
+                builds::Ask::Resize {
+                    owner,
+                    session,
+                    cols,
+                    rows,
+                } => (resize(&server, &owner, &session, cols, rows), Vec::new()),
             };
             let _ = builds::write_answer(&stream, answer, &output);
         });
@@ -1932,8 +1964,31 @@ fn look(server: &Server, owner: &str, name: &str, from: u64) -> (builds::Answer,
         to: state.total,
         reset,
         bytes: 0,
+        input: true,
     };
     (answer, output)
+}
+
+/// Types into a session no app is attached to, as its own app would.
+fn write(server: &Server, owner: &str, name: &str, input: Vec<u8>) -> builds::Answer {
+    match detached(server, owner, name) {
+        Ok(session) => {
+            let _ = session.input.send(input);
+            builds::Answer::status(builds::Status::Detached)
+        }
+        Err(status) => builds::Answer::status(status),
+    }
+}
+
+/// Resizes a session no app is attached to.
+fn resize(server: &Server, owner: &str, name: &str, cols: u16, rows: u16) -> builds::Answer {
+    match detached(server, owner, name) {
+        Ok(session) => {
+            let _ = session.master.lock().unwrap().resize(size(cols, rows));
+            builds::Answer::status(builds::Status::Detached)
+        }
+        Err(status) => builds::Answer::status(status),
+    }
 }
 
 /// Ends a session no app is attached to and everything it started, as
@@ -1969,23 +2024,108 @@ fn end_elsewhere(server: &Server, owner: &str, name: &str) {
     }
 }
 
+/// A session a client is shown from another build's server: what the
+/// client does to it goes to the thread that follows it.
+struct Follow {
+    /// Which thread: the session may be followed again, by a new one.
+    id: u64,
+    to: Sender<Poke>,
+}
+
+/// What a client does to a session shown from another build's server.
+enum Poke {
+    Input(Vec<u8>),
+    Resize(u16, u16),
+}
+
+/// Passes on what a client does to a session it's shown from another
+/// build's server; dropped if it isn't shown one.
+fn poke_elsewhere(server: &Server, client: u64, name: String, poke: Poke) {
+    if let Some(follow) = server.elsewhere.lock().unwrap().get(&(client, name)) {
+        let _ = follow.to.send(poke);
+    }
+}
+
+/// What a client did to a session shown from another build's server, not
+/// yet passed on.
+#[derive(Default)]
+struct Pokes {
+    input: Vec<u8>,
+    size: Option<(u16, u16)>,
+}
+
+impl Pokes {
+    fn add(&mut self, poke: Poke) {
+        match poke {
+            Poke::Input(bytes) => self.input.extend_from_slice(&bytes),
+            Poke::Resize(cols, rows) => self.size = Some((cols, rows)),
+        }
+    }
+
+    fn is_empty(&self) -> bool {
+        self.input.is_empty() && self.size.is_none()
+    }
+
+    /// Passes them on to the server at `socket`, in order, as one ask
+    /// answered before the next goes. Whatever it does with them, they're
+    /// gone: input typed into a session that's gone isn't kept to run
+    /// later by surprise.
+    fn send(&mut self, socket: &Path, owner: &str, name: &str) {
+        if let Some((cols, rows)) = self.size.take() {
+            let ask = builds::Ask::Resize {
+                owner: owner.into(),
+                session: name.into(),
+                cols,
+                rows,
+            };
+            let _ = builds::ask(socket, &ask);
+        }
+        for chunk in std::mem::take(&mut self.input).chunks(builds::MAX_INPUT) {
+            let sent = builds::write(socket, owner, name, chunk);
+            if sent.is_none_or(|a| builds::Status::of(&a) != builds::Status::Detached) {
+                break;
+            }
+        }
+    }
+}
+
 /// Shows a client session `name` from another build's server, as it goes
 /// on there: `PtyElsewhere` while it does, then `PtyMissing` once no other
 /// server has it, or at once if none did. Until the client takes it over,
 /// closes it or goes.
-fn follow_elsewhere(server: &Server, client: u64, tx: &Sender<Event>, name: &str, owner: &str) {
+///
+/// What the client types into it and its sizes, from `pokes`, go to that
+/// server if it takes them, as one of this build or later does; else
+/// they're dropped, and it stays read only. After each, it looks again at
+/// once, and often while the user types, so what they type echoes as in a
+/// session of its own.
+fn follow_elsewhere(
+    server: &Server,
+    client: u64,
+    tx: &Sender<Event>,
+    name: &str,
+    owner: &str,
+    (id, pokes): (u64, mpsc::Receiver<Poke>),
+) {
     let key = (client, name.to_string());
-    // Where it was last seen, and how far its output was read there.
-    let mut seen: Option<(PathBuf, u64)> = None;
+    // Where it was last seen, how far its output was read there, and
+    // whether that server takes input.
+    let mut seen: Option<(PathBuf, u64, bool)> = None;
     let mut agent = None;
+    let mut pending = Pokes::default();
+    let mut typed: Option<Instant> = None;
     loop {
+        match &seen {
+            Some((socket, _, true)) => pending.send(socket, owner, name),
+            _ => pending.input.clear(),
+        }
         let found = (!owner.is_empty())
             .then(|| builds::others(&server.dir, &server.build))
             .into_iter()
             .flatten()
             .find_map(|socket| {
                 let from = match &seen {
-                    Some((at, from)) if *at == socket => *from,
+                    Some((at, from, _)) if *at == socket => *from,
                     // Anything past its end, for all it keeps.
                     _ => u64::MAX,
                 };
@@ -2000,7 +2140,7 @@ fn follow_elsewhere(server: &Server, client: u64, tx: &Sender<Event>, name: &str
             });
         // Sent under the lock, so nothing goes out once it's taken over.
         let mut elsewhere = server.elsewhere.lock().unwrap();
-        if !elsewhere.contains(&key) {
+        if !elsewhere.get(&key).is_some_and(|f| f.id == id) {
             return;
         }
         let Some((socket, answer, output)) = found else {
@@ -2011,17 +2151,42 @@ fn follow_elsewhere(server: &Server, client: u64, tx: &Sender<Event>, name: &str
             return;
         };
         let now = answer.agent.as_deref().and_then(AgentState::from_word);
-        if seen.is_none() || answer.reset || !output.is_empty() || now != agent {
+        let input = answer.input;
+        let changed = seen.as_ref().is_none_or(|s| s.2 != input) || now != agent;
+        if changed || answer.reset || !output.is_empty() {
             let _ = tx.send(Event::PtyElsewhere {
                 session: name.into(),
                 agent: now,
                 bytes: output,
                 reset: answer.reset,
+                input,
             });
         }
         drop(elsewhere);
-        (seen, agent) = (Some((socket, answer.to)), now);
-        std::thread::sleep(ELSEWHERE_EVERY);
+        (seen, agent) = (Some((socket, answer.to, input)), now);
+        // Passed on at once, now that it's known to take them.
+        if input && !pending.is_empty() {
+            continue;
+        }
+        let typing = typed.is_some_and(|at| at.elapsed() < TYPING_FOR);
+        let wait = if typing {
+            TYPING_EVERY
+        } else {
+            ELSEWHERE_EVERY
+        };
+        match pokes.recv_timeout(wait) {
+            Ok(poke) => {
+                for poke in std::iter::once(poke).chain(pokes.try_iter()) {
+                    if input && matches!(poke, Poke::Input(_)) {
+                        typed = Some(Instant::now());
+                    }
+                    pending.add(poke);
+                }
+            }
+            Err(mpsc::RecvTimeoutError::Timeout) => {}
+            // No longer shown: taken over, closed, or the client gone.
+            Err(mpsc::RecvTimeoutError::Disconnected) => return,
+        }
     }
 }
 
@@ -4333,6 +4498,179 @@ mod tests {
         until("all of it gone", || {
             gone(session.pid) && gone(Some(started))
         });
+    }
+
+    /// The size of a session's terminal, as columns and rows.
+    fn size_of(session: &Session) -> (u16, u16) {
+        let size = session.master.lock().unwrap().get_size().unwrap();
+        (size.cols, size.rows)
+    }
+
+    #[test]
+    fn a_session_left_in_the_old_server_takes_input_until_taken_over() {
+        let dir = Sockets::new("typing");
+        let (old, new) = (server_in(&dir.0, "old"), server_in(&dir.0, "new"));
+        let left = left_by_old_app(&old);
+        let (mut app, events) = connected(&new);
+        let mut opening = open("s", None, "me", "attach");
+        if let Request::PtyOpen { cols, rows, .. } = &mut opening {
+            (*cols, *rows) = (90, 20);
+        }
+        write_frame(&mut app, &opening).unwrap();
+        let Event::PtyElsewhere { input, .. } =
+            wait_for(&events, |e| matches!(e, Event::PtyElsewhere { .. }))
+        else {
+            unreachable!()
+        };
+        assert!(input, "a server of this build took no input");
+        // At the app's size, as when attached.
+        until("sized as the app is", || size_of(&left) == (90, 20));
+
+        // Typed: echoed, and cat's answer, without waiting for the next look.
+        let typed = Instant::now();
+        let input = Request::PtyInput {
+            session: "s".into(),
+            bytes: b"typed\n".to_vec(),
+        };
+        write_frame(&mut app, &input).unwrap();
+        let mut output = Vec::new();
+        wait_for(&events, |e| {
+            if let Event::PtyElsewhere { bytes, .. } = e {
+                output.extend_from_slice(bytes);
+            }
+            String::from_utf8_lossy(&output).matches("typed").count() == 2
+        });
+        let echoed = typed.elapsed();
+        assert!(echoed < ELSEWHERE_EVERY, "echoed after {echoed:?}");
+
+        // Resized.
+        let resize = Request::PtyResize {
+            session: "s".into(),
+            cols: 100,
+            rows: 30,
+        };
+        write_frame(&mut app, &resize).unwrap();
+        until("resized", || size_of(&left) == (100, 30));
+
+        // Taken over: ended there, as one that's read only is.
+        write_frame(&mut app, &open("s", Some("cat"), "me", "take over")).unwrap();
+        wait_for(&events, |e| matches!(e, Event::PtyOpened { .. }));
+        assert!(gone(left.pid), "the old session's program still runs");
+        end_sessions(&new, &["s".into()]);
+    }
+
+    #[test]
+    fn input_from_another_build_goes_only_to_a_detached_session_of_its_app() {
+        let dir = Sockets::new("write-refused");
+        let old = server_in(&dir.0, "old");
+        let socket = builds::socket(&dir.0, "old");
+        let (old_app, old_events) = connected(&old);
+        write_frame(&mut &old_app, &open("s", Some("cat"), "me", "start")).unwrap();
+        wait_for(&old_events, |e| matches!(e, Event::PtyOpened { .. }));
+        let session = old.sessions.lock().unwrap()["s"].clone();
+        let resize = |owner: &str| builds::Ask::Resize {
+            owner: owner.into(),
+            session: "s".into(),
+            cols: 100,
+            rows: 30,
+        };
+
+        // In use by an app of its own build: refused.
+        let answer = builds::write(&socket, "me", "s", b"refused\n").unwrap();
+        assert_eq!(builds::Status::of(&answer), builds::Status::Attached);
+        let (answer, _) = builds::ask(&socket, &resize("me")).unwrap();
+        assert_eq!(builds::Status::of(&answer), builds::Status::Attached);
+        // Another app's: as if it weren't there.
+        let answer = builds::write(&socket, "someone-else", "s", b"refused\n").unwrap();
+        assert_eq!(builds::Status::of(&answer), builds::Status::Missing);
+        let (answer, _) = builds::ask(&socket, &resize("someone-else")).unwrap();
+        assert_eq!(builds::Status::of(&answer), builds::Status::Missing);
+        std::thread::sleep(Duration::from_millis(300));
+        assert!(
+            !(old_events.try_iter())
+                .any(|e| matches!(e, Event::PtyOutput { bytes, .. } if has(&bytes, "refused"))),
+            "typed into a session in use"
+        );
+        assert_eq!(size_of(&session), (80, 24));
+
+        // Once its app has gone: taken.
+        old_app.shutdown(std::net::Shutdown::Both).unwrap();
+        until("detached", || {
+            session.state.lock().unwrap().attached.is_none()
+        });
+        let answer = builds::write(&socket, "me", "s", b"taken\n").unwrap();
+        assert_eq!(builds::Status::of(&answer), builds::Status::Detached);
+        let (answer, _) = builds::ask(&socket, &resize("me")).unwrap();
+        assert_eq!(builds::Status::of(&answer), builds::Status::Detached);
+        assert_eq!(size_of(&session), (100, 30));
+        until("typed", || {
+            let mut state = session.state.lock().unwrap();
+            has(state.replay.make_contiguous(), "taken")
+        });
+        end_sessions(&old, &["s".into()]);
+    }
+
+    /// The asks a build from before `Write` knew.
+    #[derive(serde::Deserialize)]
+    #[serde(tag = "ask", rename_all = "snake_case")]
+    enum OldAsk {
+        Look {},
+        End {},
+    }
+
+    #[test]
+    fn a_session_in_a_server_from_before_input_stays_read_only() {
+        let dir = Sockets::new("old-build");
+        let new = server_in(&dir.0, "new");
+        // A server of a build from before `Write`, with session `s`: it
+        // answers a look as such a build does, and closes the connection
+        // on any other ask, which it doesn't know.
+        let listener = UnixListener::bind(builds::socket(&dir.0, "old")).unwrap();
+        let asked = Arc::new(Mutex::new(Vec::new()));
+        let heard = asked.clone();
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let stream = stream.unwrap();
+                let mut line = String::new();
+                std::io::BufRead::read_line(&mut std::io::BufReader::new(&stream), &mut line)
+                    .unwrap();
+                heard.lock().unwrap().push(line.clone());
+                if let Ok(OldAsk::Look {}) = serde_json::from_str(line.trim_end()) {
+                    let answer = r#"{"status":"detached","to":10,"reset":true,"bytes":10}"#;
+                    let _ = (&stream).write_all(format!("{answer}\nold screen").as_bytes());
+                }
+            }
+        });
+        let (mut app, events) = connected(&new);
+        write_frame(&mut app, &open("s", None, "me", "attach")).unwrap();
+        let Event::PtyElsewhere { input, bytes, .. } =
+            wait_for(&events, |e| matches!(e, Event::PtyElsewhere { .. }))
+        else {
+            unreachable!()
+        };
+        assert!(has(&bytes, "old screen"));
+        assert!(!input, "a server from before input took it");
+        // Typing and resizing are dropped, never asked of it.
+        let input = Request::PtyInput {
+            session: "s".into(),
+            bytes: b"ls\r".to_vec(),
+        };
+        write_frame(&mut app, &input).unwrap();
+        let resize = Request::PtyResize {
+            session: "s".into(),
+            cols: 100,
+            rows: 30,
+        };
+        write_frame(&mut app, &resize).unwrap();
+        std::thread::sleep(ELSEWHERE_EVERY * 2);
+        let asked = asked.lock().unwrap();
+        assert!(asked.len() >= 2, "looked at once: {asked:?}");
+        assert!(
+            asked
+                .iter()
+                .all(|line| line.starts_with(r#"{"ask":"look""#)),
+            "{asked:?}"
+        );
     }
 
     #[test]

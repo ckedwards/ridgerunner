@@ -1487,6 +1487,17 @@ impl Run {
             .collect()
     }
 
+    /// Whether any of its sessions still in another build's `ridged` is
+    /// read only there, as that build can't take input passed on.
+    pub fn read_only_elsewhere(&self, cx: &App) -> bool {
+        let host = self.place.host.read(cx);
+        (self.sessions().into_iter()).any(|s| {
+            host.session(&s)
+                .and_then(|s| s.elsewhere)
+                .is_some_and(|e| !e.input)
+        })
+    }
+
     pub fn has_terminal(&self, session: &str) -> bool {
         (self.tabs.iter()).any(|t| matches!(t, Tab::Terminal(t) if t.session == session))
     }

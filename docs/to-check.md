@@ -124,10 +124,15 @@ server before it has no `ridged-<build>.ctl`: stop that one by hand once.
 
 - [ ] **The old screen:** update the installed app (`scripts/install-from-source.sh`, then
       reopen it) with an agent working in a run and a shell running something. The run doesn't
-      start a second agent: its pane shows the old screen, read only and moving along, with no
+      start a second agent: its pane shows the old screen, moving along, with no
       bar over it, its header saying "Working", and its dot follows the old agent, with the
       done sound when it finishes off screen. A shell tab in it shows its old screen the same
       way. The only word of it is the bar across the window.
+- [ ] **Typing into it,** after an update from a build with this check or later: type into the
+      old agent's pane and a shell in it, paste, click and scroll in a program that takes the
+      mouse, and resize the window. Each goes through, the echo as prompt as in a new session,
+      and the bar doesn't say "read only". After the first update onto this build, from one
+      without it, the same sessions stay read only and the bar says so.
 - [ ] **Restart all** across the window restarts every such run, and the bar goes: the agent
       resumes its conversation, with no "Claude was interrupted" when it had finished its turn,
       and each shell starts afresh, the old one's program ended.
