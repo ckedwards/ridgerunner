@@ -22,6 +22,7 @@ mod agents;
 mod auto_close;
 mod close_plan;
 mod close_run;
+mod commands;
 mod handed_page;
 mod new_run;
 mod run_tools;
@@ -37,9 +38,11 @@ use crate::{
     attention::{self, Sound},
     changes::{ChangesView, FilesEvent},
     clipped::{self, Clipped},
+    commands::Pane,
     field::{self, Field},
     host::{
-        AgentChanged, AgentMoved, Branches, ConversationChanged, FolderRemoved, Host, ToolCall,
+        AgentChanged, AgentMoved, Branches, ConversationChanged, FolderRemoved, Host, SessionEnded,
+        ToolCall,
     },
     link::{Daemon, Target, parse_place},
     look,
@@ -364,6 +367,22 @@ impl Root {
             }
         })
         .detach();
+        // A running command's time, in its output's header, moves on by the
+        // second while it's on screen.
+        cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor().timer(Duration::from_secs(1)).await;
+                let tick = |r: &mut Self, cx: &mut Context<Self>| {
+                    if r.command_on_screen_running() {
+                        cx.notify()
+                    }
+                };
+                if this.update(cx, tick).is_err() {
+                    return;
+                }
+            }
+        })
+        .detach();
         // Whether the shell on screen was left behind by its run.
         cx.spawn(async move |this, cx| {
             loop {
@@ -606,6 +625,10 @@ impl Root {
         .detach();
         cx.subscribe(&host, |this, host, ev: &FolderRemoved, cx| {
             this.folder_removed(host, ev, cx)
+        })
+        .detach();
+        cx.subscribe(&host, |this, _, ev: &SessionEnded, cx| {
+            this.command_ended(ev, cx)
         })
         .detach();
         self.hosts.push(host.clone());
@@ -1776,11 +1799,15 @@ impl Root {
     }
 
     /// Ctrl+Shift+A: opens the agent sidebar, focuses the agent, or, with
-    /// the agent focused, closes the sidebar.
+    /// the agent focused, closes the sidebar. With Commands shown, shows the
+    /// agent.
     fn toggle_agent(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(run) = self.workspace().and_then(|ws| ws.run()) else {
             return;
         };
+        if self.agent_open && run.pane == Pane::Commands {
+            return self.show_pane(Pane::Agent, window, cx);
+        }
         let agent = run.agent.view.read(cx).focus.clone();
         if self.agent_open && !agent.is_focused(window) {
             window.focus(&agent, cx);
@@ -2425,6 +2452,7 @@ impl Root {
             Id::NewPage => self.new_page(cx),
             Id::CloseTab if tabs > 0 && !changes => self.close_tab(current, window, cx),
             Id::ToggleAgent => self.toggle_agent(window, cx),
+            Id::ToggleCommands => self.toggle_commands(window, cx),
             Id::NewRun => self.open_new_run(window, cx),
             Id::NextTab if has_run => self.select_position((at + 1) % positions, window, cx),
             Id::PreviousTab if has_run => {
@@ -2975,23 +3003,7 @@ impl Root {
     ) -> AnyElement {
         let agent = &run.agent;
         if !self.agent_open {
-            return div()
-                .id("agent-open")
-                .w(px(30.))
-                .flex_none()
-                .flex()
-                .flex_col()
-                .items_center()
-                .pt(px(8.))
-                .bg(t.chrome)
-                .border_l_1()
-                .border_color(t.border)
-                .text_color(t.muted)
-                .cursor_pointer()
-                .hover(|s| s.text_color(t.bright))
-                .on_click(cx.listener(|this, _, window, cx| this.show_agent(true, window, cx)))
-                .child("⇤")
-                .into_any_element();
+            return self.pane_strip(run, t, cx);
         }
         let host = ws.host.read(cx);
         let exited = host.session(&agent.session).and_then(|s| s.exited);
@@ -3039,33 +3051,12 @@ impl Root {
                     .flex()
                     .items_center()
                     .gap(px(8.))
-                    .px(px(10.))
+                    .pr(px(10.))
                     .bg(t.chrome)
                     .border_b_1()
                     .border_color(t.border)
                     .text_size(px(12.5))
-                    .child(state_dot(t, state))
-                    .child({
-                        let (ws_id, run_id) = (ws.id, run.id);
-                        div()
-                            .id("agent-kind")
-                            .flex()
-                            .items_center()
-                            .gap(px(4.))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(t.bright)
-                            .cursor_pointer()
-                            .rounded(px(4.))
-                            .px(px(4.))
-                            .hover(|s| s.bg(t.hover))
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.ask_switch_agent(ws_id, run_id, cx)
-                            }))
-                            .child(crate::look::agent_icon(run.kind, 13., t))
-                            .child(run.kind.short())
-                            .child(div().text_color(t.muted).child("⇄"))
-                    })
-                    .child(div().text_color(t.muted).child(status))
+                    .child(self.pane_tabs(ws, run, status, t, cx))
                     .child(div().flex_1())
                     // Each steps between collapsed, the sidebar and filling
                     // the run: ⇤ wider, ⇥ narrower.
@@ -3083,7 +3074,10 @@ impl Root {
                         ))
                     }),
             )
-            .child(div().flex_1().min_h_0().child(agent.view.clone()))
+            .child(div().flex_1().min_h_0().child(match run.pane {
+                Pane::Agent => agent.view.clone().into_any_element(),
+                Pane::Commands => self.commands_panel(ws, run, t, window, cx),
+            }))
             // Last, so it's over the agent's terminal.
             .when(!wide, |d| {
                 d.child(split::handle("agent-edge", AgentEdge, true, t, window, cx).left_0())
@@ -3095,6 +3089,7 @@ impl Root {
 impl Render for Root {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = Theme::get(cx);
+        self.load_shown_commands(cx);
         // The status bar along the foot, always there, so nothing above it
         // moves as what it says comes and goes.
         let body = div()
@@ -4121,6 +4116,8 @@ impl Root {
                 Tab::Terminal(tab) => Some(tab.session.clone()),
                 _ => None,
             }))
+            // Its commands still running, as a dev server.
+            .chain(run.commands.running().map(|e| e.session.clone()))
             .collect();
         // Its files' unsaved edits go with it, as the dialog said.
         let target = host.read(cx).target.to_string();

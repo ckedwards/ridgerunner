@@ -125,7 +125,8 @@ checkpoints, and notes.
   workspaces, runs and tabs is kept across a restart.
 - **The agent sidebar** on the right of every tab, collapsible, and resized by dragging its
   edge. Its ⇤ widens it to fill the run, the tabs hidden until its ⇥ or a tab's keys bring them
-  back. The agent is not a tab.
+  back. The agent is not one of the run's tabs: the sidebar has two of its own, the agent and
+  [Commands](#commands).
 - **Run states are small, still dots,** as in Herdr: needs you, the only one that stands out;
   working; done, until you look; and idle. No spinner, and no failed state: an agent stops or
   waits, and failing tests show on the pull request's checks.
@@ -477,7 +478,8 @@ auto-merge, set the run to close, and walk away.
 ### The agent
 
 - **One agent per run.** More agents means more runs, each in its own worktree.
-- **A sidebar, not a tab:** the agent's terminal is on the right of every tab, and collapses,
+- **A sidebar, not a tab:** the agent's terminal is on the right of every tab, beside the
+  sidebar's [Commands](#commands), and collapses,
   resizes from its edge, and widens to fill the run.
 - **The app starts the agent** itself, rather than it being typed into a shell, so it knows how
   to resume it. Claude Code came first; GitHub Copilot's CLI is the second, as in
@@ -522,6 +524,121 @@ auto-merge, set the run to close, and walk away.
   branch, as in [The agent closes a run](#the-agent-closes-a-run).
 - **How far the agent reaches** into the workspace's runs is a setting, "Runs by the agent":
   Off, Start, or Start and close, the default.
+
+### Commands
+
+The agent's sidebar has two tabs, always there, in this order, never moved or closed: the
+agent, named for it ("Claude", "Copilot"), and Commands, which starts the project's commands,
+such as a dev server or the tests, with their output below. Mocked up on the `test/mockups`
+branch (`experiments/mockups/commands.html`).
+
+A command's execution is never called a run, the app's word for a worktree and its agent: a
+command is started, is running, or has ended.
+
+- **The tabs** sit in the sidebar's bar, drawn as the run's tabs: the agent's, with its state,
+  mark, name and ⇄ to switch it, and Commands, with its dot: blue while a command runs, red for
+  one that failed since it was looked at. The agent's state and time follow the tabs. Showing a
+  tab changes only its colors, so nothing in the bar moves. Collapsed, the strip shows both as icons with their dots, and a click
+  opens the sidebar on that tab. Ctrl+Shift+K shows Commands; Ctrl+Shift+A stays the agent's.
+- **The list,** at the top, in groups of rows: Built in; From the repository
+  (`.ridgerunner.yaml`); Yours (`~/.config/ridgerunner/repos/`); then a group for each file the
+  commands were found in. No chips. A row shows its name and command line; one that stays up
+  is marked so; one whose last attempt failed says so at its end (✗ exit 101 · 2 min ago). A
+  click on a row starts it; Sync stack's opens its options first.
+- **The output,** below, under an edge that drags: the command last started, live while it runs
+  (a terminal, which takes keys), and once it ends, its text. Its header names it, with its
+  exit, time and length, ■ Stop and ↻ Restart while it runs, ↻ Again once it's ended, and a ▾
+  listing the earlier ones, newest first by when they were started, those running on top.
+- **Kept, 20 a run:** the last 20 ended commands of a run are kept across restarts. Each one's
+  output is a file on the workspace's host, written by `ridged` in its state folder, a folder
+  for each run, with its command, start, end and exit: so it outlives the app, and the agent
+  can read it where it works. A command running when `ridged` restarts shows as ended.
+- **Ask Claude,** on a command that ended with an error code: sends the run's agent the
+  command, its code and where its output is (`` `cargo test` exited with code 101. Its output:
+  <file> ``), at once, and shows its tab. The agent takes it after its current step if it's
+  working. Pressing it is the consent: nothing is typed for the user to send.
+- **Running on the host:** a command is a `ridged` session, as a terminal is, run by the user's
+  login shell in the run's worktree, so it works alike on this computer, an SSH host and in a
+  container.
+- **A command that stays up,** as a dev server (`long_running`), isn't ended when another starts.
+- **Ports:** a command's `port` is checked free before it starts and passed to it as `$PORT`.
+  With `next_free_port`, a taken port moves on to the next free one. Either way the app knows
+  the port without reading the output, and the output's header opens it in a page tab. Without
+  `next_free_port`, a taken port isn't started, with Stop that one and start this when the port
+  is another of the app's commands, and Start anyway.
+- **An empty list,** with nothing found and nothing configured, says where commands come from,
+  with the built-ins still there.
+
+#### Where commands come from
+
+- **Found in the project,** with no config at all, read on the host by `ridged` at the
+  worktree's top and one folder down: `package.json` scripts, run with the package manager its
+  lockfile names (npm, pnpm, yarn or bun); `Cargo.toml` (build, test, clippy); `Makefile` and
+  `justfile` targets; `mise` tasks.
+- **`.ridgerunner.yaml`,** at the repository's top, for everyone who clones it:
+
+  ```yaml
+  commands:
+    dev:
+      name: Start dev server
+      run: just dev $PORT
+      long_running: true
+      port: 5173
+      next_free_port: true
+    seed:
+      name: Seed database
+      run: cargo run -p seed -- --fresh
+      folder: backend            # from the repository's top
+      env:
+        DATABASE_URL: postgres://localhost/shop_dev
+  hide:                          # found commands to leave out
+    - npm:lint
+  ```
+
+  A command has `name` and `run`, and may have `folder`, `env`, `long_running`, `port` and
+  `next_free_port`. Its key names it for `hide:`, which also takes found commands
+  (`npm:lint`, `just:release`, and `web/npm:lint` for one a folder down) and built-ins
+  (`builtin:sync`).
+- **Yours,** for a repository that can't carry the file: a file per repository in
+  `~/.config/ridgerunner/repos/`, any name, read on this computer, with a `match:` at its top:
+  a remote's URL (any protocol), or the path of the repository's main checkout on the
+  workspace's host, where `*` matches. Either takes in every worktree of the repository,
+  wherever it is: `ridged` finds the main checkout from git's common directory.
+- **The repository's wins:** when both define a command of the same key, the repository's is
+  used and yours is set aside. Yours adds commands; it doesn't change the repository's.
+
+#### The built-ins
+
+Each says on its row whether it has anything to do, dimmed when not, worked out from what the
+app knows or can find without touching the worktree. Sync stack shows only its name. Each
+starts from its row.
+
+- **Sync stack** (Sync branch for a branch in no stack), tagged AI: `gh stack sync`, which
+  fetches, rebases each branch onto its updated parent, pushes and updates the pull requests;
+  for a branch, a fetch, a rebase onto its base and a push. Its options, opened from its row or
+  the chip's rebase note: whether it's needed, and whether it will conflict, from a trial merge
+  (`git merge-tree --write-tree`), a hint as a rebase applies one commit at a time; the whole
+  stack or this branch; the model for a conflict; and Push after, on.
+  - **On a conflict,** which `gh stack sync` backs out of, the app runs `gh stack rebase`, which
+    stops on it, and a separate agent resolves it in this worktree: `claude -p`, or
+    `copilot -p`, with `--model`. Not the run's conversation, and not a new run. It may edit,
+    `git add` and continue the rebase. Its progress shows as its steps, from its stream of
+    events, not its terminal. The model defaults to the run's agent's: Claude Code writes each
+    reply's model into its transcript (`message.model`), Copilot into its session's
+    `events.jsonl`; before a first reply, the agent's settings.
+  - **Done,** it says what was resolved, with Review the changes, which opens the files tab in
+    Branch mode, and the command to undo.
+  - **When that agent fails too,** it says why and what's left, mid-rebase or aborted, with
+    Hand to Claude, Abort and a shell. Hand to Claude sends the run's agent the conflict, the
+    files, what was tried, why it stopped and the worktree's state, and shows its tab; with the
+    agent working, it waits for its turn to end.
+- **Fix CI,** tagged AI, while the pull request's checks fail: the failing jobs' logs
+  (`gh run view --log-failed`), cut to their last lines, with the checks' names. Its options ask
+  who takes it: the run's agent, the default, or a separate agent in this worktree.
+- **Address review comments,** tagged AI, while the pull request has unresolved threads. Its
+  options give their count, a link to read them on GitHub's page, and who takes them, as Fix
+  CI's do. The comments aren't shown in the app, as threads run long and need their code around
+  them; the agent reads them with `gh`. Replying and resolving stay on GitHub's page.
 
 ### Restoring after a restart
 
@@ -1165,9 +1282,9 @@ checks and, for a stack, its place in the stack.
   request, against the branch below in its stack. Of the base's local branch and the
   remote's, it compares from the nearer merge-base: the branch below is often ahead of what
   was pushed, and the trunk behind what was fetched.
-- **Hands off the history:** the app moves along a stack, adds to it and starts one, as in
-  [Stacks](#stacks), but never rebases, restacks or merges. That stays with `gh stack`, run in
-  a terminal.
+- **The history only through Sync stack:** the app moves along a stack, adds to it and starts
+  one, as in [Stacks](#stacks), and rebases and pushes only when asked, through the Sync stack
+  command, as in [Commands](#commands). It never merges.
 - **Sign-in:** the pull request is looked up through `gh`, so the app stores no tokens. The
   browser tab keeps its own GitHub session.
 
@@ -1206,7 +1323,8 @@ top branch down to the trunk.
   tabs, the chip and the run's ⋯ menu.
 - **The chip's panel,** drawn after GitHub's stack panel: the stack's branches from the top
   down to the trunk, each with its pull request's title, number and checks, and the run's
-  marked; Add to stack; the rebase note, with `gh stack rebase` to copy; and gh's problems, as
+  marked; Add to stack; the rebase note, with Sync stack and `gh stack rebase` to copy; and
+  gh's problems, as
   in [gh on the host](#gh-on-the-host). A branch in no stack gets the panel with its pull
   request and Create stack.
 - **The run's actions in a ⋯ menu** at the end of the row, New run and Close run, in place of
@@ -1219,7 +1337,7 @@ top branch down to the trunk.
   its branch.
 - **Needs rebase:** a branch that doesn't hold the tip of the branch below, because the
   branch below moved or was merged, is marked on the run, so its changes aren't mistaken for
-  the branch's own. The rebase itself stays with `gh stack rebase` in a terminal.
+  the branch's own. The chip's note starts Sync stack, as in [Commands](#commands).
 - **Read from `gh stack`'s own file:** `ridged` reads `.git/gh-stack` in the repository's git
   directory, which lists each stack's trunk and its branches from the bottom, and watches it
   with the branches. It works out "needs rebase" itself with git, rather than running
@@ -1931,6 +2049,14 @@ one 908-byte version from January 2021, a library only, with no command and no r
 | 2026-12-21 | `ridged mcp`'s instructions carry when an agent starts a run: a run for each line of work, the test of its own branch and pull request, "here" not placing it, a default-branch run starting runs for everything, the stack exception and `git -C`. So it reaches every agent on every device without dotfiles, in place of living only in the user's own CLAUDE.md. The user's decision |
 | 2026-12-23 | A run's agent moved to the background by Claude Code is still heard: `ridged` also takes reports from the session the agent's transcript says its conversation continued in (a `continued-in` record), first by that conversation and then by its process, and adopts its conversation, following the chain if it's moved again; reports naming a conversation that went on in another are dropped. The agent's settings carry the session's `RIDGE_SESSION` and `RIDGED`, as Claude Code runs the moved session in a daemon with another `claude`'s environment, often another run's. Starting the agent follows the chain to the newest conversation, and if that one is still running in the background, stops it (`claude stop`) and resumes it in the pane. A fix for a run stuck on working after its agent was moved to the background, asked for by the user; stopping the background session on a start is the user's choice, over opening it in the pane with `claude attach`, a copy with `--fork-session`, or Claude Code's refusal. Not by Claude Code's `CLAUDE_CODE_SESSION_KIND=bg`: the spare has it too, and it doesn't say whose conversation a session carries |
 | 2026-12-24 | After an update, a session left in the old server takes input until it's restarted: typing, pastes, mouse, focus and resizes go through, passed on by the new server with two asks added to what servers of different builds say to each other, `Write` and `Resize`. A server says it takes them in its answers to `Look`; one of a build from before, which doesn't know them, leaves its sessions read only, and the window bar then says "read only". While the user types, the new server looks at the old session every 10 ms, for 2 s after the last key, so the echo is prompt. The user's decision: "the point of having the option is that it gives you a chance before restart" |
+| 2026-12-21 | The agent's sidebar has two tabs, the agent and Commands, in its bar, drawn as the run's tabs, always there and never moved or closed. Commands lists the project's commands in groups of rows (built in, the repository's, yours, found in the project), no chips, and shows the last one's output below, live while it runs and as text once it ends, with a ▾ of the earlier ones. A row says when its last attempt failed. The user's request and picks, from mockups; rejected: a switch at the bar's end, icon tabs, chips, and each row with its last result |
+| 2026-12-23 | The sidebar's bar stays still as its tabs are switched: ⇄, the agent's state and time, and Commands' dot always show, and the shown tab differs only in its colors, not its weight. Reverses: the state and time, ⇄ and the dot only on one tab. Asked for by the user |
+| 2026-12-21 | Commands come from `.ridgerunner.yaml` in the repository, from a file of the user's per repository in `~/.config/ridgerunner/repos/` matched by a remote's URL or a path, and from the project's own files (`package.json`, `Cargo.toml`, `Makefile`, `justfile`, `mise`). The repository's command wins over the user's of the same name. The user's decision; rejected: one file of the user's listing repositories, and the user's winning |
+| 2026-12-21 | A run keeps its last 20 ended commands across restarts, each one's output a file on the workspace's host written by `ridged`, so the agent can read it. The user's decision |
+| 2026-12-21 | Ask Claude, on a command that ended with an error code, sends the run's agent the command, its code and where its output is, at once. The user's decision; rejected: a note typed into the prompt for the user to finish |
+| 2026-12-21 | A command's `port` is checked free and passed as `$PORT`; `next_free_port` moves a taken one on to the next free one, so the app knows the port without reading the output. Asked for by the user |
+| 2026-12-21 | Sync stack, a built-in, rebases and pushes the stack through `gh stack sync`, and on a conflict hands it to a separate agent in the run's worktree, with the model of the run's agent by default; when that agent fails too, a Hand to Claude button gives the job to the run's agent. Reverses: the app never rebasing, which stayed with `gh stack` in a terminal. The user's request and picks; rejected: separate Sync, Rebase with AI and Submit stack commands, stopping when the agent fails, and handing over without a button |
+| 2026-12-21 | Fix CI and Address review comments are built-ins, each asking whether the run's agent, the default, or a separate one takes it; review comments aren't shown in the app, only counted and linked to GitHub's page. The user's picks |
 
 ## References
 

@@ -344,7 +344,7 @@ impl Root {
             return;
         };
         agent.update(cx, |v, cx| v.send_message(request, cx));
-        self.show_agent(true, window, cx);
+        self.show_pane(Pane::Agent, window, cx);
     }
 
     /// Opens the field for a new branch's name in the chip's panel.

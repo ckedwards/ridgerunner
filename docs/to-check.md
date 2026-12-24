@@ -1078,3 +1078,53 @@ notice's words. Nothing below has been tried with a real merge.
       clears the amber.
 - [ ] **Across a restart:** a set run is still set after quitting and opening the app again.
 
+## The Commands tab
+
+Seen in the app on a sample project, opened on Commands by a test hack that started its
+commands: the rows and their headings, a running server's header, a failure, the ▾ list,
+the taken-port card, the empty list and the collapsed strip match the mockups. The keys and
+clicks are untried.
+
+- [ ] **The tabs:** a click on Claude and on Commands switches between them, and nothing in
+      the bar moves: both names, ⇄, Commands' dot and the agent's state and time stay put; ⇄
+      still switches the agent from either tab.
+- [ ] **Ctrl+Shift+K** opens the sidebar on Commands, and with Commands shown closes it;
+      Ctrl+Shift+A shows the agent from Commands.
+- [ ] **The collapsed strip:** ⇤, the agent's mark with its dot, and ▶ with a blue dot while
+      a command runs and a red one for a failure since you looked; each opens on its tab.
+- [ ] **A click on a row** starts it, and its output shows live below, taking keys; a click
+      on a running one shows it rather than starting it again.
+- [ ] **■ Stop** ends it as "stopped", not marked failed; **↻ Restart** starts it again, and
+      one with a port waits for the old one to let it go.
+- [ ] **Starting a command** stops the others running but those with `long_running`.
+- [ ] **Ask Claude** on a failed command sends "`make test` exited with code 2. Its output:
+      <file>" at once and shows the agent, which can read the file.
+- [ ] **The ▾ list:** a click on the header's button opens it under the header; running ones
+      on top, then the newest; a click shows that one's text and closes it.
+- [ ] **A row's ▶** turns blue on hover, and the shown command's row stays selected; a
+      running row's red ■ stops it without showing it.
+- [ ] **New .ridgerunner.yaml…** in a project with nothing to find makes the file with the
+      sample, opens it in a file tab and lists its two commands; with a file there already
+      it only opens it.
+- [ ] **After quitting and opening the app again,** the ended ones are still in the ▾ list
+      with their text, and a dev server still running is attached to, live.
+- [ ] **Ports:** with 5173 taken by something else, a command with `next_free_port` starts on
+      5174 and its header's ↗ localhost:5174 opens a page tab there; without it, "Port 5173
+      is taken" offers Start anyway, and Stop that one and start this when the run's own dev
+      server has it.
+- [ ] **On an SSH host and in a container,** commands run there, in the worktree, and their
+      output is kept there under `~/.local/state/ridged/commands/`.
+- [ ] **The edge** between the list and the output drags, and keeps its height.
+- [ ] **Scrollbars:** a list of commands taller than its part, and a long ▾ list, have the
+      source view's scrollbar, shown as the theme has it; its thumb drags.
+- [ ] **Cut-off text shows whole on hover:** in a narrow sidebar, a long command line, a long
+      name, the ▾ button's meta, and an earlier run's name.
+- [ ] **Editing `.ridgerunner.yaml`** updates the list without reopening; a mistake in it
+      shows as a red line naming it, with the rest of the list still there.
+- [ ] **With fish or zsh as the login shell,** a command with `&&`, a pipe and `$PORT` runs
+      as written: its line goes to `sh` in a variable, with nothing quoted.
+- [ ] **Your own file** in `~/.config/ridgerunner/repos/` with `match: remote:` adds its
+      commands under Yours; one without `match:` says so.
+- [ ] **Closing a run** with a dev server running ends the server before its worktree is
+      removed, and the command shows as stopped.
+

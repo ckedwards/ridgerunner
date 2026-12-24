@@ -73,6 +73,7 @@ pub enum Id {
     MoveTabLeft,
     MoveTabRight,
     ToggleAgent,
+    ToggleCommands,
     Copy,
     Paste,
     Find,
@@ -213,6 +214,13 @@ pub const TABLE: &[Shortcut] = &[
         "Show or hide the agent",
         Everywhere,
         &["ctrl-shift-a"],
+    ),
+    row(
+        Id::ToggleCommands,
+        "toggle-commands",
+        "Show or hide the commands",
+        Everywhere,
+        &["ctrl-shift-k"],
     ),
     row(
         Id::NextWorkspace,

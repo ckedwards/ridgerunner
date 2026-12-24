@@ -80,6 +80,9 @@ pub struct Session {
     pub elsewhere: Option<Elsewhere>,
     /// Being restarted here: ended in the other build's `ridged` first.
     take_over: bool,
+    /// A command of the Commands tab: started once, and only attached to
+    /// after, as starting it again would run it again.
+    record: Option<proto::Record>,
 }
 
 /// A session still in another build's `ridged`, as that one says it is.
@@ -91,6 +94,14 @@ pub struct Elsewhere {
     /// it's read only, as in a build from before that could.
     pub input: bool,
 }
+
+/// A session ended, or wasn't there to attach to: for the Commands tab,
+/// which reads how its commands ended from `ridged`.
+pub struct SessionEnded {
+    pub session: String,
+}
+
+impl gpui::EventEmitter<SessionEnded> for Host {}
 
 /// An agent's conversation changed, as its hooks report: a new one, or
 /// another after `/clear`.
@@ -209,12 +220,17 @@ fn answer_key(event: &Event) -> Option<String> {
         Event::SessionCwd { session, .. } => format!("cwd {session}"),
         Event::ShellWorktree { session, path, .. } => format!("shell worktree {session}\0{path}"),
         Event::FileWritten { path, .. } => format!("write {path}"),
+        Event::FileCreated { path, .. } => format!("create {path}"),
         Event::PullRequest { path, .. } => format!("pr {path}"),
         Event::StackPullRequests { path, .. } => format!("stack prs {path}"),
         Event::DirListing { path, .. } => format!("ls {path}"),
         Event::Fetched { path, .. } => format!("fetch {path}"),
         Event::BranchState { path, branch, .. } => format!("merged {path}\0{branch}"),
         Event::Containers { .. } => "containers".into(),
+        Event::ProjectFiles { path, .. } => format!("project {path}"),
+        Event::CommandHistory { run, .. } => format!("history {run}"),
+        Event::CommandOutput { path, .. } => format!("output {path}"),
+        Event::FreePort { port, next, .. } => format!("port {port} {next}"),
         _ => return None,
     })
 }
@@ -303,6 +319,7 @@ impl Host {
         command: Option<String>,
         env: Vec<(String, String)>,
         attach_only: bool,
+        record: Option<proto::Record>,
         colors: Colors,
         cx: &mut Context<Self>,
     ) -> Entity<TerminalView> {
@@ -323,10 +340,87 @@ impl Host {
             asleep: false,
             elsewhere: None,
             take_over: false,
+            record,
         };
         self.send_open(&name, &session);
+        let mut session = session;
+        session.attach_only |= session.record.is_some();
         self.sessions.insert(name, session);
         view
+    }
+
+    /// Stops a session's program, keeping it until `ridged` says it ended:
+    /// a command, whose end the Commands tab shows.
+    pub fn stop_session(&mut self, name: &str) {
+        if self.sessions.contains_key(name) {
+            self.send(Request::PtyClose {
+                session: name.into(),
+                owner: self.owner.clone(),
+            });
+        }
+    }
+
+    /// Forgets a session that ended.
+    pub fn forget_session(&mut self, name: &str) {
+        self.sessions.remove(name);
+    }
+
+    /// What a worktree's commands are made from.
+    pub fn project_files(
+        &mut self,
+        path: String,
+        then: impl FnOnce(Result<proto::ProjectFiles, String>, &mut App) + 'static,
+    ) {
+        let key = format!("project {path}");
+        self.ask(key, Request::ProjectFiles { path }, move |event, cx| {
+            if let Event::ProjectFiles { result, .. } = event {
+                then(result, cx)
+            }
+        });
+    }
+
+    /// A run's commands as `ridged` keeps them, newest first.
+    pub fn command_history(
+        &mut self,
+        run: String,
+        then: impl FnOnce(Vec<proto::CommandEntry>, &mut App) + 'static,
+    ) {
+        let key = format!("history {run}");
+        self.ask(key, Request::CommandHistory { run }, move |event, cx| {
+            if let Event::CommandHistory { entries, .. } = event {
+                then(entries, cx)
+            }
+        });
+    }
+
+    /// An ended command's output.
+    pub fn command_output(
+        &mut self,
+        path: String,
+        then: impl FnOnce(Result<String, String>, &mut App) + 'static,
+    ) {
+        let key = format!("output {path}");
+        self.ask(key, Request::CommandOutput { path }, move |event, cx| {
+            if let Event::CommandOutput { result, .. } = event {
+                then(result, cx)
+            }
+        });
+    }
+
+    /// Whether `port` is free on the host, or with `next`, the first free
+    /// one from it.
+    pub fn free_port(
+        &mut self,
+        port: u16,
+        next: bool,
+        then: impl FnOnce(Result<u16, String>, &mut App) + 'static,
+    ) {
+        let key = format!("port {port} {next}");
+        self.ask(key, Request::FreePort { port, next }, move |event, cx| {
+            if let Event::FreePort { result, .. } = event {
+                then(result, cx)
+            }
+        });
     }
 
     /// Ends a session: its program is stopped, and everything it started,
@@ -582,6 +676,21 @@ impl Host {
         }
         let entry = self.asked.entry(key).or_insert((request, Vec::new()));
         entry.1.push(Box::new(then));
+    }
+
+    /// Makes a file that isn't there yet.
+    pub fn create_file(
+        &mut self,
+        path: String,
+        text: String,
+        then: impl FnOnce(Result<(), String>, &mut App) + 'static,
+    ) {
+        let key = format!("create {path}");
+        self.ask(key, Request::CreateFile { path, text }, move |event, cx| {
+            if let Event::FileCreated { result, .. } = event {
+                then(result, cx)
+            }
+        });
     }
 
     /// Writes a file over the one with digest `base`. Asked again on a new
@@ -1078,6 +1187,8 @@ impl Host {
             attach_only: session.attach_only || session.elsewhere.is_some(),
             owner: self.owner.clone(),
             take_over: session.take_over,
+            record: (session.record.clone())
+                .filter(|_| !session.attach_only && session.elsewhere.is_none()),
         });
     }
 
@@ -1298,9 +1409,10 @@ impl Host {
                 }
             }
             Event::PtyExit { session, code } => {
-                if let Some(session) = self.sessions.get_mut(&session) {
-                    session.exited = Some(code);
+                if let Some(s) = self.sessions.get_mut(&session) {
+                    s.exited = Some(code);
                 }
+                cx.emit(SessionEnded { session });
             }
             Event::PtyMissing { session: name } => {
                 let Some(s) = self.sessions.get_mut(&name) else {
@@ -1314,6 +1426,10 @@ impl Host {
                     self.send_open(&name, s);
                 } else {
                     s.asleep = true;
+                    if s.record.is_some() {
+                        s.exited = Some(None);
+                        cx.emit(SessionEnded { session: name });
+                    }
                 }
             }
             Event::PtyElsewhere {
@@ -1554,12 +1670,17 @@ impl Host {
             | Event::SessionCwd { .. }
             | Event::ShellWorktree { .. }
             | Event::FileWritten { .. }
+            | Event::FileCreated { .. }
             | Event::PullRequest { .. }
             | Event::StackPullRequests { .. }
             | Event::DirListing { .. }
             | Event::Fetched { .. }
             | Event::BranchState { .. }
-            | Event::Containers { .. }) => {
+            | Event::Containers { .. }
+            | Event::ProjectFiles { .. }
+            | Event::CommandHistory { .. }
+            | Event::CommandOutput { .. }
+            | Event::FreePort { .. }) => {
                 let key = answer_key(&event).unwrap();
                 if let Some((_, waiting)) = self.asked.remove(&key) {
                     let mut waiting = waiting.into_iter();
@@ -1694,6 +1815,7 @@ mod tests {
                 None,
                 Vec::new(),
                 true,
+                None,
                 colors(),
                 cx,
             );

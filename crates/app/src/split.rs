@@ -1,5 +1,6 @@
 //! Edges dragged to resize panes: the agent sidebar, the files tab's tree
-//! beside the shown file, and its open files under the tree. The sizes are
+//! beside the shown file, its open files under the tree, and the Commands
+//! tab's list over its output. The sizes are
 //! the window's, the same in every run, and kept in the state file.
 
 use crate::theme::Theme;
@@ -22,6 +23,9 @@ pub struct Sizes {
     /// The height of the files tab's list of open files.
     #[serde(default)]
     pub open: Option<f32>,
+    /// The height of the Commands tab's list, over the output.
+    #[serde(default)]
+    pub commands: Option<f32>,
 }
 
 impl Global for Sizes {}
@@ -43,6 +47,8 @@ pub struct AgentEdge;
 pub struct TreeEdge;
 #[derive(Clone, Copy)]
 pub struct OpenEdge;
+#[derive(Clone, Copy)]
+pub struct CommandsEdge;
 
 /// Where a button held down in a window went down, for one handle: on the
 /// handle, or anywhere else in the window.

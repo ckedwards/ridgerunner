@@ -67,6 +67,9 @@ pub enum Request {
         /// Starts it here in place of another build's server: the session
         /// of that name is ended there first.
         take_over: bool,
+        /// A command of the Commands tab: `ridged` keeps its output as text
+        /// and how it ended, with the run's last ended ones.
+        record: Option<Record>,
     },
     PtyInput {
         session: String,
@@ -162,6 +165,12 @@ pub enum Request {
     },
     ReadFile {
         path: String,
+    },
+    /// Make a file that isn't there yet, with `text` in it: refused if
+    /// there's one, its folder having to be there.
+    CreateFile {
+        path: String,
+        text: String,
     },
     /// A file's bytes, to show it as an image: none if they still have
     /// digest `unless`, the image the app already shows.
@@ -285,6 +294,82 @@ pub enum Request {
         branch: String,
         number: u64,
     },
+    /// What a worktree's commands are made from: its `.ridgerunner.yaml`,
+    /// the project files commands are found in, and its remotes.
+    ProjectFiles {
+        path: String,
+    },
+    /// A run's commands, running and ended, as `ridged` keeps them.
+    CommandHistory {
+        run: String,
+    },
+    /// An ended command's output, its last `MAX_OUTPUT` bytes.
+    CommandOutput {
+        path: String,
+    },
+    /// Whether `port` is free here, or with `next`, the first free one from it.
+    FreePort {
+        port: u16,
+        next: bool,
+    },
+}
+
+/// A command started in a run's Commands tab, for `ridged` to keep.
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
+pub struct Record {
+    /// The run's sessions' prefix, `<workspace>#<run>`: its commands are
+    /// kept together.
+    pub run: String,
+    /// The command's key in its list, for its last attempt.
+    pub key: String,
+    pub name: String,
+    pub line: String,
+    /// The port it was given as `$PORT`.
+    pub port: Option<u16>,
+}
+
+/// A command as `ridged` keeps it.
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
+pub struct CommandEntry {
+    pub session: String,
+    pub key: String,
+    pub name: String,
+    pub line: String,
+    pub port: Option<u16>,
+    /// Seconds since the epoch.
+    pub started: u64,
+    /// When it ended, unless running: `ridged` ended without seeing it end.
+    pub ended: Option<u64>,
+    /// Its exit code, if it ended with one.
+    pub code: Option<u32>,
+    /// Stopped from the app, rather than ending of itself.
+    pub stopped: bool,
+    /// Its session is still there.
+    pub running: bool,
+    /// Its output, as plain text, on the host.
+    pub output: String,
+}
+
+/// How much of an ended command's output is read back.
+pub const MAX_OUTPUT: u64 = 4 * 1024 * 1024;
+
+/// A run's kept commands: those that ended, the newest.
+pub const KEPT_COMMANDS: usize = 20;
+
+/// What [`Request::ProjectFiles`] found.
+#[derive(Serialize, Deserialize, Debug, Clone, Default, PartialEq, Eq)]
+pub struct ProjectFiles {
+    /// `.ridgerunner.yaml` at the worktree's top.
+    pub config: Option<String>,
+    /// The files commands are found in, at the top and a folder down, by
+    /// their path from the top; lockfiles with no text, as only their being
+    /// there matters.
+    pub files: Vec<(String, String)>,
+    /// The remotes' URLs.
+    pub remotes: Vec<String>,
+    /// The repository's main checkout, which its worktrees share: what a
+    /// user's file's `match: path:` names.
+    pub checkout: Option<String>,
 }
 
 /// `gh` on a host, for a repository: what [`Request::GhStatus`] found.
@@ -554,6 +639,11 @@ pub enum Event {
         path: String,
         result: Result<u64, WriteRefused>,
     },
+    /// A [`Request::CreateFile`] done, or why not.
+    FileCreated {
+        path: String,
+        result: Result<(), String>,
+    },
     /// The sessions of an [`Request::EndSessions`] have ended, and all
     /// they started.
     SessionsEnded {
@@ -617,6 +707,23 @@ pub enum Event {
         path: String,
         branch: String,
         result: Result<Option<Vec<String>>, String>,
+    },
+    ProjectFiles {
+        path: String,
+        result: Result<ProjectFiles, String>,
+    },
+    CommandHistory {
+        run: String,
+        entries: Vec<CommandEntry>,
+    },
+    CommandOutput {
+        path: String,
+        result: Result<String, String>,
+    },
+    FreePort {
+        port: u16,
+        next: bool,
+        result: Result<u16, String>,
     },
     PtyOutput {
         session: String,
