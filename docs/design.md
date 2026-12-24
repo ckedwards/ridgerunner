@@ -649,7 +649,8 @@ starts from its row.
   for a branch, a fetch, a rebase onto its base and a push. Its options, opened from its row or
   the chip's rebase note: whether it's needed, and whether it will conflict, from a trial merge
   (`git merge-tree --write-tree`), a hint as a rebase applies one commit at a time; the whole
-  stack or this branch; the model for a conflict; and Push after, on.
+  stack or this branch; the model for a conflict; Push after, on; and Check a clean rebase
+  too, off.
   - **On a conflict,** which `gh stack sync` backs out of, the app runs `gh stack rebase`, which
     stops on it, and a separate agent resolves it in this worktree: `claude -p`, or
     `copilot -p`, with `--model`. Not the run's conversation, and not a new run. It may edit,
@@ -671,8 +672,15 @@ starts from its row.
     for Copilot, whose rules stop at a subcommand, `shell(cargo clippy)`. Claude Code reads the
     repository's `CLAUDE.md` and `AGENTS.md` itself; Copilot's prompt points it at them. With
     no such commands, it says it couldn't check, and Done shows that. While a check runs, its
-    step says so, as one can take minutes. A rebase with no conflict isn't checked, so a
-    sync stays quick.
+    step says so, as one can take minutes.
+  - **A clean rebase** isn't checked unless Check a clean rebase too is ticked, so a sync
+    stays quick: one with no conflict can break the build the same way. Ticked, with checks to
+    run, the whole stack with Push after starts with `gh stack rebase` rather than `gh stack
+    sync`, which would push at once. Once the rebase is through, the script itself runs the
+    checks, no agent and no model, on the top branch it moved, which holds the others, each a
+    step of its own with its output live below, up to the first that fails. All passing, it
+    pushes. One failing, the separate agent is started to fix what the rebase broke, told
+    which failed first, and the push waits on its report as after a conflict.
   - **Done,** it says what was resolved, a line for each file from the agent, which its
     prompt asks for; what it changed beyond the conflicts; each check, passed or failing
     before the rebase too, or why none ran; then the branches, the push and the command to
@@ -2147,6 +2155,7 @@ one 908-byte version from January 2021, a library only, with no command and no r
 | 2026-12-24 | Save As is a dialog of the app's own, a folder on the workspace's host listed through `ridged`, as the add-workspace browser lists one, and a name, so it works on SSH hosts and in containers; it starts in the file's folder, its files show dimmed, and a name that's there turns Save into Replace. Ctrl+Shift+S (Cmd+Shift+S on macOS) and "Save as…" in a file tab's menu open it; the tab becomes the new file with its edits. Asked for by the user, who picked it from mockups over one path field with completion and a name field in the files tab's tree |
 | 2026-12-24 | A scratchpad is a tab of plain text in no file, "Untitled" then "Untitled 2", italic until its first save, which goes through Save As and makes it that file's tab. Ctrl+Shift+E and "Untitled" in the tabs' "+" menu open one. Its text is kept across a quit and closing one with text asks first. Asked for by the user, who picked it from mockups over a scratchpad named by its first line or highlighted from the start, and chose keeping and asking |
 | 2026-12-24 | The app's separate agents check their work before it's pushed. Sync stack's, once it has resolved a conflict and the rebase is done, runs the project's build, lint and test commands, fixes what the rebase broke in commits of their own, reports what was already failing, and ends with a report of each check; the sync pushes only when none it ran still fails. Fix CI's and Address review comments' run the same checks and get them passing before they commit and push, or say they couldn't and don't push; Fix CI's runs the failing check's command first. The checks are picked from the commands the Commands tab lists, passed in the prompt, and are all a separate agent may run beside git and its `gh` commands. The user's decision, after a sync's agent pushed a resolution that didn't build and a Fix CI agent, refused a build, pushed a fix it hadn't checked. Left for the user to decide: checking a rebase with no conflict too, which can break the build the same way but would slow every sync |
+| 2026-12-24 | Sync stack's options have Check a clean rebase too, off by default and not kept between syncs. Ticked, a rebase with no conflict is checked before the push: the script runs the project's checks on the top branch it moved, up to the first that fails, with no agent while they pass; a failure starts the separate agent to fix what the rebase broke, and the push waits on its report. The user's decision, settling what the previous row left open: the checkbox, proposed by the user, and the agent fixing a failure, picked over stopping with no agent; the script running the checks itself and checking only the top branch were proposed and accepted. Built as its own pull request, stacked on the previous row's |
 
 ## References
 

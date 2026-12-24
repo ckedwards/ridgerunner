@@ -16,12 +16,19 @@ pub const STOPPED: u32 = 76;
 /// `commands::LINE_VARIABLE`: nothing to quote.
 pub const PROMPT_VARIABLE: &str = "RIDGE_PROMPT";
 
+/// The variable the agent's prompt for a clean rebase that broke the checks
+/// is given in: the script puts it in `PROMPT_VARIABLE` for the agent.
+pub const FIX_PROMPT_VARIABLE: &str = "RIDGE_FIX_PROMPT";
+
 /// Sync stack's options, as it opens with them.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Options {
     /// The whole stack, rather than up to this branch.
     pub whole: bool,
     pub push: bool,
+    /// The project's checks are run after a clean rebase too, not only
+    /// after a conflict.
+    pub check_clean: bool,
     /// The model for a conflict, if not the run's agent's.
     pub model: Option<String>,
     /// Its menu of models is open.
@@ -33,6 +40,7 @@ impl Default for Options {
         Self {
             whole: true,
             push: true,
+            check_clean: false,
             model: None,
             models_open: false,
         }
@@ -81,6 +89,8 @@ pub struct Plan {
     /// The whole stack, rather than up to this branch.
     pub whole: bool,
     pub push: bool,
+    /// The checks are run after a clean rebase too.
+    pub check_clean: bool,
     /// The agent for a conflict, the run's kind, and its model, if not its
     /// default.
     pub agent: AgentKind,
@@ -125,9 +135,25 @@ impl Plan {
     }
 
     /// Whether its plain first step pushes too: `gh stack sync`, for the
-    /// whole stack with Push after.
+    /// whole stack with Push after, unless a clean rebase is checked before
+    /// the push.
     pub fn plain_pushes(&self) -> bool {
-        self.stack.is_some() && self.whole && self.push
+        self.stack.is_some() && self.whole && self.push && !self.checks_clean()
+    }
+
+    /// Whether the checks run after a clean rebase: asked for, with some to
+    /// run.
+    pub fn checks_clean(&self) -> bool {
+        self.check_clean && !self.checks.is_empty()
+    }
+
+    /// The branch a clean rebase is checked on: the top of those it moves,
+    /// which holds the others.
+    fn checked_branch(&self) -> String {
+        self.moved()
+            .last()
+            .cloned()
+            .unwrap_or_else(|| self.branch.clone())
     }
 
     /// Its plain first step: `gh stack sync` when that pushes too, else the
@@ -206,43 +232,97 @@ pub fn prompt(plan: &Plan) -> String {
          the rebase as it is.",
         cont = plan.continue_rebase()
     );
-    let check = match plan.checks.is_empty() {
-        true => "The project has no build, lint or test commands that Ridgerunner knows of, so \
-                 the result can't be checked: say so in your report, as below."
-            .to_string(),
-        false => {
-            let (where_, fix_goes) = match &plan.stack {
-                Some(_) => (
-                    "Check each branch you resolved a conflict on, from the bottom of the \
-                     stack: check it out (`git checkout <branch>`) and run"
-                        .to_string(),
-                    format!(
-                        " For a fix on a branch below `{branch}`, then check out `{branch}` and \
-                         run `{carry}`, which carries it up the stack. End with `{branch}` \
-                         checked out.",
-                        branch = plan.branch,
-                        carry = plan.carry_up()
-                    ),
-                ),
-                None => ("Run".to_string(), String::new()),
-            };
-            format!(
-                "Then check that the result builds and passes: each side was fine alone, but \
-                 together they may not be, as when one side adds a field to a struct the other \
-                 side's new code builds. {where_} the project's checks:\n{list}\n{how} {inst}\n\n\
-                 Fix what the rebase broke: code that no longer fits the other side's changes. \
-                 Don't fix failures that were already there on either side before the rebase; \
-                 report them. Commit each fix on its own, after the rebased commits of the branch \
-                 it breaks, as the repository's commit rules say, so what the sync changed \
-                 beyond the conflicts can be seen apart.{fix_goes} Run the checks again until \
-                 they pass, or until you can't fix what fails with confidence.",
-                list = checks::listed(&plan.checks),
-                how = checks::HOW_TO_RUN,
-                inst = checks::instructions(plan.agent),
-            )
-        }
+    let check = check_section(
+        plan,
+        "Then check that the result builds and passes: each side was fine alone, but \
+         together they may not be, as when one side adds a field to a struct the other side's \
+         new code builds.",
+        match plan.stack {
+            Some(_) => {
+                "Check each branch you resolved a conflict on, from the bottom of the stack: \
+                 check it out (`git checkout <branch>`) and run"
+            }
+            None => "Run",
+        },
+    );
+    format!(
+        "{resolve}\n\n{check}\n\n{}",
+        report(
+            plan,
+            "One line for each file you resolved, as `path: what you kept, and why`; "
+        )
+    )
+}
+
+/// What the agent is asked when a rebase went through with no conflict but
+/// broke the project's checks: to fix what the rebase broke, and report as
+/// after a conflict. The script adds the check that failed first.
+pub fn fix_prompt(plan: &Plan) -> String {
+    let what = match &plan.stack {
+        Some(_) => format!(
+            "`{}` rebased the stack of `{}` onto `{}`",
+            plan.rebase(),
+            plan.branch,
+            plan.trunk
+        ),
+        None => format!(
+            "`git rebase` rebased `{}` onto `origin/{}`",
+            plan.branch, plan.trunk
+        ),
     };
-    let report = match plan.checks.is_empty() {
+    let top = plan.checked_branch();
+    let check = check_section(
+        plan,
+        &format!(
+            "{what} with no conflict, but the project's checks fail on `{top}`: each side was \
+             fine alone, but together they aren't, as when one side adds a field to a struct \
+             the other side's new code builds."
+        ),
+        &match plan.stack {
+            Some(_) => "Find the lowest branch it breaks on, from the bottom of the stack: \
+                        check it out (`git checkout <branch>`) and run"
+                .to_string(),
+            None => "Run".to_string(),
+        },
+    );
+    format!("{check} Don't push.\n\n{}", report(plan, ""))
+}
+
+/// The part of a prompt on the project's checks: `why` they're run, `run`
+/// leading into their list, how to fix what fails and where the fix goes.
+fn check_section(plan: &Plan, why: &str, run: &str) -> String {
+    if plan.checks.is_empty() {
+        return "The project has no build, lint or test commands that Ridgerunner knows of, so \
+                the result can't be checked: say so in your report, as below."
+            .to_string();
+    }
+    let fix_goes = match &plan.stack {
+        Some(_) => format!(
+            " For a fix on a branch below `{branch}`, then check out `{branch}` and run \
+             `{carry}`, which carries it up the stack. End with `{branch}` checked out.",
+            branch = plan.branch,
+            carry = plan.carry_up()
+        ),
+        None => String::new(),
+    };
+    format!(
+        "{why} {run} the project's checks:\n{list}\n{how} {inst}\n\n\
+         Fix what the rebase broke: code that no longer fits the other side's changes. Don't \
+         fix failures that were already there on either side before the rebase; report them. \
+         Commit each fix on its own, after the rebased commits of the branch it breaks, as the \
+         repository's commit rules say, so what the sync changed beyond the conflicts can be \
+         seen apart.{fix_goes} Run the checks again until they pass, or until you can't fix \
+         what fails with confidence.",
+        list = checks::listed(&plan.checks),
+        how = checks::HOW_TO_RUN,
+        inst = checks::instructions(plan.agent),
+    )
+}
+
+/// The report the agent ends with, which the app reads back: `first`, as
+/// the line for each file resolved, then its fixes and checks.
+fn report(plan: &Plan, first: &str) -> String {
+    let rest = match plan.checks.is_empty() {
         true => "and last, `Not checked: why`.",
         false => {
             "one for each change beyond the conflicts, as `Fixed: path: what you changed, and \
@@ -252,10 +332,8 @@ pub fn prompt(plan: &Plan) -> String {
         }
     };
     format!(
-        "{resolve}\n\n{check}\n\nAt the end, write a report, a line for each thing in a \
-         short sentence, and nothing else: no commands, branches or state, which are shown \
-         already. One line for each file you resolved, as `path: what you kept, and why`; \
-         {report}"
+        "At the end, write a report, a line for each thing in a short sentence, and nothing \
+         else: no commands, branches or state, which are shown already. {first}{rest}"
     )
 }
 
@@ -295,6 +373,10 @@ pub fn spaced(words: String) -> String {
 const UNDO: &str = "To undo, set each branch back:";
 const STOPPED_AT: &str = "Stopped on a conflict at ";
 const AGENT_STARTS: &str = "A separate agent resolves it: ";
+const AGENT_FIXES: &str = "A separate agent fixes what the rebase broke: ";
+const CHECK_STARTS: &str = "Running the check: ";
+const CHECK_PASSED: &str = "The check passed: ";
+const CHECK_FAILED: &str = "The check failed: ";
 const AGENT_ENDED: &str = "The agent ended at ";
 const LEFT_AT: &str = "Left mid-rebase at ";
 const NOT_DONE: &str = "The rebase isn't done: ";
@@ -372,6 +454,44 @@ pub fn script(plan: &Plan, agent: &str) -> String {
         ),
         false => String::new(),
     };
+    // After a clean rebase, the checks, if asked for, on the top branch it
+    // moved, up to the first that fails; then the agent, for that one.
+    let clean = match plan.checks_clean() {
+        false => String::new(),
+        true => {
+            let top = plan.checked_branch();
+            let (to_top, back) = match top == plan.branch {
+                true => (String::new(), String::new()),
+                false => (
+                    format!("  git checkout -q {} || exit $?\n", quote(&top)),
+                    format!("  git checkout -q {} || exit $?\n", quote(&plan.branch)),
+                ),
+            };
+            let runs: String = (plan.checks.iter())
+                .map(|check| {
+                    let shown = check.shown();
+                    format!(
+                        "  if [ -z \"$failed\" ]; then\n    \
+                         step {starts}\n    \
+                         ( {shown} ) </dev/null\n    \
+                         c=$?\n    \
+                         if [ \"$c\" -eq 0 ]; then step {passed}\n    \
+                         else step {failed_step}\", with exit $c.\"; failed={q}; fi\n  fi\n",
+                        starts = quote(&format!("{CHECK_STARTS}{shown}")),
+                        passed = quote(&format!("{CHECK_PASSED}{shown}")),
+                        failed_step = quote(&format!("{CHECK_FAILED}{shown}")),
+                        q = quote(&shown),
+                    )
+                })
+                .collect();
+            format!(
+                "else\n{to_top}  failed=''\n{runs}{back}  if [ -n \"$failed\" ]; then\n    \
+                 {PROMPT_VARIABLE}=\"${{{FIX_PROMPT_VARIABLE}:-}} The check that failed first: \\`$failed\\`.\"\n    \
+                 export {PROMPT_VARIABLE}\n    \
+                 run_agent '{AGENT_FIXES}'\n  fi\n"
+            )
+        }
+    };
     format!(
         r#"set -u
 export GIT_EDITOR=true GIT_SEQUENCE_EDITOR=true GH_PROMPT_DISABLED=1
@@ -394,6 +514,21 @@ where_stopped() {{
     "$(git log -1 --format='%h "%s"' REBASE_HEAD 2>/dev/null)"
 }}
 conflicted() {{ git diff --name-only --diff-filter=U | tr '\n' ',' | sed 's/,$//; s/,/, /g'; }}
+run_agent() {{
+  step "$1{name}, at $(date +%H:%M:%S)."
+  said=$(mktemp); trap 'rm -f "$said"' EXIT
+  if [ -n "${{RIDGED:-}}" ]; then
+    {agent} </dev/null | "$RIDGED" steps {kind} | tee "$said"
+  else
+    {agent} </dev/null | tee "$said"
+  fi
+  step "{AGENT_ENDED}$(date +%H:%M:%S)."
+  if mid_rebase; then
+    left=$(conflicted)
+    step "{LEFT_AT}$(where_stopped); still conflicting: ${{left:-nothing}}."
+    exit {STOPPED}
+  fi
+{checks}{verdict}}}
 step '{UNDO}'
 for b in {branches}; do
   printf '  git update-ref refs/heads/%s %s\n' "$b" "$(git rev-parse -q --verify "refs/heads/$b")"
@@ -407,20 +542,8 @@ code=$?
   fi
   files=$(conflicted)
   step "{STOPPED_AT}$(where_stopped)${{files:+, in $files}}."
-  step "{AGENT_STARTS}{name}, at $(date +%H:%M:%S)."
-  said=$(mktemp); trap 'rm -f "$said"' EXIT
-  if [ -n "${{RIDGED:-}}" ]; then
-    {agent} </dev/null | "$RIDGED" steps {kind} | tee "$said"
-  else
-    {agent} </dev/null | tee "$said"
-  fi
-  step "{AGENT_ENDED}$(date +%H:%M:%S)."
-  if mid_rebase; then
-    left=$(conflicted)
-    step "{LEFT_AT}$(where_stopped); still conflicting: ${{left:-nothing}}."
-    exit {STOPPED}
-  fi
-{checks}{verdict}fi
+  run_agent '{AGENT_STARTS}'
+{clean}fi
 {push}step '{SYNCED}'
 "#,
         branches = branches.join(" "),
@@ -447,6 +570,9 @@ pub struct Progress {
     /// Why it stopped with the rebase done: the checks that still fail, or
     /// none if the agent didn't say how they went.
     pub checks_stopped: Option<Vec<String>>,
+    /// The checks run after a clean rebase, each passed, failed, or
+    /// running, as none.
+    pub clean_checks: Vec<(String, Option<bool>)>,
     /// It failed with no conflict to resolve.
     pub no_conflict: bool,
     /// The push's command, once started.
@@ -472,6 +598,9 @@ pub struct AgentPart {
     pub lines: Vec<String>,
     /// How it ended, by its own account: finished, or stopped and why.
     pub stopped: Option<String>,
+    /// It was started for a clean rebase that broke the checks, not for a
+    /// conflict.
+    pub fixing: bool,
 }
 
 impl AgentPart {
@@ -715,7 +844,19 @@ pub fn progress(text: &str) -> Progress {
             let rest = rest.trim_end_matches('.');
             let (at, list) = rest.rsplit_once(", in ").unwrap_or((rest, ""));
             p.stopped_at = Some((at.to_string(), files(list)));
-        } else if let Some(rest) = line.strip_prefix(AGENT_STARTS) {
+        } else if let Some(command) = line.strip_prefix(CHECK_STARTS) {
+            p.clean_checks.push((command.to_string(), None));
+        } else if line.starts_with(CHECK_PASSED) {
+            if let Some(last) = p.clean_checks.last_mut() {
+                last.1 = Some(true);
+            }
+        } else if line.starts_with(CHECK_FAILED) {
+            if let Some(last) = p.clean_checks.last_mut() {
+                last.1 = Some(false);
+            }
+        } else if let Some((rest, fixing)) = (line.strip_prefix(AGENT_STARTS).map(|r| (r, false)))
+            .or_else(|| line.strip_prefix(AGENT_FIXES).map(|r| (r, true)))
+        {
             let rest = rest.trim_end_matches('.');
             let (name, from) = match rest.rsplit_once(", at ") {
                 Some((name, from)) => (name, Some(from.to_string())),
@@ -724,6 +865,7 @@ pub fn progress(text: &str) -> Progress {
             p.agent = Some(AgentPart {
                 name: name.to_string(),
                 from,
+                fixing,
                 ..AgentPart::default()
             });
         } else if let Some(rest) = line.strip_prefix(LEFT_AT) {
@@ -773,11 +915,18 @@ pub fn hand_over(plan: &Plan, progress: &Progress, model: Option<&str>, output: 
             true => "didn't say how the project's checks went",
             false => "the project's checks still fail",
         };
-        let mut lines = vec![
-            format!(
+        let opening = match agent.is_some_and(|a| a.fixing) {
+            true => format!(
+                "Ridgerunner: a rebase of {what} went through with no conflict, but broke the \
+                 project's checks. A separate {name}{model} tried to fix it, but {how}."
+            ),
+            false => format!(
                 "Ridgerunner: a rebase of {what} stopped on conflicts. A separate {name}{model} \
                  resolved them, but {how}."
             ),
+        };
+        let mut lines = vec![
+            opening,
             String::new(),
             "The rebase is done, and nothing was pushed.".to_string(),
         ];
@@ -935,6 +1084,7 @@ mod tests {
             trunk: "main".into(),
             whole,
             push,
+            check_clean: false,
             agent: AgentKind::Claude,
             model: None,
             checks: Vec::new(),
@@ -1211,6 +1361,7 @@ Finish the rebase (`gh stack rebase --continue`) and push (`gh stack push`) or a
                 .args(["-c", &format!("exec {}", crate::commands::RUN_LINE)])
                 .env(crate::commands::LINE_VARIABLE, script(plan, agent))
                 .env(PROMPT_VARIABLE, prompt(plan))
+                .env(FIX_PROMPT_VARIABLE, fix_prompt(plan))
                 .env_remove("RIDGED")
                 .env("GIT_AUTHOR_NAME", "t")
                 .env("GIT_AUTHOR_EMAIL", "t@t")
@@ -1576,5 +1727,141 @@ Fix what the rebase broke until the checks pass (`cargo build`, `cargo clippy`, 
         let (code, out) = repos.sync(&resolves_and_says("Not checked: none were given."));
         assert_eq!(code, Some(0), "{out}");
         assert!(repos.synced(), "{out}");
+    }
+
+    /// A plan that checks a clean rebase too, with `lines` for its checks.
+    fn clean_plan(stack: Option<&[&str]>, lines: &[&str]) -> Plan {
+        Plan {
+            check_clean: true,
+            checks: (lines.iter())
+                .map(|line| Check {
+                    line: line.to_string(),
+                    folder: None,
+                    env: Vec::new(),
+                })
+                .collect(),
+            ..plan(stack, true, true)
+        }
+    }
+
+    #[test]
+    fn checking_a_clean_rebase_rebases_before_it_pushes() {
+        let stack = ["a", "feat-receipt", "feat-email"];
+        let checked = clean_plan(Some(&stack), &["cargo build"]);
+        assert!(!checked.plain_pushes());
+        assert_eq!(checked.plain(), "gh stack rebase");
+        assert_eq!(checked.checked_branch(), "feat-email");
+        let script = script(&checked, "true");
+        let at = |s: &str| script.find(s).unwrap_or_else(|| panic!("{s}: {script}"));
+        assert!(at("git checkout -q feat-email") < at("( cargo build )"));
+        assert!(at("( cargo build )") < at("git checkout -q feat-receipt"));
+        assert!(at("git checkout -q feat-receipt") < at("step '$ gh stack push'"));
+        // With none to run, it's as if not asked.
+        let none = clean_plan(Some(&stack), &[]);
+        assert!(none.plain_pushes() && !super::script(&none, "true").contains(CHECK_STARTS));
+        let fix = fix_prompt(&checked);
+        assert!(
+            fix.starts_with(
+                "`gh stack rebase` rebased the stack of `feat-receipt` onto `main` with no \
+                 conflict, but the project's checks fail on `feat-email`"
+            ),
+            "{fix}"
+        );
+        assert!(fix.contains("Find the lowest branch it breaks on"), "{fix}");
+        assert!(fix.contains("- `cargo build`") && fix.contains("Don't push."));
+        assert!(fix.contains("`Failed: command: what fails`") && !fix.contains("you resolved"));
+    }
+
+    #[test]
+    fn a_clean_rebase_is_checked_only_when_asked() {
+        let repos = Repos::new("clean-unchecked", "readme.md=hello\n");
+        let mut plan = clean_plan(None, &["echo the check ran"]);
+        plan.check_clean = false;
+        let (code, out) = repos.sync_plan(&plan, "echo the agent ran; exit 1");
+        assert_eq!(code, Some(0), "{out}");
+        assert!(
+            !out.contains("the check ran") && !out.contains(CHECK_STARTS),
+            "{out}"
+        );
+        assert!(progress(&out).clean_checks.is_empty());
+    }
+
+    #[test]
+    fn a_clean_rebase_with_its_checks_passing_pushes_without_the_agent() {
+        let repos = Repos::new("clean-pass", "readme.md=hello\n");
+        let plan = clean_plan(None, &["true", "test -f readme.md"]);
+        let (code, out) = repos.sync_plan(&plan, "echo the agent ran; exit 1");
+        assert_eq!(code, Some(0), "{out}");
+        assert!(repos.synced(), "{out}");
+        assert!(!out.contains("the agent ran"), "{out}");
+        let p = progress(&out);
+        assert_eq!(
+            p.clean_checks,
+            [
+                ("true".to_string(), Some(true)),
+                ("test -f readme.md".to_string(), Some(true))
+            ]
+        );
+        assert!(
+            p.agent.is_none() && p.synced && p.stopped_at.is_none(),
+            "{p:?}"
+        );
+    }
+
+    /// A stand-in agent that says `report` if its prompt names `false` as
+    /// the check that failed first.
+    fn told_false_failed(report: &str) -> String {
+        format!(
+            "sh -c 'case \"$RIDGE_PROMPT\" in *\"failed first: \\`false\\`.\"*) printf \"%s\\n\" \"$0\";; *) echo not told;; esac' {}",
+            quote(report)
+        )
+    }
+
+    #[test]
+    fn a_clean_rebase_that_breaks_a_check_goes_to_the_agent() {
+        let repos = Repos::new("clean-fixed", "readme.md=hello\n");
+        let plan = clean_plan(None, &["true", "false", "echo never run"]);
+        let (code, out) = repos.sync_plan(
+            &plan,
+            &told_false_failed("Fixed: cart.rs: x.\nPassed: false"),
+        );
+        assert_eq!(code, Some(0), "{out}");
+        assert!(repos.synced(), "{out}");
+        assert!(
+            !out.contains("never run"),
+            "it stops at the first that fails: {out}"
+        );
+        let p = progress(&out);
+        assert_eq!(
+            p.clean_checks,
+            [
+                ("true".to_string(), Some(true)),
+                ("false".to_string(), Some(false))
+            ]
+        );
+        let agent = p.agent.unwrap();
+        assert!(agent.fixing, "{out}");
+        assert_eq!(agent.checks(), [("false".to_string(), Checked::Passed)]);
+        assert_eq!(agent.fixes().len(), 1);
+    }
+
+    #[test]
+    fn a_clean_rebase_the_agent_cant_fix_stops_without_the_push() {
+        let repos = Repos::new("clean-broken", "readme.md=hello\n");
+        let plan = clean_plan(None, &["false"]);
+        let (code, out) = repos.sync_plan(&plan, &told_false_failed("Failed: false: it fails."));
+        assert_eq!(code, Some(STOPPED as i32), "{out}");
+        assert!(!repos.synced(), "{out}");
+        let p = progress(&out);
+        assert_eq!(p.checks_stopped, Some(vec!["false".to_string()]), "{out}");
+        let message = hand_over(&plan, &p, None, "/s/1.log");
+        assert!(
+            message.contains("went through with no conflict, but broke the project's checks"),
+            "{message}"
+        );
+        assert!(
+            message.contains("Still failing: `false`: it fails."),
+            "{message}"
+        );
     }
 }

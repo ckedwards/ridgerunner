@@ -607,6 +607,7 @@ impl Root {
             branch,
             whole: options.whole,
             push: options.push,
+            check_clean: options.check_clean,
             agent: run.kind,
             model: options.model.clone(),
             checks: project_checks(run),
@@ -835,7 +836,10 @@ impl Root {
             name: plan.name().into(),
             run: shown,
             folder: None,
-            env: vec![(sync::PROMPT_VARIABLE.into(), sync::prompt(&plan))],
+            env: vec![
+                (sync::PROMPT_VARIABLE.into(), sync::prompt(&plan)),
+                (sync::FIX_PROMPT_VARIABLE.into(), sync::fix_prompt(&plan)),
+            ],
             long_running: false,
             port: None,
             next_free_port: false,
@@ -2146,6 +2150,41 @@ impl Root {
             .child(
                 div()
                     .flex()
+                    .flex_col()
+                    .gap(px(2.))
+                    .child(
+                        checkbox(
+                            "sync-check-clean",
+                            "Check a clean rebase too",
+                            options.check_clean,
+                            t,
+                        )
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.change_sync_options(
+                                ws_id,
+                                run_id,
+                                |o| o.check_clean = !o.check_clean,
+                                cx,
+                            )
+                        })),
+                    )
+                    .child(
+                        div()
+                            .pl(px(19.))
+                            .text_size(px(11.))
+                            .text_color(t.muted)
+                            .child(match project_checks(run).is_empty() {
+                                true => "The project has no build, lint or test commands to run."
+                                    .to_string(),
+                                false => "Runs the build, lint and tests even with no conflict, \
+                                          before the push; slower."
+                                    .to_string(),
+                            }),
+                    ),
+            )
+            .child(
+                div()
+                    .flex()
                     .justify_end()
                     .gap(px(8.))
                     .child(
@@ -2581,6 +2620,7 @@ impl Root {
                     cmds::Mark::Failed,
                     "· failed, with no conflict to resolve".into(),
                 ),
+                None if !p.clean_checks.is_empty() => (cmds::Mark::Done, "· no conflicts".into()),
                 None if entry.running && p.push.is_none() => {
                     (cmds::Mark::Running, format!("· {took}"))
                 }
@@ -2593,6 +2633,24 @@ impl Root {
             steps = steps.child(row(
                 mark,
                 words(vec![div().child("Sync"), code(plain), muted(tail)]),
+            ));
+        }
+        for (command, passed) in &p.clean_checks {
+            let mark = match passed {
+                Some(true) => cmds::Mark::Done,
+                Some(false) => cmds::Mark::Failed,
+                None if entry.running => cmds::Mark::Running,
+                None if entry.stopped => cmds::Mark::Stopped,
+                None => cmds::Mark::Failed,
+            };
+            let tail = match passed {
+                Some(false) => muted("· failed".into()),
+                None if entry.running => muted("· checking".into()),
+                _ => div(),
+            };
+            steps = steps.child(row(
+                mark,
+                words(vec![div().child("Check"), code(command), tail]),
             ));
         }
         if let Some(agent) = &p.agent {
@@ -2612,9 +2670,10 @@ impl Root {
             });
             let model = agent.model.as_deref().map(sync::model_name);
             // Once it runs a check, which can take minutes, it says so.
-            let task = match agent.checking() {
-                true => "resolves it and runs the checks",
-                false => "resolves it",
+            let task = match (agent.fixing, agent.checking()) {
+                (true, _) => "fixes what the rebase broke",
+                (false, true) => "resolves it and runs the checks",
+                (false, false) => "resolves it",
             };
             let mut what = vec![div().child(match model {
                 Some(model) => format!("{} · {model} {task}", agent.name),
@@ -2832,8 +2891,13 @@ impl Root {
             Some(sync::STOPPED) => {
                 let name = p.agent.as_ref().map_or(agent, |a| a.name.as_str());
                 let last_words = (p.agent.as_ref()).and_then(sync::AgentPart::last_words);
+                let fixing = p.agent.as_ref().is_some_and(|a| a.fixing);
                 let (heading, why) = match &p.checks_stopped {
                     // What fails is listed, from its report.
+                    Some(failing) if !failing.is_empty() && fixing => (
+                        format!("The rebase broke the checks, and {name} couldn't fix them"),
+                        None,
+                    ),
                     Some(failing) if !failing.is_empty() => (
                         format!("{name} resolved the conflicts, but the checks fail"),
                         None,
@@ -3335,16 +3399,40 @@ fn tag(text: &'static str, t: &Theme) -> Div {
 /// the rebase; or why they weren't run. Nothing with no agent, as a clean
 /// rebase isn't checked.
 fn checked(p: &sync::Progress, checks: &[checks::Check], t: &Theme) -> Option<Div> {
+    // A clean rebase the script checked, with every check passing.
+    if p.agent.is_none() && !p.clean_checks.is_empty() {
+        return Some(
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(2.))
+                .children((p.clean_checks.iter()).map(|(command, passed)| {
+                    let (mark, color, what) = match passed {
+                        Some(true) => ("✓", t.done, "passes"),
+                        _ => ("✗", t.error, "fails"),
+                    };
+                    div()
+                        .flex()
+                        .gap(px(6.))
+                        .items_baseline()
+                        .child(div().flex_none().text_color(color).child(mark))
+                        .child(code_spans(&format!("`{command}` {what}"), t))
+                })),
+        );
+    }
     let agent = p.agent.as_ref()?;
     let said = agent.checks();
     let fixes = agent.fixes();
     let mut out = div().flex().flex_col().gap(px(6.));
     if !fixes.is_empty() {
         out = out
-            .child(format!(
-                "{} also changed, beyond the conflicts, as the rebase broke them:",
-                agent.name
-            ))
+            .child(match agent.fixing {
+                true => format!("{} changed, as the rebase broke them:", agent.name),
+                false => format!(
+                    "{} also changed, beyond the conflicts, as the rebase broke them:",
+                    agent.name
+                ),
+            })
             .children(fixes.into_iter().map(|(file, what)| {
                 div()
                     .flex()
@@ -3437,7 +3525,8 @@ fn project_checks(run: &Run) -> Vec<checks::Check> {
 }
 
 fn resolved(p: &sync::Progress, conflicts: &[String], t: &Theme) -> Div {
-    let Some(agent) = &p.agent else {
+    // An agent that fixed a clean rebase resolved nothing.
+    let Some(agent) = p.agent.as_ref().filter(|a| !a.fixing) else {
         return div().child("No conflicts.");
     };
     let said = agent.resolutions();
