@@ -792,7 +792,7 @@ How it's built:
   screen, it's told it's hidden once the agent has left it alone for 30 seconds, and woken for
   the agent's next call: WebDriver's screenshot of a hidden page never comes back, and a page
   hidden from the start never finishes loading. While the agent works in it, it runs as on
-  screen. A restart
+  screen. It starts muted, as in [Pages](#pages), and its tab shows when it makes sound. A restart
   brings it back as a tab with its address, loaded when it's shown or the agent next uses the
   browser, in a new session. Closing it ends the session and its WebDriver; the next call
   starts others.
@@ -1052,6 +1052,14 @@ one, with no agent toggle, as it's the agent's already.
   [The agent and the browser](#the-agent-and-the-browser). While it's on, the toggle is lit,
   the tab carries the same mark, pulsing while the agent acts there, and the page has an
   accent edge. Clicking the lit toggle takes the page back.
+- **Muting a page:** per tab, through Ladybird's own mute, which leaves the page out of what
+  it plays: the page goes on running and can't tell. While a page plays sound, its tab shows a
+  speaker after its title; clicking it mutes the page. A muted page's tab shows a crossed
+  speaker for as long as it's muted, bright while the page is still making sound and faint once
+  it's quiet; clicking it unmutes the page. The speaker comes from Ladybird's own "playing
+  audio" indicator, which lingers 3 seconds after the sound stops. A page tab's right-click
+  menu has Mute page or Unmute page too. The agent's own page starts muted. There's no mute for
+  every page at once, and nothing is kept per site.
 - **The ⋯ menu:** Find in page (Ctrl+F), zoom out and in, reload without the cache, copy the
   address, and open the page in the system's browser, for what Ladybird can't do yet.
 - **Find in page:** a box over the page's top right corner, with the matches counted, Enter and
@@ -1061,7 +1069,7 @@ one, with no agent toggle, as it's the agent's already.
 - **A new page:** the "+" at the end of the run's tabs opens a menu, Shell (Ctrl+Shift+T) or
   Page (Ctrl+Shift+B), which opens a blank page tab with its address field ready.
 - **Kept with the layout:** each page tab's address, where it was scrolled, its zoom, its
-  forced size and whether the agent may use it. Not its back and forward, which Ladybird can't
+  forced size, whether the agent may use it and whether it's muted. Not its back and forward, which Ladybird can't
   be given back, nor what was typed into its forms.
 
 Left out: developer tools, which Ladybird serves only to a separate client; a history,
@@ -1847,6 +1855,7 @@ one 908-byte version from January 2021, a library only, with no command and no r
 | 2026-12-23 | After an update, only the bar across the window says runs are still in another version of Ridgerunner, with its count and Restart all. The bar over each session still there, with its Restart here, goes, and nothing takes its place, so the old sessions are restarted together by Restart all. The user found it excessive that a run on screen said the same thing three times, over the window, its shell and its agent, and, shown mockups of a small "old version" tag with Restart in each session's header instead, chose just the window bar. The user's decision |
 | 2026-12-23 | Bring to front and Move to back in the run strip's menu scroll the strip smoothly with the run's slide when its new place is out of sight, so it ends in view at its end of the strip, kept in view in place of the run shown; with its new place in sight, the strip doesn't scroll. The user found the run sliding out of sight with the strip left where it was. Drags and the keys that move a run one place are unchanged. The user's decision |
 | 2026-12-23 | Every item in a right-click menu has an icon, in a column of its own before its label, so the labels line up: the run strip's (Close ×, Close when merged, Bring to front and Move to back as arrows to a line), the tab's (Rename ✎, Close ×) and a file's (Keep open as a pin, Close ×, Open in a tab as a window). An on-or-off item shows an empty box while off and a ticked one while on, in place of a ✓ beside it and a blank while off, which left its label out of line. The user's decision; which icons, and the file menu having them too, were proposed, not picked by the user |
+| 2026-12-23 | A page tab can be muted, through Ladybird's own per-tab mute rather than by suspending the page's audio, which a page can detect. A speaker on the tab shows while the page plays sound and mutes it on a click; a muted page keeps a crossed speaker, bright while it makes sound and faint once quiet, which unmutes it. The tab's right-click menu has Mute page or Unmute page. Per tab only, with no mute for every page; kept with the layout per tab, not per site; the agent's own page starts muted. The user's decision, approving the proposal and its mockup |
 
 ## References
 

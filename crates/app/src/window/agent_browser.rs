@@ -341,7 +341,10 @@ impl Root {
             engine.set_dark(dark);
             engine
         });
-        // Its size and zoom as before a restart, from the tab kept for it.
+        // Its size, zoom and mute as before a restart, from the tab kept for
+        // it. A new one starts muted: the agent opens pages the user didn't
+        // pick, often out of sight, and can't hear them; its tab shows when
+        // it makes sound.
         let kept = (self.workspaces.iter())
             .flat_map(|ws| ws.runs.iter())
             .filter(|r| r.agent.session == session)
@@ -354,8 +357,9 @@ impl Root {
             });
         let page = cx.new(|cx| {
             let mut page = PageView::new(&engine, "about:blank".into(), window, cx);
-            if let Some(kept) = kept {
-                page.restore(kept.zoom, None, kept.forced, false, cx);
+            match kept {
+                Some(kept) => page.restore(kept.zoom, None, kept.forced, false, kept.muted, cx),
+                None => page.set_muted(true, cx),
             }
             page
         });

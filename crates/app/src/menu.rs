@@ -12,12 +12,15 @@ pub mod icon {
     pub const TO_BACK: &str = "icons/arrow-right-to-line.svg";
     pub const KEEP_OPEN: &str = "icons/pin.svg";
     pub const IN_TAB: &str = "icons/app-window.svg";
+    pub const MUTE: &str = "icons/volume-x.svg";
+    pub const UNMUTE: &str = "icons/volume-2.svg";
     pub(super) const OFF: &str = "icons/square.svg";
     pub(super) const ON: &str = "icons/square-check.svg";
 
     #[cfg(test)]
-    pub(super) const ALL: [&str; 8] =
-        [CLOSE, RENAME, TO_FRONT, TO_BACK, KEEP_OPEN, IN_TAB, OFF, ON];
+    pub(super) const ALL: [&str; 10] = [
+        CLOSE, RENAME, TO_FRONT, TO_BACK, KEEP_OPEN, IN_TAB, MUTE, UNMUTE, OFF, ON,
+    ];
 }
 
 /// A right click's menu, as a tab's, a run's in the run strip or a file's:

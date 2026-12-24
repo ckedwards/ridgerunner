@@ -559,6 +559,7 @@ pub struct Kept {
     pub scrolled: Option<(f64, f64)>,
     pub forced: Option<(u32, u32)>,
     pub agent: bool,
+    pub muted: bool,
 }
 
 impl Default for Kept {
@@ -568,6 +569,7 @@ impl Default for Kept {
             scrolled: None,
             forced: None,
             agent: false,
+            muted: false,
         }
     }
 }
@@ -579,6 +581,7 @@ impl Kept {
             scrolled: Some(view.scrolled()).filter(|s| *s != (0., 0.)),
             forced: view.forced_size(),
             agent: view.agent_may_use(),
+            muted: view.muted(),
         }
     }
 
@@ -589,6 +592,7 @@ impl Kept {
             scroll: self.scrolled.map(|(x, y)| [x, y]),
             size: self.forced.map(|(w, h)| [w, h]),
             agent: self.agent,
+            muted: self.muted,
         }
     }
 }
@@ -606,6 +610,31 @@ impl Tab {
             | Tab::File { name, .. }
             | Tab::Page { name, .. }
             | Tab::Agent { name, .. } => name.as_deref(),
+        }
+    }
+
+    /// A page's sound, for its tab: whether it's muted, and whether it's
+    /// playing sound, muted or not. None for a tab that isn't a page. A
+    /// page not loaded yet plays nothing, and is muted as it was left.
+    pub fn sound(&self, cx: &App) -> Option<(bool, bool)> {
+        match self {
+            Tab::Page { view: Some(v), .. } | Tab::Agent { view: Some(v), .. } => {
+                let page = v.read(cx);
+                Some((page.muted(), page.audible()))
+            }
+            Tab::Page { kept, .. } | Tab::Agent { kept, .. } => Some((kept.muted, false)),
+            Tab::Terminal(_) | Tab::File { .. } => None,
+        }
+    }
+
+    /// Mutes or unmutes a page's sound; a page not loaded yet loads so.
+    pub fn set_muted(&mut self, muted: bool, cx: &mut App) {
+        match self {
+            Tab::Page { view: Some(v), .. } | Tab::Agent { view: Some(v), .. } => {
+                v.update(cx, |p, cx| p.set_muted(muted, cx))
+            }
+            Tab::Page { kept, .. } | Tab::Agent { kept, .. } => kept.muted = muted,
+            Tab::Terminal(_) | Tab::File { .. } => {}
         }
     }
 
@@ -847,6 +876,7 @@ impl Workspace {
                                 scrolled: page.scroll.map(|[x, y]| (x, y)),
                                 forced: page.size.map(|[w, h]| (w, h)),
                                 agent: page.agent,
+                                muted: page.muted,
                             },
                             url: page.url,
                             view: None,
@@ -856,6 +886,7 @@ impl Workspace {
                             kept: Kept {
                                 zoom: page.zoom,
                                 forced: page.size.map(|[w, h]| (w, h)),
+                                muted: page.muted,
                                 ..Kept::default()
                             },
                             url: page.url,
@@ -1132,7 +1163,14 @@ impl Workspace {
                 let (url, kept) = (url.clone(), *kept);
                 *view = Some(cx.new(|cx| {
                     let mut page = PageView::new(engine, url, window, cx);
-                    page.restore(kept.zoom, kept.scrolled, kept.forced, kept.agent, cx);
+                    page.restore(
+                        kept.zoom,
+                        kept.scrolled,
+                        kept.forced,
+                        kept.agent,
+                        kept.muted,
+                        cx,
+                    );
                     page
                 }));
             }
@@ -1489,8 +1527,8 @@ impl Run {
                             SavedKind::Page(Kept::of(v.read(cx)).saved(v.read(cx).url().into()))
                         }
                         Tab::Page { url, kept, .. } => SavedKind::Page(kept.saved(url.clone())),
-                        // Its size and zoom: WebDriver opens its address, at
-                        // the top, and the agent alone uses it.
+                        // Its size, zoom and mute: WebDriver opens its
+                        // address, at the top, and the agent alone uses it.
                         Tab::Agent { view: Some(v), .. } => SavedKind::Agent(
                             Kept {
                                 scrolled: None,
@@ -1640,6 +1678,36 @@ pub(crate) fn moved(index: usize, from: usize, to: usize) -> usize {
 mod tests {
     use super::*;
     use std::time::Duration;
+
+    /// A page tab not loaded yet is muted and unmuted as it'll load, and
+    /// says it plays nothing; a tab that isn't a page has no sound.
+    #[gpui::test]
+    fn a_page_not_loaded_yet_is_muted_as_it_will_load(cx: &mut gpui::TestAppContext) {
+        let mut tab = Tab::Agent {
+            url: "about:blank".into(),
+            kept: Kept {
+                muted: true,
+                ..Kept::default()
+            },
+            view: None,
+            name: None,
+        };
+        cx.update(|cx| {
+            assert_eq!(tab.sound(cx), Some((true, false)));
+            tab.set_muted(false, cx);
+            assert_eq!(tab.sound(cx), Some((false, false)));
+            let file = Tab::File {
+                path: "a.rs".into(),
+                view: None,
+                name: None,
+            };
+            assert_eq!(file.sound(cx), None);
+        });
+        let Tab::Agent { kept, .. } = &tab else {
+            unreachable!()
+        };
+        assert!(!kept.muted, "kept for when it loads");
+    }
 
     #[test]
     fn a_run_is_named_once_and_keeps_its_name_as_its_branch_changes() {

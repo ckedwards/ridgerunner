@@ -423,6 +423,13 @@ private:
             }
             s_connection->send(writer);
         };
+        on_tab_indicator_change = [this](WebView::TabIndicator indicator, bool visible) {
+            if (indicator != WebView::TabIndicator::PlayingAudio)
+                return;
+            Writer writer { ToZgx::Audible };
+            writer.u64_(m_id).u8_(visible ? 1 : 0);
+            s_connection->send(writer);
+        };
         on_cursor_change = [this](Gfx::Cursor const& cursor) {
             u8 standard = 0;
             if (auto const* named = cursor.get_pointer<Gfx::StandardCursor>())
@@ -892,6 +899,9 @@ private:
         }
         case ToHost::Visible:
             target->set_system_visibility_state(reader.u8_() ? Web::HTML::VisibilityState::Visible : Web::HTML::VisibilityState::Hidden);
+            break;
+        case ToHost::Mute:
+            target->set_page_mute_state(reader.u8_() ? Web::HTML::MuteState::Muted : Web::HTML::MuteState::Unmuted);
             break;
         case ToHost::PasskeyChoice: {
             auto request = reader.u64_();

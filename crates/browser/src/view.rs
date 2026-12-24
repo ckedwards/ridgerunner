@@ -180,8 +180,9 @@ fn color_scheme(dark: bool) -> Message {
 pub enum PageEvent {
     /// Its title changed.
     Title,
-    /// What a bar shows of it changed: its address, whether it's loading,
-    /// whether it can go back or forward, its icon, or where a find is.
+    /// What a bar or its tab shows of it changed: its address, whether it's
+    /// loading, whether it can go back or forward, its icon, where a find
+    /// is, or whether it's playing sound or muted.
     Changed,
     /// It asked for a new window: a page for this URL.
     NewWindow(String),
@@ -246,6 +247,11 @@ pub struct PageView {
     /// acting there now.
     agent_may_use: bool,
     acting: bool,
+    /// Whether its sound is muted, through Ladybird's own mute, which the
+    /// page can't tell; and whether it's playing sound, muted or not, as
+    /// Ladybird hears it, staying true a few seconds after the sound stops.
+    muted: bool,
+    audible: bool,
     /// Waiting for the page's next load to finish.
     loads: Vec<oneshot::Sender<()>>,
     /// Where it's scrolled to, in CSS pixels, as last asked; and where to
@@ -486,6 +492,8 @@ impl PageView {
             zoom: 1.,
             agent_may_use: false,
             acting: false,
+            muted: false,
+            audible: false,
             loads: Vec::new(),
             scrolled: (0., 0.),
             scroll_to: None,
@@ -595,19 +603,21 @@ impl PageView {
     }
 
     /// Puts back how the user left it before a restart: its zoom, its forced
-    /// size, whether the agent may use it, and, once it loads, where it was
-    /// scrolled.
+    /// size, whether the agent may use it, whether it's muted, and, once it
+    /// loads, where it was scrolled.
     pub fn restore(
         &mut self,
         zoom: f64,
         scrolled: Option<(f64, f64)>,
         forced: Option<(u32, u32)>,
         agent_may_use: bool,
+        muted: bool,
         cx: &mut Context<Self>,
     ) {
         self.set_zoom(zoom, cx);
         self.set_forced_size(forced, cx);
         self.set_agent_may_use(agent_may_use, cx);
+        self.set_muted(muted, cx);
         self.scroll_to = scrolled.filter(|s| *s != (0., 0.));
     }
 
@@ -718,6 +728,28 @@ impl PageView {
             cx.emit(PageEvent::Changed);
             cx.notify();
         }
+    }
+
+    /// Whether the page's sound is muted.
+    pub fn muted(&self) -> bool {
+        self.muted
+    }
+
+    /// Mutes or unmutes the page's sound. The page goes on playing, and
+    /// isn't told: Ladybird leaves it out of what it plays.
+    pub fn set_muted(&mut self, muted: bool, cx: &mut Context<Self>) {
+        if self.muted != muted {
+            self.muted = muted;
+            self.send(Message::new(ToHost::Mute, self.id).u8(muted as u8));
+            cx.emit(PageEvent::Changed);
+            cx.notify();
+        }
+    }
+
+    /// Whether the page is playing sound, muted or not, as Ladybird hears
+    /// it: true until a few seconds after the sound stops.
+    pub fn audible(&self) -> bool {
+        self.audible
     }
 
     /// Whether the agent is acting in the page now.
@@ -1012,6 +1044,11 @@ impl PageView {
             }
             FromHost::LinkHovered { url, .. } => {
                 self.hovered = url.into();
+                cx.notify();
+            }
+            FromHost::Audible { audible, .. } => {
+                self.audible = audible;
+                cx.emit(PageEvent::Changed);
                 cx.notify();
             }
             FromHost::Found { current, total, .. } => {
@@ -1767,6 +1804,38 @@ mod tests {
         show(&tab, true, cx);
         assert_eq!(drawn(&tab, cx), 100);
         assert!(newest.strong_count() > 0);
+    }
+
+    /// Muting changes what the page says and tells its tab; the sound it
+    /// plays is Ladybird's to report, muted or not.
+    #[gpui::test]
+    fn a_page_is_muted_and_says_when_it_plays_sound(cx: &mut gpui::TestAppContext) {
+        let (tab, cx) = page(cx);
+        let page = tab.read_with(cx, |t, _| t.page.clone());
+        let changes = Rc::new(Cell::new(0));
+        let counted = changes.clone();
+        let _watch = cx.update(|_, cx| {
+            cx.subscribe(&page, move |_, event: &PageEvent, _| {
+                if matches!(event, PageEvent::Changed) {
+                    counted.set(counted.get() + 1);
+                }
+            })
+        });
+        assert!(!page.read_with(cx, |p, _| p.muted() || p.audible()));
+
+        page.update(cx, |p, cx| {
+            p.set_muted(true, cx);
+            p.set_muted(true, cx);
+        });
+        assert!(page.read_with(cx, |p, _| p.muted()));
+        assert_eq!(changes.get(), 1, "muting again changes nothing");
+
+        let audible = |audible| FromHost::Audible { view: 1, audible };
+        page.update(cx, |p, cx| p.deliver(audible(true), cx));
+        assert!(page.read_with(cx, |p, _| p.audible() && p.muted()));
+        page.update(cx, |p, cx| p.deliver(audible(false), cx));
+        assert!(!page.read_with(cx, |p, _| p.audible()));
+        assert_eq!(changes.get(), 3);
     }
 
     const LEFT: MouseButton = MouseButton::Left;

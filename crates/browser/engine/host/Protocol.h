@@ -56,6 +56,9 @@ enum class ToHost : u8 {
     // Added for Ridgerunner: find in page, through Ladybird's own: a u8 for what, 0 a query (a u8, 1 to match case,
     // then the text), 1 the next match, 2 the one before, 3 done. Answered by `ToZgx::Found`.
     Find = 29,
+    // Added for Ridgerunner: mute or unmute the view's sound, through Ladybird's own per-tab mute: a u8, 1 to mute.
+    // The page goes on playing and isn't told; the AudioServer leaves it out of the mix.
+    Mute = 30,
 };
 
 enum class ToZgx : u8 {
@@ -92,6 +95,9 @@ enum class ToZgx : u8 {
     // Added for Ridgerunner: backing stores of the view's that Ladybird let go of for good, which the app drops: a u32
     // count, then each one's id. A store sent later under one of those ids is a new one.
     Retire = 126,
+    // Added for Ridgerunner: whether the view is playing sound, muted or not, by Ladybird's "playing audio" tab
+    // indicator, which lingers a few seconds after the sound stops: a u8, 1 while it plays.
+    Audible = 127,
 };
 
 class Writer {
