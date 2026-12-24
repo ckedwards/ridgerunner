@@ -208,6 +208,13 @@ pub struct SavedRun {
     /// conversation is kept by the folder it began in.
     #[serde(default)]
     pub cwd: Option<String>,
+    /// Set to close itself once its pull requests are merged.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub close_when_merged: bool,
+    /// Why it didn't, when its pull requests merged but closing then would
+    /// have lost something: shown until the run is next shown.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stopped: Option<String>,
 }
 
 /// A tab after the files tab, with the name it was given.

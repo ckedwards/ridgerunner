@@ -61,6 +61,8 @@ pub struct Theme {
     pub modified: Hsla,
     pub deleted: Hsla,
     pub renamed: Hsla,
+    /// A run set to close once its work is merged: the terminal's magenta.
+    pub merged: Hsla,
     /// A folder with changes below it.
     pub folder: Hsla,
     pub added_bg: Hsla,
@@ -559,6 +561,7 @@ impl Def {
             modified: c(a[3]),
             deleted: c(a[1]),
             renamed: c(a[4]),
+            merged: c(a[5]),
             folder: c(mix(a[3], self.muted, 0.4)),
             added_bg: faded(a[2]),
             deleted_bg: faded(a[1]),

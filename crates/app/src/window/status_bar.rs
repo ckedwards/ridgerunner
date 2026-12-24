@@ -11,12 +11,19 @@ use crate::status::LinkStatus;
 use gpui::{Anchor, point};
 use gpui_kit::component::tooltip::Tooltip;
 
-/// Something the window tells the user, kept until dismissed.
+/// Something the window tells the user: trouble, kept until dismissed, or
+/// news, which goes by itself.
 pub(super) struct Notice {
     from: Source,
     text: String,
     at: Instant,
+    /// News: how much longer it stays, counted only while the window is in
+    /// front, so news that came while the user was away waits for them.
+    left: Option<Duration>,
 }
+
+/// How long news stays, in front.
+const NEWS_LASTS: Duration = Duration::from_secs(10);
 
 /// Where a notice comes from, which it says before its text: the run it's
 /// about, even once the run is closed, as a close's results are; a
@@ -59,7 +66,54 @@ impl Root {
             from,
             text,
             at: Instant::now(),
+            left: None,
         });
+    }
+
+    /// Tells the user `text`, from `from`, as news: a notice that goes by
+    /// itself after a while with the window in front, as × takes it sooner.
+    pub(super) fn tell_news(&mut self, from: Source, text: String, cx: &mut Context<Self>) {
+        // One count runs while any news is left.
+        let counting = self.notices.iter().any(|n| n.left.is_some());
+        self.notices.push(Notice {
+            from,
+            text,
+            at: Instant::now(),
+            left: Some(NEWS_LASTS),
+        });
+        if counting {
+            return;
+        }
+        cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor().timer(Duration::from_secs(1)).await;
+                if !matches!(this.update(cx, |r, cx| r.age_news(cx)), Ok(true)) {
+                    return;
+                }
+            }
+        })
+        .detach();
+    }
+
+    /// A second gone, for the news on the status bar if the window is in
+    /// front. Whether any is left.
+    fn age_news(&mut self, cx: &mut Context<Self>) -> bool {
+        if self.in_front {
+            let before = self.notices.len();
+            for notice in &mut self.notices {
+                if let Some(left) = &mut notice.left {
+                    *left = left.saturating_sub(Duration::from_secs(1));
+                }
+            }
+            self.notices.retain(|n| n.left.is_none_or(|l| !l.is_zero()));
+            if self.notices.len() != before {
+                if self.notices.is_empty() {
+                    self.notices_open = false;
+                }
+                cx.notify();
+            }
+        }
+        self.notices.iter().any(|n| n.left.is_some())
     }
 
     fn dismiss_notice(&mut self, at: usize, cx: &mut Context<Self>) {

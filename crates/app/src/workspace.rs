@@ -334,6 +334,15 @@ pub struct Run {
     next_shell: u32,
     /// When the run was last on screen, for "done until you look".
     pub seen: Option<Instant>,
+    /// Set to close itself once its pull requests are merged: its worktree
+    /// removed and its branches deleted, if all of it is safe to.
+    pub close_when_merged: bool,
+    /// Why it didn't close when its pull requests merged, until it's next
+    /// shown.
+    pub stopped: Option<String>,
+    /// When its pull requests were last asked about, while it's set to
+    /// close when merged.
+    pub merge_asked: Option<Instant>,
 }
 
 /// A run's name: the branch it started on, kept as its branch changes,
@@ -812,6 +821,9 @@ impl Workspace {
             active_tab: 0,
             next_shell: 1,
             seen: None,
+            close_when_merged: saved.as_ref().is_some_and(|s| s.close_when_merged),
+            stopped: saved.as_ref().and_then(|s| s.stopped.clone()),
+            merge_asked: None,
         };
         match saved {
             Some(SavedRun {
@@ -1499,6 +1511,8 @@ impl Run {
             file,
             all_files,
             seen: self.seen.map(to_epoch),
+            close_when_merged: self.close_when_merged,
+            stopped: self.stopped.clone(),
         }
     }
 

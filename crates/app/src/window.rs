@@ -15,6 +15,7 @@
 mod add_workspace;
 mod agent_browser;
 mod agents;
+mod auto_close;
 mod close_plan;
 mod close_run;
 mod handed_page;
@@ -184,6 +185,13 @@ pub struct Root {
     unread: Vec<serde_json::Value>,
     /// A save soon, after a change: one for a burst of changes.
     saving: Option<gpui::Task<()>>,
+    /// The countdown over the run on screen, set to close when merged, as
+    /// its pull requests merged.
+    countdown: Option<auto_close::Countdown>,
+    /// Runs set to close when merged whose close is being checked.
+    checks: Vec<auto_close::Check>,
+    /// The run on screen as last drawn, by workspace and run id.
+    shown: Option<(u64, u32)>,
 }
 
 /// What's being renamed.
@@ -340,6 +348,16 @@ impl Root {
             }
         })
         .detach();
+        // The pull requests of runs set to close when merged.
+        cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor().timer(auto_close::LOOK_EVERY).await;
+                if this.update(cx, |r, cx| r.watch_merges(cx)).is_err() {
+                    return;
+                }
+            }
+        })
+        .detach();
         // Whether the shell on screen was left behind by its run.
         cx.spawn(async move |this, cx| {
             loop {
@@ -411,6 +429,9 @@ impl Root {
             store: std::cell::RefCell::new(store),
             unread: Vec::new(),
             saving: None,
+            countdown: None,
+            checks: Vec::new(),
+            shown: None,
         };
         cx.set_global(crate::file::PageEngine(root.engine.clone()));
         cx.set_global(state.sizes);
@@ -2682,6 +2703,7 @@ impl Root {
                 })
                 .child(state_dot(t, state))
                 .child(label)
+                .children(self.close_mark(ws, run, "strip", t))
                 .child(
                     tab_bar::own_press(close_x(t, SharedString::from(format!("run-close-{i}"))))
                         .on_click({
@@ -3110,6 +3132,7 @@ impl Root {
         }
         self.refresh_pull_request(cx);
         self.sync_base(cx);
+        self.shown_changed(cx);
         // The run on screen, in a window in front, has been looked at: kept
         // when that clears its finish, and not at every frame.
         if !self.overview && window.is_window_active() {
@@ -3204,7 +3227,7 @@ impl Root {
                 .text_color(t.muted)
                 .child("No tabs. Ctrl+Shift+T opens a shell."),
         };
-        root.child(
+        root.children(self.countdown_bar(ws, run, &t, cx)).child(
             div()
                 .id("run-body")
                 .flex_1()
@@ -3310,6 +3333,7 @@ impl Root {
                         .child(state_dot(t, state))
                         .child(div().text_color(t.bright).child(ws.name.clone()))
                         .child(div().text_color(t.muted).child(name))
+                        .children(self.close_mark(ws, &ws.runs[r], "overview", t))
                         .child(div().flex_1())
                         .child(div().text_color(t.faint).text_size(px(12.)).child(host))
                         .child(
@@ -3849,55 +3873,19 @@ impl Root {
             // No run, so nothing to lose.
             return self.finish_close(true, window, cx);
         }
-        let this = cx.entity().downgrade();
-        host.update(cx, |h, cx| {
-            for path in trees {
-                let this = this.clone();
-                let counted = path.clone();
-                h.dirty(
-                    path,
-                    move |result, cx| {
-                        let _ = this.update(cx, |root, cx| {
-                            if let Some(c) = root.closing.as_mut().filter(|c| c.serial == serial) {
-                                c.plan.counted(&counted, result);
-                            }
-                            root.close_checked(cx);
-                        });
-                    },
-                    cx,
-                );
-            }
-            if branches.is_empty() {
-                return;
-            }
-            let that = this.clone();
-            h.list_branches(repo.clone(), move |result, cx| {
-                let repo = result.map(|b| close_plan::Repo {
-                    worktrees: (b.worktrees.into_iter())
-                        .map(|w| (w.path, w.branch))
-                        .collect(),
-                    local: b.list,
-                });
-                let _ = that.update(cx, |root, cx| {
-                    if let Some(c) = root.closing.as_mut().filter(|c| c.serial == serial) {
-                        c.plan.listed(repo);
-                    }
-                    root.close_checked(cx);
-                });
-            });
-            for branch in branches {
-                let this = this.clone();
-                let name = branch.clone();
-                h.branch_state(repo.clone(), branch, move |result, cx| {
-                    let _ = this.update(cx, |root, cx| {
-                        if let Some(c) = root.closing.as_mut().filter(|c| c.serial == serial) {
-                            c.plan.merged(&name, result);
-                        }
-                        root.close_checked(cx);
-                    });
-                });
-            }
-        });
+        self.ask_plan(
+            &host,
+            repo,
+            trees,
+            branches,
+            move |root, heard, cx| {
+                if let Some(c) = root.closing.as_mut().filter(|c| c.serial == serial) {
+                    c.plan.hear(heard);
+                }
+                root.close_checked(cx);
+            },
+            cx,
+        );
         if self.closing.as_ref().is_some_and(|c| c.quiet) {
             // Asked after all if it's taking long, as gh can.
             let timer = cx.background_executor().timer(QUIET_CLOSE_WAIT);
@@ -3916,6 +3904,59 @@ impl Root {
         self.close_checked(cx);
         window.focus(&self.focus, cx);
         cx.notify();
+    }
+
+    /// Asks what a close plan waits on: the changes in each of `trees`, and
+    /// for `branches` of the repository at `repo`, its listing and whether
+    /// each is merged. `heard` gets each answer as it comes.
+    fn ask_plan(
+        &mut self,
+        host: &Entity<Host>,
+        repo: String,
+        trees: Vec<String>,
+        branches: Vec<String>,
+        heard: impl Fn(&mut Root, close_plan::Heard, &mut Context<Root>) + 'static,
+        cx: &mut Context<Self>,
+    ) {
+        use close_plan::Heard;
+        let heard = std::rc::Rc::new(heard);
+        let this = cx.entity().downgrade();
+        let tell = move |answer: Heard, cx: &mut App| {
+            let heard = heard.clone();
+            let _ = this.update(cx, |root, cx| heard(root, answer, cx));
+        };
+        let tell = std::rc::Rc::new(tell);
+        host.update(cx, |h, cx| {
+            for path in trees {
+                let tell = tell.clone();
+                let counted = path.clone();
+                h.dirty(
+                    path,
+                    move |result, cx| tell(Heard::Counted(counted, result), cx),
+                    cx,
+                );
+            }
+            if branches.is_empty() {
+                return;
+            }
+            let told = tell.clone();
+            h.list_branches(repo.clone(), move |result, cx| {
+                let repo = result.map(|b| close_plan::Repo {
+                    worktrees: (b.worktrees.into_iter())
+                        .map(|w| (w.path, w.branch))
+                        .collect(),
+                    local: b.list,
+                });
+                told(Heard::Listed(repo), cx)
+            });
+            for branch in branches {
+                let tell = tell.clone();
+                let name = branch.clone();
+                h.branch_state(repo.clone(), branch, move |result, cx| {
+                    tell(Heard::Merged(name, result), cx)
+                });
+            }
+        });
     }
 
     /// Something the close dialog waits on has come: a close without asking
@@ -4265,6 +4306,7 @@ impl Root {
         let (front, back) = crate::workspace::end_moves(index, ws.runs.len());
         let (front, back) = (front.is_some(), back.is_some());
         let ws_id = ws.id;
+        let set = ws.runs[index].close_when_merged;
         let menu = context_menu(t)
             .on_mouse_down_out(cx.listener(|this, _, _, cx| {
                 this.strip_menu = None;
@@ -4277,6 +4319,28 @@ impl Root {
                         this.ask_close(ws_id, Some(run_id), window, cx);
                     },
                 )),
+            )
+            .child(
+                div()
+                    .id("strip-menu-merged")
+                    .flex()
+                    .gap(px(6.))
+                    .px(px(10.))
+                    .py(px(5.))
+                    .rounded(px(5.))
+                    .cursor_pointer()
+                    .text_color(t.text)
+                    .hover(|s| s.bg(t.hover).text_color(t.bright))
+                    .child(div().w(px(12.)).text_color(t.merged).child(if set {
+                        "✓"
+                    } else {
+                        ""
+                    }))
+                    .child("Close when merged")
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.strip_menu = None;
+                        this.set_close_when_merged(ws_id, run_id, !set, cx);
+                    })),
             )
             .children(front.then(|| {
                 context_item(t, "strip-menu-front", "Bring to front", None).on_click(cx.listener(

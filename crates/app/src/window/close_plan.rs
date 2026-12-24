@@ -103,6 +103,16 @@ pub(super) enum Settled {
     Waiting,
 }
 
+/// An answer a close waits on, as it comes.
+pub(super) enum Heard {
+    /// A worktree's uncommitted changes, by its folder.
+    Counted(String, Result<usize, String>),
+    /// The repository's worktrees and local branches.
+    Listed(Result<Repo, String>),
+    /// Whether a branch is merged, by its name.
+    Merged(String, Result<proto::BranchMerge, String>),
+}
+
 /// Everything a close offers.
 pub(super) struct Plan {
     pub groups: Vec<Group>,
@@ -213,6 +223,14 @@ impl Plan {
         }
     }
 
+    pub fn hear(&mut self, heard: Heard) {
+        match heard {
+            Heard::Counted(path, result) => self.counted(&path, result),
+            Heard::Listed(repo) => self.listed(repo),
+            Heard::Merged(branch, result) => self.merged(&branch, result),
+        }
+    }
+
     /// The repository listed: a branch no longer there, deleted outside the
     /// app, is dropped.
     pub fn listed(&mut self, repo: Result<Repo, String>) {
@@ -284,6 +302,34 @@ impl Plan {
             true => Settled::Waiting,
             false => Settled::Safe,
         }
+    }
+
+    /// Why it isn't all safe to delete, in a few words, as a run set to
+    /// close when merged says it didn't: the first thing that would be
+    /// lost, or couldn't be checked. None while it's all safe or still
+    /// being found out.
+    pub fn blocker(&self) -> Option<String> {
+        for group in &self.groups {
+            match group.tree.as_ref().and_then(|t| t.changes.as_ref()) {
+                Some(Ok(0)) | None => {}
+                Some(Ok(n)) => return Some(plural(*n, "uncommitted change")),
+                Some(Err(_)) => return Some("its changes couldn't be counted".into()),
+            }
+            for branch in &group.branches {
+                match self.state(group, branch) {
+                    State::Unmerged(n) => {
+                        let commits = plural(n, "commit");
+                        let verb = if n == 1 { "isn't" } else { "aren't" };
+                        return Some(format!("{commits} on {} {verb} merged", branch.name));
+                    }
+                    State::Unknown(_) => {
+                        return Some(format!("couldn't tell whether {} is merged", branch.name));
+                    }
+                    _ => {}
+                }
+            }
+        }
+        None
     }
 
     /// What goes with the run in `path`, as ticked: its worktree, and the
@@ -617,6 +663,30 @@ mod tests {
         assert!(worktree);
         assert_eq!(branches.len(), 3);
         assert!(branches.iter().all(|d| !d.force && d.tell));
+    }
+
+    #[test]
+    fn what_stops_a_close_when_merged_is_said_in_a_few_words() {
+        let mut plan = stacked();
+        assert_eq!(plan.blocker(), None);
+        plan.counted("/w/b", Ok(2));
+        plan.merged("a", merged("main"));
+        plan.merged("b", merged("main"));
+        plan.merged("c", unmerged(1));
+        assert_eq!(plan.blocker().as_deref(), Some("2 uncommitted changes"));
+        plan.counted("/w/b", Ok(0));
+        assert_eq!(
+            plan.blocker().as_deref(),
+            Some("1 commit on c isn't merged")
+        );
+        plan.merged("c", Err("gh failed".into()));
+        assert_eq!(
+            plan.blocker().as_deref(),
+            Some("couldn't tell whether c is merged")
+        );
+        plan.hear(Heard::Merged("c".into(), merged("pull request #9")));
+        assert_eq!(plan.blocker(), None);
+        assert_eq!(plan.settled(), Settled::Safe);
     }
 
     #[test]

@@ -956,3 +956,28 @@ the page by the same path as a workspace; nor was it seen on a real screen.
       it a little; it should still land near where it was.
 - [ ] **An SVG or picture at actual size** comes back scrolled where it was after switching
       runs or tabs.
+
+## Closing a run once it's merged
+
+Unit tests cover when a run's pull requests count as merged, why it didn't close, and the
+notice's words. Nothing below has been tried with a real merge.
+
+- [ ] **Setting it:** "Close when merged" in a run's right-click menu in the run strip, and
+      the switch in its branch menu, each set and unset it, the other following; the ◷ shows
+      purple after its name in the strip and the overview, and on the chip with one run.
+- [ ] **The hover:** the ◷ says "Closes when merged" and what goes; amber, "Didn't close
+      when merged" and why.
+- [ ] **A real merge, off screen:** set a run whose pull request has auto-merge on, show
+      another run, and merge it on GitHub. Within about a minute the run closes, its worktree
+      and branches gone, and "Closed when merged: …" shows on the status bar, going after
+      10 s with the window in front, not while it's behind.
+- [ ] **A stack:** set a stacked run, merge its pull requests one by one; nothing happens
+      until the last.
+- [ ] **On screen:** with the run shown as it merges, the bar over its tabs counts down from
+      10 s; Keep open unsets it; Close now closes at once; showing another run before the end
+      closes it then.
+- [ ] **Not safe:** with an uncommitted change in the worktree, or a file's unsaved edits,
+      merge it: the run stays, its ◷ amber, saying why; nothing is deleted; showing the run
+      clears the amber.
+- [ ] **Across a restart:** a set run is still set after quitting and opening the app again.
+

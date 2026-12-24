@@ -457,6 +457,10 @@ impl Root {
                 .when(alert, |d| {
                     d.child(div().flex_none().text_color(t.input).child("⚠"))
                 })
+                // With one run there's no strip to show its ◷.
+                .when(ws.runs.len() < 2, |d| {
+                    d.children(self.close_mark(ws, run, "chip", t))
+                })
                 // It hugs what it shows; in a narrow window the branch
                 // shortens, and the rest stays whole.
                 .child(branch.shortening(px(40.)))
@@ -785,6 +789,7 @@ impl Root {
                 };
             }
         }
+        let panel = panel.child(self.close_when_merged_row(ws, run, t, cx));
         Some(hung_below(BELOW_CHIP, panel))
     }
 }
