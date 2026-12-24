@@ -4,9 +4,11 @@
 //! keeps it. What's in the list, and what's said of a command that ran, is
 //! worked out in `crate::commands`.
 
+use super::stack::shown_pull_request;
 use super::*;
 use crate::clipped::{self, Clipped};
 use crate::commands::{self as cmds, Blocked, Command, Pane, Source};
+use crate::fixes::{self, Task};
 use crate::host::SessionEnded;
 use crate::split::CommandsEdge;
 use crate::sync::{self, Plan};
@@ -493,8 +495,10 @@ impl Root {
         cx.notify();
     }
 
-    /// Asks `ridged` what Sync stack would do, for its row and its options.
+    /// Asks `ridged` what Sync stack would do, for its row and its options,
+    /// and how many review threads are left, for Address review comments'.
     fn refresh_sync(&mut self, ws: u64, run: u32, cx: &mut Context<Self>) {
+        self.refresh_threads(ws, run, cx);
         let Some(workspace) = self.workspaces.iter().find(|w| w.id == ws) else {
             return;
         };
@@ -524,6 +528,57 @@ impl Root {
                 });
             })
         });
+    }
+
+    /// Asks how many of the run's pull request's review threads aren't
+    /// resolved, when it has one open.
+    fn refresh_threads(&mut self, ws: u64, run: u32, cx: &mut Context<Self>) {
+        let Some(workspace) = self.workspaces.iter().find(|w| w.id == ws) else {
+            return;
+        };
+        let Some(r) = workspace.runs.iter().find(|r| r.id == run) else {
+            return;
+        };
+        let Some(pr) = shown_pull_request(workspace, &r.path, cx).filter(|pr| pr.state == "OPEN")
+        else {
+            return;
+        };
+        let (host, path, url) = (workspace.host.clone(), r.path.clone(), pr.url.clone());
+        let this = cx.entity().downgrade();
+        host.update(cx, |host, _| {
+            host.review_threads(path, url, move |result, cx| {
+                let _ = this.update(cx, |this, cx| {
+                    if let Some((_, r)) = this.command_run(ws, run) {
+                        r.commands.threads = result.ok();
+                        cx.notify();
+                    }
+                });
+            })
+        });
+    }
+
+    /// A pull request was asked again: its review threads are counted again
+    /// for the runs at `path` whose Commands tab has loaded.
+    pub(super) fn pull_request_known(&mut self, ws: u64, path: &str, cx: &mut Context<Self>) {
+        let Some(workspace) = self.workspaces.iter().find(|w| w.id == ws) else {
+            return;
+        };
+        let runs: Vec<u32> = (workspace.runs.iter())
+            .filter(|r| r.path == path && r.commands.loaded)
+            .map(|r| r.id)
+            .collect();
+        for run in runs {
+            self.refresh_threads(ws, run, cx);
+        }
+    }
+
+    /// The run's open pull request, as last asked.
+    fn open_pull_request(&self, ws: u64, run: u32, cx: &App) -> Option<proto::PullRequest> {
+        let workspace = self.workspaces.iter().find(|w| w.id == ws)?;
+        let r = workspace.runs.iter().find(|r| r.id == run)?;
+        shown_pull_request(workspace, &r.path, cx)
+            .filter(|pr| pr.state == "OPEN")
+            .cloned()
     }
 
     /// Sync stack's plan, as `options` set it: its stack, or its branch alone,
@@ -563,7 +618,18 @@ impl Root {
             return;
         };
         r.commands.sync_options = Some(sync::Options::default());
+        r.commands.fix = None;
         r.commands.menu = false;
+        self.ask_agent_model(ws, run, cx);
+        self.refresh_sync(ws, run, cx);
+        cx.notify();
+    }
+
+    /// Asks the model the run's agent has, for a separate agent's default.
+    fn ask_agent_model(&mut self, ws: u64, run: u32, cx: &mut Context<Self>) {
+        let Some((_, r)) = self.command_run(ws, run) else {
+            return;
+        };
         let (host, agent, conversation) = (
             r.place.host.clone(),
             r.kind.command_name().to_string(),
@@ -580,8 +646,136 @@ impl Root {
                 });
             })
         });
-        self.refresh_sync(ws, run, cx);
+    }
+
+    /// Opens Fix CI's or Address review comments' options in place of the
+    /// output, asking what they'd give the agent.
+    fn open_fix_options(&mut self, ws: u64, run: u32, task: Task, cx: &mut Context<Self>) {
+        let Some((_, r)) = self.command_run(ws, run) else {
+            return;
+        };
+        r.commands.fix = Some(fixes::Options::new(task));
+        r.commands.sync_options = None;
+        r.commands.menu = false;
+        self.ask_agent_model(ws, run, cx);
+        match task {
+            Task::Ci => {
+                let Some((_, r)) = self.command_run(ws, run) else {
+                    return;
+                };
+                r.commands.failed_checks = None;
+                let (host, path) = (r.place.host.clone(), r.path.clone());
+                let this = cx.entity().downgrade();
+                host.update(cx, |host, _| {
+                    host.failed_checks(path, move |result, cx| {
+                        let _ = this.update(cx, |this, cx| {
+                            if let Some((_, r)) = this.command_run(ws, run) {
+                                r.commands.failed_checks = Some(result);
+                                cx.notify();
+                            }
+                        });
+                    })
+                });
+            }
+            Task::Review => self.refresh_threads(ws, run, cx),
+        }
         cx.notify();
+    }
+
+    /// The message Fix CI's or Address review comments' agent is given,
+    /// once what it needs is known.
+    fn fix_message(&self, ws: u64, run: u32, task: Task, cx: &App) -> Option<String> {
+        let pr = self.open_pull_request(ws, run, cx)?;
+        let workspace = self.workspaces.iter().find(|w| w.id == ws)?;
+        let r = workspace.runs.iter().find(|r| r.id == run)?;
+        match task {
+            Task::Ci => match &r.commands.failed_checks {
+                Some(Ok(checks)) if !checks.is_empty() => Some(fixes::ci_message(&pr, checks)),
+                _ => None,
+            },
+            Task::Review => match r.commands.threads {
+                Some(n) if n > 0 => Some(fixes::review_message(&pr, n)),
+                _ => None,
+            },
+        }
+    }
+
+    /// Start: gives Fix CI or Address review comments to the run's agent,
+    /// showing its tab, or starts a separate agent as a command of the run.
+    fn start_fix(&mut self, ws: u64, run: u32, window: &mut Window, cx: &mut Context<Self>) {
+        let Some((_, r)) = self.command_run(ws, run) else {
+            return;
+        };
+        let Some(options) = r.commands.fix.clone() else {
+            return;
+        };
+        let Some(message) = self.fix_message(ws, run, options.task, cx) else {
+            return;
+        };
+        let Some((_, r)) = self.command_run(ws, run) else {
+            return;
+        };
+        r.commands.fix = None;
+        if !options.separate {
+            r.agent
+                .view
+                .update(cx, |v, cx| v.send_message(&message, cx));
+            self.show_pane(Pane::Agent, window, cx);
+            return;
+        }
+        let model = options
+            .model
+            .clone()
+            .or_else(|| r.commands.agent_model.clone());
+        let agent = fixes::agent_command(r.kind, model.as_deref());
+        let command = Command {
+            key: options.task.key().into(),
+            name: options.task.name().into(),
+            run: format!("{} -p, a separate agent", r.kind.command_name()),
+            folder: None,
+            env: vec![(sync::PROMPT_VARIABLE.into(), message)],
+            long_running: false,
+            port: None,
+            next_free_port: false,
+            source: Source::BuiltIn,
+        };
+        let script = fixes::script(r.kind, &agent);
+        self.stop_short_lived(ws, run, cx);
+        self.launch_line(ws, run, command, None, script, cx);
+    }
+
+    /// Ends the run's commands running that don't stay up, as when any
+    /// command starts.
+    fn stop_short_lived(&mut self, ws: u64, run: u32, cx: &mut Context<Self>) {
+        let Some((_, r)) = self.command_run(ws, run) else {
+            return;
+        };
+        let running: Vec<String> = (r.commands.running())
+            .filter(|e| {
+                !(r.commands.list.as_ref())
+                    .and_then(|l| l.get(&e.key))
+                    .is_some_and(|c| c.long_running)
+            })
+            .map(|e| e.session.clone())
+            .collect();
+        for session in running {
+            self.stop_command(ws, run, &session, cx);
+        }
+    }
+
+    fn change_fix_options(
+        &mut self,
+        ws: u64,
+        run: u32,
+        change: impl FnOnce(&mut fixes::Options),
+        cx: &mut Context<Self>,
+    ) {
+        if let Some((_, r)) = self.command_run(ws, run)
+            && let Some(options) = &mut r.commands.fix
+        {
+            change(options);
+            cx.notify();
+        }
     }
 
     fn change_sync_options(
@@ -633,18 +827,7 @@ impl Root {
             source: Source::BuiltIn,
         };
         let script = sync::script(&plan, &sync::agent_command(&plan));
-        // Others running that don't stay up end, as when any command starts.
-        let running: Vec<String> = (r.commands.running())
-            .filter(|e| {
-                !(r.commands.list.as_ref())
-                    .and_then(|l| l.get(&e.key))
-                    .is_some_and(|c| c.long_running)
-            })
-            .map(|e| e.session.clone())
-            .collect();
-        for session in running {
-            self.stop_command(ws, run, &session, cx);
-        }
+        self.stop_short_lived(ws, run, cx);
         self.launch_line(ws, run, command, None, script, cx);
     }
 
@@ -939,9 +1122,12 @@ impl Root {
             // The empty list's words take what they need.
             (_, true) => list.flex_none().into_any_element(),
         };
-        let options = (panel.sync_options.as_ref())
+        let mut options = (panel.sync_options.as_ref())
             .map(|o| self.sync_options_view(ws, run, o, t, cx))
             .unwrap_or_default();
+        if let Some(fix) = &panel.fix {
+            options.extend(self.fix_options_view(ws, run, fix, t, cx));
+        }
         div()
             .id("commands")
             .relative()
@@ -1472,6 +1658,20 @@ impl Root {
                         .child(format!("Ask {}", run.kind.short())),
                 );
             }
+            let task = match entry.key.as_str() {
+                "builtin:ci" => Some(Task::Ci),
+                "builtin:review" => Some(Task::Review),
+                _ => None,
+            };
+            if let Some(task) = task {
+                header = header.child(
+                    button("commands-again")
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.open_fix_options(ws_id, run_id, task, cx)
+                        }))
+                        .child("↻ Again"),
+                );
+            }
             let again = entry.key.clone();
             if command.is_some() {
                 header = header.child(
@@ -1646,8 +1846,12 @@ impl Root {
             |key: &str| (panel.list.as_ref()).is_some_and(|l| l.hidden.iter().any(|h| h == key));
         let mut rows = Vec::new();
         let host = ws.host.read(cx);
+        if host.branch(&run.path).is_none() {
+            return rows;
+        }
         let in_stack = host.stack(&run.path).is_some();
-        if !hidden("builtin:sync") && host.branch(&run.path).is_some() {
+        let (ci, review) = fix_notes(ws, run, t, cx);
+        if !hidden("builtin:sync") {
             let name = if in_stack {
                 "Sync stack"
             } else {
@@ -1662,6 +1866,34 @@ impl Root {
                 None,
                 true,
                 Root::open_sync_options,
+                t,
+                cx,
+            ));
+        }
+        if !hidden(Task::Ci.key()) {
+            rows.push(self.builtin_row(
+                ("builtin-ci", "builtin-ci-options"),
+                ws.id,
+                run,
+                Task::Ci.key(),
+                Task::Ci.name().into(),
+                Some(ci),
+                false,
+                |this, ws, run, cx| this.open_fix_options(ws, run, Task::Ci, cx),
+                t,
+                cx,
+            ));
+        }
+        if !hidden(Task::Review.key()) {
+            rows.push(self.builtin_row(
+                ("builtin-review", "builtin-review-options"),
+                ws.id,
+                run,
+                Task::Review.key(),
+                Task::Review.name().into(),
+                Some(review),
+                false,
+                |this, ws, run, cx| this.open_fix_options(ws, run, Task::Review, cx),
                 t,
                 cx,
             ));
@@ -1860,7 +2092,34 @@ impl Root {
                             .text_color(t.muted)
                             .child("On a conflict"),
                     )
-                    .child(self.model_select(ws_id, run, options, t, cx)),
+                    .child(self.model_select(
+                        "sync-model",
+                        ws_id,
+                        run,
+                        &options.model,
+                        options.models_open,
+                        |this, ws, run, cx| {
+                            this.change_sync_options(
+                                ws,
+                                run,
+                                |o| o.models_open = !o.models_open,
+                                cx,
+                            )
+                        },
+                        |this, ws, run, model, cx| {
+                            this.change_sync_options(
+                                ws,
+                                run,
+                                |o| {
+                                    o.model = model;
+                                    o.models_open = false;
+                                },
+                                cx,
+                            )
+                        },
+                        t,
+                        cx,
+                    )),
             )
             .child(
                 checkbox("sync-push", "Push after", options.push, t).on_click(cx.listener(
@@ -1893,13 +2152,18 @@ impl Root {
         ]
     }
 
-    /// The model for a conflict: the run's agent's, named, or another, from
-    /// a menu under it.
+    /// A separate agent's model: the run's agent's, named, or another, from a
+    /// menu under it. `toggle` opens and closes the menu; `pick` chooses.
+    #[allow(clippy::too_many_arguments)]
     fn model_select(
         &self,
+        id: &'static str,
         ws_id: u64,
         run: &Run,
-        options: &sync::Options,
+        chosen: &Option<String>,
+        open: bool,
+        toggle: fn(&mut Self, u64, u32, &mut Context<Self>),
+        pick: fn(&mut Self, u64, u32, Option<String>, &mut Context<Self>),
         t: &Theme,
         cx: &mut Context<Self>,
     ) -> Div {
@@ -1912,9 +2176,9 @@ impl Root {
             ),
             Some(m) => (sync::model_name(m), None),
         };
-        let (name, note) = label(&options.model);
+        let (name, note) = label(chosen);
         let select = div()
-            .id("sync-model")
+            .id(id)
             .h(px(30.))
             .flex()
             .items_center()
@@ -1922,17 +2186,11 @@ impl Root {
             .px(px(10.))
             .bg(t.bg)
             .border_1()
-            .border_color(if options.models_open {
-                t.accent
-            } else {
-                t.border
-            })
+            .border_color(if open { t.accent } else { t.border })
             .rounded(px(6.))
             .text_color(t.bright)
             .cursor_pointer()
-            .on_click(cx.listener(move |this, _, _, cx| {
-                this.change_sync_options(ws_id, run_id, |o| o.models_open = !o.models_open, cx)
-            }))
+            .on_click(cx.listener(move |this, _, _, cx| toggle(this, ws_id, run_id, cx)))
             .child(crate::look::agent_icon(run.kind, 11., t))
             .child(name)
             .children(note.map(|n| div().text_size(px(11.5)).text_color(t.muted).child(n)))
@@ -1943,9 +2201,9 @@ impl Root {
                     .text_color(t.muted)
                     .child("▾"),
             );
-        let menu = options.models_open.then(|| {
+        let menu = open.then(|| {
             let mut menu = div()
-                .id("sync-models")
+                .id((id, 0usize))
                 .absolute()
                 .top(px(33.))
                 .left_0()
@@ -1963,11 +2221,11 @@ impl Root {
                 .into_iter()
                 .enumerate()
             {
-                let chosen = options.model == model;
+                let on = *chosen == model;
                 let (name, note) = label(&model);
                 menu = menu.child(
                     div()
-                        .id(("sync-model-choice", i))
+                        .id((id, i + 1))
                         .flex()
                         .items_center()
                         .gap(px(10.))
@@ -1975,21 +2233,12 @@ impl Root {
                         .py(px(5.))
                         .rounded(px(5.))
                         .cursor_pointer()
-                        .when(chosen, |d| d.bg(t.hover).text_color(t.bright))
+                        .when(on, |d| d.bg(t.hover).text_color(t.bright))
                         .hover(|s| s.bg(t.hover).text_color(t.bright))
                         .on_click(cx.listener(move |this, _, _, cx| {
-                            let model = model.clone();
-                            this.change_sync_options(
-                                ws_id,
-                                run_id,
-                                |o| {
-                                    o.model = model;
-                                    o.models_open = false;
-                                },
-                                cx,
-                            )
+                            pick(this, ws_id, run_id, model.clone(), cx)
                         }))
-                        .child(div().w(px(10.)).child(if chosen { "✓" } else { "" }))
+                        .child(div().w(px(10.)).child(if on { "✓" } else { "" }))
                         .child(name)
                         .children(note.map(|n| {
                             div()
@@ -2007,6 +2256,257 @@ impl Root {
             .relative()
             .child(select)
             .children(menu.map(|menu| gpui::deferred(menu).with_priority(1)))
+    }
+
+    /// Where a built-in's popover opens: under its row, the `key`'s place
+    /// among those shown.
+    fn builtin_top(run: &Run, key: &str) -> Pixels {
+        let hidden = |key: &str| {
+            (run.commands.list.as_ref()).is_some_and(|l| l.hidden.iter().any(|h| h == key))
+        };
+        let place = ["builtin:sync", Task::Ci.key(), Task::Review.key()]
+            .iter()
+            .filter(|k| !hidden(k))
+            .position(|k| *k == key)
+            .unwrap_or(0);
+        px(54. + 26. * place as f32)
+    }
+
+    /// Fix CI's or Address review comments' options, a popover under its
+    /// row: what the agent is given, and who takes it, with a model for a
+    /// separate agent. A click beside it closes it.
+    fn fix_options_view(
+        &self,
+        ws: &Workspace,
+        run: &Run,
+        options: &fixes::Options,
+        t: &Theme,
+        cx: &mut Context<Self>,
+    ) -> Vec<AnyElement> {
+        let (ws_id, run_id) = (ws.id, run.id);
+        let task = options.task;
+        let close = move |this: &mut Self, cx: &mut Context<Self>| {
+            if let Some((_, r)) = this.command_run(ws_id, run_id) {
+                r.commands.fix = None;
+                cx.notify();
+            }
+        };
+        let pr = shown_pull_request(ws, &run.path, cx)
+            .filter(|pr| pr.state == "OPEN")
+            .cloned();
+        let muted = |text: String| div().text_color(t.muted).child(text);
+        let link =
+            |id: &'static str, text: &'static str, url: String| {
+                div()
+                    .id(id)
+                    .text_color(t.accent)
+                    .cursor_pointer()
+                    .hover(|s| s.text_color(t.bright))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.open_page(ws_id, run_id, url.clone(), cx)
+                    }))
+                    .flex()
+                    .items_center()
+                    .gap(px(3.))
+                    .child(text)
+                    // Apart from the words: from a fallback font, it would
+                    // lower their baseline off the count's.
+                    .child(div().child("↗"))
+            };
+        // Centered, each part its own line of text.
+        let words = |parts: Vec<AnyElement>| {
+            div()
+                .flex()
+                .flex_wrap()
+                .items_center()
+                .gap_x(px(4.))
+                .children(parts)
+        };
+        let mut what = div().flex().flex_col().gap(px(4.));
+        match (&pr, task) {
+            (None, _) => what = what.child(muted("This branch has no open pull request.".into())),
+            (Some(pr), Task::Ci) => match &run.commands.failed_checks {
+                None => what = what.child(muted("Reading the failing jobs' logs…".into())),
+                Some(Err(e)) => what = what.child(div().text_color(t.error).child(e.clone())),
+                Some(Ok(checks)) if checks.is_empty() => {
+                    what = what.child(muted(format!(
+                        "No checks are failing on #{} now.",
+                        pr.number
+                    )))
+                }
+                Some(Ok(checks)) => {
+                    let count = match checks.len() {
+                        1 => format!("1 check failing on #{} ·", pr.number),
+                        n => format!("{n} checks failing on #{} ·", pr.number),
+                    };
+                    what = what.child(words(vec![
+                        div().child(count).into_any_element(),
+                        link(
+                            "fix-checks",
+                            "see them on GitHub",
+                            format!("{}/checks", pr.url),
+                        )
+                        .into_any_element(),
+                    ]));
+                    for check in checks {
+                        let name = match check.workflow.as_str() {
+                            "" => check.name.clone(),
+                            workflow => format!("{workflow} / {}", check.name),
+                        };
+                        what = what.child(
+                            div()
+                                .flex()
+                                .gap(px(6.))
+                                .text_size(px(12.))
+                                .child(div().text_color(t.error).child(format!("✗ {name}")))
+                                .when(check.log.is_empty(), |d| {
+                                    d.child(
+                                        div().text_color(t.muted).child("no log, only its page"),
+                                    )
+                                }),
+                        );
+                    }
+                    what =
+                        what.child(div().text_size(px(11.5)).text_color(t.muted).child(format!(
+                            "The agent is given each log's last {} lines.",
+                            proto::LOG_LINES
+                        )));
+                }
+            },
+            (Some(pr), Task::Review) => match run.commands.threads {
+                None => what = what.child(muted("Counting the review threads…".into())),
+                Some(0) => {
+                    what = what.child(muted(format!(
+                        "Every review thread on #{} is resolved.",
+                        pr.number
+                    )))
+                }
+                Some(n) => {
+                    let count = match n {
+                        1 => format!("1 unresolved thread on #{} ·", pr.number),
+                        n => format!("{n} unresolved threads on #{} ·", pr.number),
+                    };
+                    what = what.child(words(vec![
+                        div().child(count).into_any_element(),
+                        link("fix-read", "read them on GitHub", pr.url.clone()).into_any_element(),
+                    ]));
+                }
+            },
+        }
+        let agent = run.kind.short();
+        let mut who = div()
+            .flex()
+            .flex_col()
+            .gap(px(5.))
+            .child(
+                div()
+                    .text_size(px(11.5))
+                    .text_color(t.muted)
+                    .child(match task {
+                        Task::Ci => "Who takes it",
+                        Task::Review => "Who takes them",
+                    }),
+            )
+            .child(
+                radio(
+                    "fix-run",
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(6.))
+                        .child(crate::look::agent_icon(run.kind, 11., t))
+                        .child(format!("{agent}, the run's agent")),
+                    !options.separate,
+                    t,
+                )
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.change_fix_options(ws_id, run_id, |o| o.separate = false, cx)
+                })),
+            )
+            .child(
+                radio("fix-separate", "A separate agent", options.separate, t).on_click(
+                    cx.listener(move |this, _, _, cx| {
+                        this.change_fix_options(ws_id, run_id, |o| o.separate = true, cx)
+                    }),
+                ),
+            );
+        if options.separate {
+            who = who.child(self.model_select(
+                "fix-model",
+                ws_id,
+                run,
+                &options.model,
+                options.models_open,
+                |this, ws, run, cx| {
+                    this.change_fix_options(ws, run, |o| o.models_open = !o.models_open, cx)
+                },
+                |this, ws, run, model, cx| {
+                    this.change_fix_options(
+                        ws,
+                        run,
+                        |o| {
+                            o.model = model;
+                            o.models_open = false;
+                        },
+                        cx,
+                    )
+                },
+                t,
+                cx,
+            ));
+        }
+        let ready = self.fix_message(ws_id, run_id, task, cx).is_some();
+        let go = primary(
+            button(
+                "fix-go",
+                match options.separate {
+                    true => "Start".to_string(),
+                    false => format!("Send to {agent}"),
+                },
+                t,
+            ),
+            t,
+        );
+        let go = match ready {
+            true => go.on_click(
+                cx.listener(move |this, _, window, cx| this.start_fix(ws_id, run_id, window, cx)),
+            ),
+            false => go.opacity(0.5).cursor_default(),
+        };
+        let pop = popover(t)
+            .id("fix-options")
+            .top(Self::builtin_top(run, task.key()))
+            .left(px(12.))
+            .w(px(320.))
+            .child(
+                div()
+                    .text_size(px(14.))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(t.bright)
+                    .child(task.name()),
+            )
+            .child(what)
+            .child(who)
+            .child(
+                div()
+                    .flex()
+                    .justify_end()
+                    .gap(px(8.))
+                    .child(
+                        button("fix-cancel", "Cancel", t)
+                            .on_click(cx.listener(move |this, _, _, cx| close(this, cx))),
+                    )
+                    .child(go),
+            );
+        vec![
+            backdrop("fix-options-backdrop")
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |this, _: &MouseDownEvent, _, cx| close(this, cx)),
+                )
+                .into_any_element(),
+            pop.into_any_element(),
+        ]
     }
 
     /// Sync stack's steps so far, from its output: the plain step, the
@@ -2532,6 +3032,36 @@ impl Root {
             .child(Scrollbar::vertical(&run.commands.menu_scroll).id("commands-menu-scrollbar"))
             .into_any_element()
     }
+}
+
+/// What Fix CI's and Address review comments' rows say: the failing checks
+/// or the unresolved threads of the open pull request, or, dimmed, that
+/// there are none, or no pull request.
+fn fix_notes(
+    ws: &Workspace,
+    run: &Run,
+    t: &Theme,
+    cx: &App,
+) -> ((String, Hsla, bool), (String, Hsla, bool)) {
+    let Some(pr) = shown_pull_request(ws, &run.path, cx).filter(|pr| pr.state == "OPEN") else {
+        let none = ("No open pull request".to_string(), t.muted, true);
+        return (none.clone(), none);
+    };
+    let ci = match pr.checks.1 {
+        0 => (format!("Checks pass on #{}", pr.number), t.muted, true),
+        1 => (format!("1 check failing on #{}", pr.number), t.error, false),
+        n => (
+            format!("{n} checks failing on #{}", pr.number),
+            t.error,
+            false,
+        ),
+    };
+    let review = match run.commands.threads {
+        Some(n) if n > 0 => (format!("{n} unresolved on #{}", pr.number), t.input, false),
+        Some(_) => ("No unresolved comments".to_string(), t.muted, true),
+        None => (String::new(), t.muted, true),
+    };
+    (ci, review)
 }
 
 /// Sync stack's header, after its name: how far it's got while it runs,

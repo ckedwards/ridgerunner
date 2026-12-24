@@ -658,7 +658,7 @@ pub fn model_choices(agent: AgentKind, run_model: Option<&str>) -> Vec<Option<St
 }
 
 /// A word for `sh`, quoted when it needs to be.
-fn quote(word: &str) -> String {
+pub fn quote(word: &str) -> String {
     let plain = !word.is_empty()
         && word
             .chars()
