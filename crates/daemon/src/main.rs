@@ -1314,6 +1314,29 @@ fn handle(
                 });
             });
         }
+        Request::MergeOptions { path, number } => {
+            let tx = tx.clone();
+            coalesced(running, format!("merge options {path}"), move || {
+                let result = merge_options(&path, number);
+                let path = path.clone();
+                let _ = tx.send(Event::MergeOptions {
+                    path,
+                    number,
+                    result,
+                });
+            });
+        }
+        Request::AutoMerge { path, number, to } => {
+            let tx = tx.clone();
+            std::thread::spawn(move || {
+                let result = auto_merge(&path, number, &to);
+                let _ = tx.send(Event::AutoMerged {
+                    path,
+                    number,
+                    result,
+                });
+            });
+        }
     }
 }
 
@@ -2348,7 +2371,8 @@ fn pull_request(path: &str) -> Result<Option<proto::PullRequest>, String> {
 
 /// The pull request of `branch`, or of the branch checked out in `path`.
 fn pull_request_of(path: &str, branch: Option<&str>) -> Result<Option<proto::PullRequest>, String> {
-    let fields = "number,title,url,state,isDraft,reviewDecision,statusCheckRollup,baseRefName";
+    let fields = "number,title,url,state,isDraft,reviewDecision,statusCheckRollup,baseRefName,\
+                  autoMergeRequest";
     let mut args: Vec<String> = vec!["pr".into(), "view".into()];
     args.extend(branch.map(String::from));
     args.extend(["--json".into(), fields.into()]);
@@ -2418,7 +2442,237 @@ fn parse_pull_request(json: &str) -> Result<proto::PullRequest, String> {
         review: Some(text("reviewDecision")).filter(|r| !r.is_empty()),
         checks,
         base: text("baseRefName"),
+        auto_merge: auto_merge_method(&v["autoMergeRequest"]),
     })
+}
+
+/// The method of a pull request's `autoMergeRequest`, as `gh` gives it:
+/// null while auto-merge is off. One of an unknown method is still on, and
+/// shown as a squash, GitHub's commonest.
+fn auto_merge_method(request: &serde_json::Value) -> Option<proto::MergeMethod> {
+    if !request.is_object() {
+        return None;
+    }
+    let method = request["mergeMethod"].as_str().unwrap_or_default();
+    Some(proto::MergeMethod::from_graphql(method).unwrap_or(proto::MergeMethod::Squash))
+}
+
+/// What the repository holding `path` allows for pull request `number`'s
+/// auto-merge: its settings and the user's access, through GraphQL, and the
+/// rules on the pull request's base branch, through REST. Read only.
+fn merge_options(path: &str, number: u64) -> Result<proto::MergeOptions, String> {
+    let query = "query($owner: String!, $name: String!, $number: Int!) {
+        repository(owner: $owner, name: $name) {
+          autoMergeAllowed squashMergeAllowed rebaseMergeAllowed mergeCommitAllowed
+          viewerPermission
+          pullRequest(number: $number) { baseRefName isMergeQueueEnabled }
+        }
+      }";
+    let args = [
+        "api",
+        "graphql",
+        "-F",
+        "owner={owner}",
+        "-F",
+        "name={repo}",
+        "-F",
+        &format!("number={number}"),
+        "-f",
+        &format!("query={query}"),
+    ];
+    let repo = gh_output(path, &args)?;
+    let v: serde_json::Value = serde_json::from_str(&repo).map_err(|e| e.to_string())?;
+    let base = v["data"]["repository"]["pullRequest"]["baseRefName"]
+        .as_str()
+        .ok_or("no such pull request")?;
+    let endpoint = format!("repos/{{owner}}/{{repo}}/rules/branches/{base}");
+    let rules = match gh_output(path, &["api", &endpoint]) {
+        Ok(rules) => rules,
+        // No rules there, or none the user may see: the settings decide.
+        Err(e) if e.contains("HTTP 404") => "[]".into(),
+        Err(e) => return Err(e),
+    };
+    parse_merge_options(&repo, &rules)
+}
+
+/// [`merge_options`] from its two answers.
+fn parse_merge_options(repo: &str, rules: &str) -> Result<proto::MergeOptions, String> {
+    let v: serde_json::Value = serde_json::from_str(repo).map_err(|e| e.to_string())?;
+    let repo = &v["data"]["repository"];
+    let flag = |key: &str| repo[key].as_bool().unwrap_or(false);
+    let rules: serde_json::Value = serde_json::from_str(rules).map_err(|e| e.to_string())?;
+    let rules = rules.as_array().ok_or("rules aren't a list")?;
+    let allowed = [
+        (proto::MergeMethod::Squash, flag("squashMergeAllowed")),
+        (proto::MergeMethod::Rebase, flag("rebaseMergeAllowed")),
+        (proto::MergeMethod::Merge, flag("mergeCommitAllowed")),
+    ];
+    Ok(proto::MergeOptions {
+        allowed: flag("autoMergeAllowed"),
+        can_merge: matches!(
+            repo["viewerPermission"].as_str(),
+            Some("WRITE" | "MAINTAIN" | "ADMIN")
+        ),
+        method: choose_method(allowed, rules),
+        merge_queue: repo["pullRequest"]["isMergeQueueEnabled"]
+            .as_bool()
+            .unwrap_or(false),
+    })
+}
+
+/// The method to merge by: the first, in the order given, squash, rebase,
+/// merge commit, that the repository allows and that every rule on the base
+/// branch allows. A ruleset's pull request rule may name the methods it
+/// allows, and one asking for a linear history allows no merge commit.
+fn choose_method(
+    allowed: [(proto::MergeMethod, bool); 3],
+    rules: &[serde_json::Value],
+) -> Option<proto::MergeMethod> {
+    let ruled_out = |method: proto::MergeMethod| {
+        rules.iter().any(|rule| match rule["type"].as_str() {
+            Some("required_linear_history") => method == proto::MergeMethod::Merge,
+            Some("pull_request") => (rule["parameters"]["allowed_merge_methods"].as_array())
+                .is_some_and(|methods| !methods.iter().any(|m| m == method.word())),
+            _ => false,
+        })
+    };
+    (allowed.into_iter())
+        .find(|&(method, on)| on && !ruled_out(method))
+        .map(|(method, _)| method)
+}
+
+/// Turns pull request `number`'s auto-merge on or off, or merges it, in the
+/// repository holding `path`.
+///
+/// `gh pr merge --auto` merges at once, rather than turning auto-merge on,
+/// when the pull request can merge as it is: its merge state is clean,
+/// unstable (checks that aren't required failed) or has hooks. So turning
+/// it on asks for that state first and answers [`proto::AutoMerged::Ready`]
+/// rather than merging, and then asks GitHub itself to turn auto-merge on,
+/// which refuses a pull request in those states rather than merging it, so
+/// checks that finish in between can't merge it either. Merging is only
+/// ever [`proto::AutoMerge::MergeNow`], of the commit the user saw.
+fn auto_merge(path: &str, number: u64, to: &proto::AutoMerge) -> Result<proto::AutoMerged, String> {
+    let number = number.to_string();
+    match to {
+        proto::AutoMerge::Off => {
+            gh_output(path, &["pr", "merge", &number, "--disable-auto"])?;
+        }
+        proto::AutoMerge::MergeNow { method, head } => {
+            let flag = format!("--{}", method.word());
+            let args = ["pr", "merge", &number, &flag, "--match-head-commit", head];
+            gh_output(path, &args)?;
+        }
+        proto::AutoMerge::On(method) => {
+            let fields = "id,state,isDraft,mergeStateStatus,headRefOid,autoMergeRequest";
+            let json = gh_output(path, &["pr", "view", &number, "--json", fields])?;
+            let v: serde_json::Value = serde_json::from_str(&json).map_err(|e| e.to_string())?;
+            let text = |key: &str| v[key].as_str().unwrap_or_default().to_string();
+            if auto_merge_method(&v["autoMergeRequest"]).is_some() {
+                return Ok(proto::AutoMerged::Done);
+            }
+            if text("state") != "OPEN" {
+                return Err("it isn't open any more".into());
+            }
+            if v["isDraft"].as_bool() == Some(true) {
+                return Err("it's a draft".into());
+            }
+            let ready = |state: &str| {
+                mergeable_now(state).map(|unstable| proto::AutoMerged::Ready {
+                    head: text("headRefOid"),
+                    unstable,
+                })
+            };
+            if let Some(ready) = ready(&text("mergeStateStatus")) {
+                return Ok(ready);
+            }
+            let query = "mutation($id: ID!, $method: PullRequestMergeMethod!) {
+                enablePullRequestAutoMerge(input: {pullRequestId: $id, mergeMethod: $method}) {
+                  clientMutationId
+                }
+              }";
+            let args = [
+                "api",
+                "graphql",
+                "-f",
+                &format!("id={}", text("id")),
+                "-f",
+                &format!("method={}", method.graphql()),
+                "-f",
+                &format!("query={query}"),
+            ];
+            if let Err(e) = gh_output(path, &args) {
+                return refused_as_mergeable(&e).and_then(ready).ok_or(e);
+            }
+        }
+    }
+    Ok(proto::AutoMerged::Done)
+}
+
+/// Whether a pull request in merge state `state` can merge as it is, the
+/// states `gh pr merge --auto` merges at once in; if it can, whether checks
+/// that aren't required failed.
+fn mergeable_now(state: &str) -> Option<bool> {
+    match state {
+        "CLEAN" | "HAS_HOOKS" => Some(false),
+        "UNSTABLE" => Some(true),
+        _ => None,
+    }
+}
+
+/// The merge state GitHub gave for refusing to turn auto-merge on, when it
+/// was because the pull request can merge as it is: "Pull request is in
+/// clean status".
+fn refused_as_mergeable(error: &str) -> Option<&'static str> {
+    let error = error.to_ascii_lowercase();
+    [
+        ("clean status", "CLEAN"),
+        ("unstable status", "UNSTABLE"),
+        ("has_hooks status", "HAS_HOOKS"),
+        ("has hooks status", "HAS_HOOKS"),
+    ]
+    .into_iter()
+    .find(|(said, _)| error.contains(said))
+    .map(|(_, state)| state)
+}
+
+/// What `gh` with `args` printed, in `path`, or what went wrong, in a few
+/// words.
+fn gh_output(path: &str, args: &[&str]) -> Result<String, String> {
+    let args: Vec<String> = args.iter().map(|a| a.to_string()).collect();
+    let output = in_login_shell("gh", &args)
+        .current_dir(path)
+        .output()
+        .map_err(|e| format!("gh: {e}"))?;
+    if output.status.success() {
+        return Ok(String::from_utf8_lossy(&output.stdout).into_owned());
+    }
+    let error = String::from_utf8_lossy(&output.stderr);
+    let error = match error.trim() {
+        "" => String::from_utf8_lossy(&output.stdout).into_owned(),
+        e => e.to_string(),
+    };
+    Err(short_gh_error(&error))
+}
+
+/// `gh`'s complaint in a few words: its first line, without the GraphQL
+/// prefix or a failure mark before it, or the mutation's name or a link to
+/// the docs in brackets after it.
+fn short_gh_error(error: &str) -> String {
+    let line = error.lines().map(str::trim).find(|l| !l.is_empty());
+    let mut line = line.unwrap_or("gh failed").to_string();
+    for prefix in ["X ", "✗ ", "GraphQL: "] {
+        if let Some(rest) = line.strip_prefix(prefix) {
+            line = rest.to_string();
+        }
+    }
+    if line.ends_with(')')
+        && let Some(open) = line.rfind(" (")
+        && !line[open + 2..line.len() - 1].contains(' ')
+    {
+        line.truncate(open);
+    }
+    line.trim_end_matches('.').to_string()
 }
 
 /// The folder at `path`, for picking a workspace's: a symlink to a folder
@@ -4154,6 +4408,137 @@ mod tests {
             "reviewDecision":"","statusCheckRollup":[],"baseRefName":"feat/a"}"#;
         let pr = parse_pull_request(none).unwrap();
         assert_eq!((pr.review, pr.checks, pr.draft), (None, (0, 0, 0), true));
+    }
+
+    #[test]
+    fn pull_requests_say_whether_auto_merge_is_on() {
+        let off = r#"{"number":5,"state":"OPEN","autoMergeRequest":null}"#;
+        assert_eq!(parse_pull_request(off).unwrap().auto_merge, None);
+        let unasked = r#"{"number":5,"state":"OPEN"}"#;
+        assert_eq!(parse_pull_request(unasked).unwrap().auto_merge, None);
+        let on = r#"{"number":73,"state":"OPEN","autoMergeRequest":{
+            "authorEmail":null,"commitBody":"","commitHeadline":"fix(app): it (#73)",
+            "enabledAt":"2026-12-23T23:00:51Z","enabledBy":{"login":"someone"},
+            "mergeMethod":"REBASE"}}"#;
+        let pr = parse_pull_request(on).unwrap();
+        assert_eq!(pr.auto_merge, Some(proto::MergeMethod::Rebase));
+    }
+
+    fn repo(squash: bool, rebase: bool, merge: bool) -> [(proto::MergeMethod, bool); 3] {
+        [
+            (proto::MergeMethod::Squash, squash),
+            (proto::MergeMethod::Rebase, rebase),
+            (proto::MergeMethod::Merge, merge),
+        ]
+    }
+
+    fn rules(json: &str) -> Vec<serde_json::Value> {
+        serde_json::from_str(json).unwrap()
+    }
+
+    #[test]
+    fn the_method_is_squash_then_rebase_then_a_merge_commit() {
+        use proto::MergeMethod::*;
+        assert_eq!(choose_method(repo(true, true, true), &[]), Some(Squash));
+        assert_eq!(choose_method(repo(false, true, true), &[]), Some(Rebase));
+        assert_eq!(choose_method(repo(false, false, true), &[]), Some(Merge));
+        assert_eq!(choose_method(repo(false, false, false), &[]), None);
+    }
+
+    #[test]
+    fn the_method_is_one_every_rule_on_the_base_allows() {
+        use proto::MergeMethod::*;
+        let rebase_only = rules(
+            r#"[{"type":"deletion"},
+                {"type":"pull_request","parameters":{"allowed_merge_methods":["rebase"]}}]"#,
+        );
+        assert_eq!(
+            choose_method(repo(true, true, true), &rebase_only),
+            Some(Rebase)
+        );
+        assert_eq!(choose_method(repo(true, false, true), &rebase_only), None);
+        let two = rules(
+            r#"[{"type":"pull_request","parameters":{"allowed_merge_methods":["merge","rebase"]}},
+                {"type":"pull_request","parameters":{"allowed_merge_methods":["merge"]}}]"#,
+        );
+        assert_eq!(choose_method(repo(true, true, true), &two), Some(Merge));
+        let linear = rules(r#"[{"type":"required_linear_history"}]"#);
+        assert_eq!(choose_method(repo(false, false, true), &linear), None);
+        assert_eq!(
+            choose_method(repo(false, true, true), &linear),
+            Some(Rebase)
+        );
+        let unnamed = rules(r#"[{"type":"pull_request","parameters":{}}]"#);
+        assert_eq!(
+            choose_method(repo(true, true, true), &unnamed),
+            Some(Squash)
+        );
+    }
+
+    #[test]
+    fn merge_options_come_from_the_settings_access_and_rules() {
+        let repo = r#"{"data":{"repository":{"autoMergeAllowed":true,
+            "squashMergeAllowed":false,"rebaseMergeAllowed":true,"mergeCommitAllowed":true,
+            "viewerPermission":"WRITE",
+            "pullRequest":{"baseRefName":"master","isMergeQueueEnabled":false}}}}"#;
+        let rules = r#"[{"type":"required_linear_history","ruleset_id":1},
+            {"type":"pull_request","parameters":{"allowed_merge_methods":["squash","rebase"]}}]"#;
+        let options = parse_merge_options(repo, rules).unwrap();
+        assert_eq!(
+            options,
+            proto::MergeOptions {
+                allowed: true,
+                can_merge: true,
+                method: Some(proto::MergeMethod::Rebase),
+                merge_queue: false,
+            }
+        );
+        let read_only = r#"{"data":{"repository":{"autoMergeAllowed":false,
+            "squashMergeAllowed":true,"viewerPermission":"READ",
+            "pullRequest":{"baseRefName":"main","isMergeQueueEnabled":true}}}}"#;
+        let options = parse_merge_options(read_only, "[]").unwrap();
+        assert!(!options.allowed && !options.can_merge && options.merge_queue);
+        assert_eq!(options.method, Some(proto::MergeMethod::Squash));
+    }
+
+    #[test]
+    fn a_pull_request_that_can_merge_as_it_is_is_ready_rather_than_merged() {
+        assert_eq!(mergeable_now("CLEAN"), Some(false));
+        assert_eq!(mergeable_now("HAS_HOOKS"), Some(false));
+        assert_eq!(mergeable_now("UNSTABLE"), Some(true));
+        for waits in ["BLOCKED", "BEHIND", "DIRTY", "DRAFT", "UNKNOWN", ""] {
+            assert_eq!(mergeable_now(waits), None);
+        }
+        let clean = "Pull request Pull request is in clean status";
+        assert_eq!(refused_as_mergeable(clean), Some("CLEAN"));
+        let unstable = "Pull request is in unstable status";
+        assert_eq!(refused_as_mergeable(unstable), Some("UNSTABLE"));
+        let other = "Pull request Auto merge is not allowed for this repository";
+        assert_eq!(refused_as_mergeable(other), None);
+    }
+
+    #[test]
+    fn gh_errors_are_said_in_a_few_words() {
+        assert_eq!(
+            short_gh_error(
+                "GraphQL: Pull request Auto merge is not allowed for this repository \
+                 (enablePullRequestAutoMerge)\n"
+            ),
+            "Pull request Auto merge is not allowed for this repository"
+        );
+        assert_eq!(
+            short_gh_error(
+                "X Pull request o/r#3 is not mergeable: the base branch policy prohibits \
+                 the merge.\nTo have the pull request merged after all the requirements \
+                 have been met, add the `--auto` flag.\n"
+            ),
+            "Pull request o/r#3 is not mergeable: the base branch policy prohibits the merge"
+        );
+        assert_eq!(
+            short_gh_error("\nHTTP 403: Must have admin rights (https://docs.github.com)"),
+            "HTTP 403: Must have admin rights"
+        );
+        assert_eq!(short_gh_error(""), "gh failed");
     }
 
     #[test]

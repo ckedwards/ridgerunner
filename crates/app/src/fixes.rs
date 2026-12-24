@@ -171,6 +171,7 @@ mod tests {
             review: None,
             checks: (1, 2, 0),
             base: "master".into(),
+            auto_merge: None,
         }
     }
 

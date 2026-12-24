@@ -1203,3 +1203,23 @@ untried.
       ↻ Again reopens the options.
 - [ ] **The count follows GitHub:** resolving a thread there lowers it once the pull request
       is asked again.
+
+## Auto-merge from the chip
+
+Unit tests cover reading `autoMergeRequest`, the merge method, the switch's disabled states
+and gh's errors in a few words. Seen in the dev build on Linux on 2026-12-23: a run on a pull
+request whose auto-merge was turned on from GitHub's page has "auto-merge" in purple on its
+chip. The panel and the switch are untried, and no auto-merge was turned on or off from the
+app: try these on a throwaway pull request.
+
+- [ ] **The switch:** "Auto-merge" above Close when merged in the chip's panel for a run with
+      an open pull request, none without one; its tooltip names the method ("by squash").
+- [ ] **On and off:** turning it on shows "Turning auto-merge on…", then on, with
+      "auto-merge" on the chip and auto-merge on GitHub's page; off clears both.
+- [ ] **Already mergeable:** with every required check passed, turning it on merges
+      nothing and asks "Checks have passed: merge now?"; Not now leaves it as it was, and
+      Merge now merges it.
+- [ ] **Disabled:** for a draft, in a repository with auto-merge off in its settings, and on
+      a repository the account can only read, the switch is dimmed and its tooltip says why.
+- [ ] **A failure** from gh, such as with the network off, shows under the switch in a few
+      words.

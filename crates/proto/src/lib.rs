@@ -338,6 +338,19 @@ pub enum Request {
         path: String,
         url: String,
     },
+    /// What GitHub allows for pull request `number`'s auto-merge, in the
+    /// repository holding `path`. Read only.
+    MergeOptions {
+        path: String,
+        number: u64,
+    },
+    /// Turns GitHub's auto-merge on or off for pull request `number`, in the
+    /// repository holding `path`, or merges it now, as the user asked.
+    AutoMerge {
+        path: String,
+        number: u64,
+        to: AutoMerge,
+    },
 }
 
 /// A failing check, as [`Request::FailedChecks`] found it.
@@ -426,6 +439,95 @@ pub struct ProjectFiles {
     /// The repository's main checkout, which its worktrees share: what a
     /// user's file's `match: path:` names.
     pub checkout: Option<String>,
+}
+
+/// The way a pull request merges on GitHub.
+#[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MergeMethod {
+    Squash,
+    Rebase,
+    /// A merge commit.
+    Merge,
+}
+
+impl MergeMethod {
+    /// GitHub's GraphQL name for it, as `autoMergeRequest` gives it.
+    pub fn graphql(self) -> &'static str {
+        match self {
+            Self::Squash => "SQUASH",
+            Self::Rebase => "REBASE",
+            Self::Merge => "MERGE",
+        }
+    }
+
+    pub fn from_graphql(word: &str) -> Option<Self> {
+        [Self::Squash, Self::Rebase, Self::Merge]
+            .into_iter()
+            .find(|m| m.graphql() == word)
+    }
+
+    /// The name a ruleset's `allowed_merge_methods` and `gh pr merge`'s
+    /// flag give it.
+    pub fn word(self) -> &'static str {
+        match self {
+            Self::Squash => "squash",
+            Self::Rebase => "rebase",
+            Self::Merge => "merge",
+        }
+    }
+
+    /// How the user is told it: "by squash".
+    pub fn said(self) -> &'static str {
+        match self {
+            Self::Squash => "squash",
+            Self::Rebase => "rebase",
+            Self::Merge => "merge commit",
+        }
+    }
+}
+
+/// What GitHub allows for a pull request's auto-merge: what
+/// [`Request::MergeOptions`] found.
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
+pub struct MergeOptions {
+    /// The repository allows auto-merge.
+    pub allowed: bool,
+    /// The user can merge into the repository: write access or more.
+    pub can_merge: bool,
+    /// The method to merge by: of those the repository and the rulesets on
+    /// the base branch allow, squash, then rebase, then a merge commit. None
+    /// when none is.
+    pub method: Option<MergeMethod>,
+    /// The base branch merges through a merge queue.
+    pub merge_queue: bool,
+}
+
+/// What [`Request::AutoMerge`] does.
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
+pub enum AutoMerge {
+    /// Turns auto-merge on, by this method. Never merges: a pull request
+    /// that could merge as it is answers [`AutoMerged::Ready`] instead.
+    On(MergeMethod),
+    Off,
+    /// Merges it now, as it was at `head`, once the user said so.
+    MergeNow {
+        method: MergeMethod,
+        head: String,
+    },
+}
+
+/// What a [`Request::AutoMerge`] did.
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
+pub enum AutoMerged {
+    Done,
+    /// Nothing changed: the pull request can merge as it is, so there's
+    /// nothing for auto-merge to wait for, and turning it on would merge it
+    /// now. At commit `head`; `unstable` when checks that aren't required
+    /// failed.
+    Ready {
+        head: String,
+        unstable: bool,
+    },
 }
 
 /// `gh` on a host, for a repository: what [`Request::GhStatus`] found.
@@ -799,6 +901,17 @@ pub enum Event {
         url: String,
         result: Result<u32, String>,
     },
+    MergeOptions {
+        path: String,
+        number: u64,
+        result: Result<MergeOptions, String>,
+    },
+    /// A [`Request::AutoMerge`] is done, or why not.
+    AutoMerged {
+        path: String,
+        number: u64,
+        result: Result<AutoMerged, String>,
+    },
     PtyOutput {
         session: String,
         bytes: Vec<u8>,
@@ -953,6 +1066,9 @@ pub struct PullRequest {
     pub checks: (u32, u32, u32),
     /// The branch it merges into: in a stack, the one below.
     pub base: String,
+    /// How it merges while GitHub's auto-merge is on for it, however it was
+    /// turned on; none while it's off.
+    pub auto_merge: Option<MergeMethod>,
 }
 
 /// A worktree of a repository, as `git worktree list` gives it.

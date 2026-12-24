@@ -447,7 +447,29 @@ A run closes from the "×" on its place in the run strip, or, with one run and s
 A run can be set to close itself once its work is merged: when its pull request merges, or
 for a stack, every one of its pull requests. It then closes as a close without asking does,
 removing its worktree and deleting its branches. The flow in mind: turn on GitHub's
-auto-merge, set the run to close, and walk away.
+auto-merge, from the run's chip panel, set the run to close, and walk away.
+
+- **Auto-merge from the app:** a switch "Auto-merge" in the run's chip panel, the branch
+  menu, above Close when merged, for the pull request of the branch checked out, and not
+  there while it has no open one. It shows GitHub's own state, read with the pull request
+  (`autoMergeRequest`), so auto-merge turned on from GitHub's page shows too; while it's on,
+  the chip says "auto-merge" in the ◷'s purple. It merges by a method the repository and the
+  rulesets on the base branch allow, squash, then rebase, then a merge commit only when it's
+  the one allowed, named in its tooltip; no setting. It's disabled, with why in its tooltip,
+  for a draft, a repository that doesn't allow auto-merge, a GitHub account that can't merge
+  there, or no method allowed. What `gh` couldn't do is said under it in a few words. What's
+  allowed is asked, read only, as the chip panel opens.
+- **Never a merge by surprise:** `gh pr merge --auto` merges at once, rather than turning
+  auto-merge on, a pull request that can already merge (GitHub's merge state clean, unstable
+  or has hooks). So the switch asks for the merge state first, then has GitHub turn
+  auto-merge on itself (`enablePullRequestAutoMerge`), which refuses such a pull request,
+  rather than merging it, should its checks finish in between. Either way it then asks
+  "Checks have passed: merge now?", with Merge now, which merges the commit that was seen
+  (`gh pr merge --match-head-commit`), and Not now. Through a merge queue it offers to add it
+  to the queue instead. Off is `gh pr merge --disable-auto`. All through `gh` on the run's
+  host.
+- **A stack's auto-merge** is each pull request's own: the switch is for the branch checked
+  out, so the run moves along the stack to turn on the others'.
 
 - **Where it's set:** "Close when merged" in the run's right-click menu in the run strip, an
   empty box beside it while unset and a ticked one, in purple, while set, and a switch of the
@@ -1276,8 +1298,8 @@ checks and, for a stack, its place in the stack.
   branch changes, as after a checkout, which moves `HEAD`, or when the run's chip opens its
   panel, unless a look is already waiting for its answer; one branch's pull request isn't
   shown on another. The run's chip, at the end of its tab row, shows the number, draft,
-  merged or closed, the review decision, and the checks: ✓ all passed, ✗ how many failed, ●
-  how many are still running. A pull request's number in the chip's panel opens its page in a
+  merged or closed, the review decision, the checks: ✓ all passed, ✗ how many failed, ●
+  how many are still running, and "auto-merge" while GitHub's auto-merge is on. A pull request's number in the chip's panel opens its page in a
   tab, or shows the tab it is already in.
 - **Right base for local changes:** the files tab's Branch mode compares against the pull
   request's base, which in a stack is the branch below, not the trunk; before there is a pull
@@ -1286,7 +1308,9 @@ checks and, for a stack, its place in the stack.
   was pushed, and the trunk behind what was fetched.
 - **The history only through Sync stack:** the app moves along a stack, adds to it and starts
   one, as in [Stacks](#stacks), and rebases and pushes only when asked, through the Sync stack
-  command, as in [Commands](#commands). It never merges.
+  command, as in [Commands](#commands). It merges only at the user's word: their switch for
+  GitHub's auto-merge, and Merge now when it asks, as in
+  [Closing a run once it's merged](#closing-a-run-once-its-merged).
 - **Sign-in:** the pull request is looked up through `gh`, so the app stores no tokens. The
   browser tab keeps its own GitHub session.
 
@@ -1328,7 +1352,9 @@ top branch down to the trunk.
   marked; Add to stack; the rebase note, with Sync stack and `gh stack rebase` to copy; and
   gh's problems, as
   in [gh on the host](#gh-on-the-host). A branch in no stack gets the panel with its pull
-  request and Create stack.
+  request and Create stack. At its foot, the switches Auto-merge, for the open pull request
+  of the branch checked out, and Close when merged, as in
+  [Closing a run once it's merged](#closing-a-run-once-its-merged).
 - **The run's actions in a ⋯ menu** at the end of the row, New run and Close run, in place of
   the "+ run" and "close run" there with one run.
 - **The pull request tab follows the run:** when the run's branch changes, up or down the
@@ -2060,6 +2086,7 @@ one 908-byte version from January 2021, a library only, with no command and no r
 | 2026-12-21 | Sync stack, a built-in, rebases and pushes the stack through `gh stack sync`, and on a conflict hands it to a separate agent in the run's worktree, with the model of the run's agent by default; when that agent fails too, a Hand to Claude button gives the job to the run's agent. Reverses: the app never rebasing, which stayed with `gh stack` in a terminal. The user's request and picks; rejected: separate Sync, Rebase with AI and Submit stack commands, stopping when the agent fails, and handing over without a button |
 | 2026-12-21 | Fix CI and Address review comments are built-ins, each asking whether the run's agent, the default, or a separate one takes it; review comments aren't shown in the app, only counted and linked to GitHub's page. The user's picks |
 | 2026-12-23 | Sync stack's done card has no review button: the files tab's Branch mode showed the whole branch, not what the sync did. The agent ends with a line for each file it resolved, which the card lists. Reverses: Review the changes opening the files tab in Branch mode. The user's pick from mockups; rejected: `git range-diff` in the output, a Sync mode in the files tab, a tab of each conflict's sides and result, and opening the resolved files |
+| 2026-12-23 | GitHub's auto-merge for the run's pull request is turned on and off from the app. The user's decision |
 
 ## References
 
