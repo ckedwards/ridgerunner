@@ -701,9 +701,10 @@ pub fn how_it_ended(entry: &CommandEntry) -> String {
         _ if entry.running => "running".into(),
         (true, _) => "stopped".into(),
         (false, Some(0)) => "done".into(),
-        // Sync stack's agent stopped, with the rebase left for Hand to Claude.
+        // Sync stack's agent stopped, with the rebase left going, or done
+        // with the checks failing, for Hand to Claude.
         (false, Some(crate::sync::STOPPED)) if entry.key == "builtin:sync" => {
-            "rebase left going".into()
+            "agent stopped".into()
         }
         (false, Some(code)) => format!("exit {code}"),
         (false, None) => "ended".into(),
@@ -1411,7 +1412,7 @@ hide:
         assert_eq!(how_it_ended(&entry("t", 1, None, false, false)), "ended");
         assert_eq!(
             how_it_ended(&entry("builtin:sync", 1, Some(76), false, false)),
-            "rebase left going"
+            "agent stopped"
         );
         assert_eq!(
             how_it_ended(&entry("t", 1, Some(76), false, false)),

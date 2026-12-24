@@ -1138,7 +1138,7 @@ both endings match the mockups. Not tried with Claude or Copilot themselves, or 
 stack`; the clicks are untried.
 
 - [ ] **The row:** Sync stack in a stack, Sync branch otherwise, under Built in: its name, an
-      AI tag and ⋯; a failure since says "✗ rebase left going" when its agent stopped; `hide:
+      AI tag and ⋯; a failure since says "✗ agent stopped" when its agent stopped; `hide:
       [builtin:sync]` hides it.
 - [ ] **Its options:** a click on the row, its ⋯, or Sync stack on the chip's rebase note opens
       the popover under the row: "main moved · will conflict in …" or "Up to date."; Whole
@@ -1169,6 +1169,22 @@ stack`; the clicks are untried.
       the message (where, resolved and still conflicting, why, its output, how to finish or
       abort) and shows its tab, or, with the agent working, "Hand to Claude when it's done"
       sends it when its turn ends; Abort ends the rebase; Open a shell here opens one.
+- [ ] **The checks after a conflict:** in this repository, with a conflict whose two sides
+      don't build together (as #81's `auto_merge` field and master's `fixes.rs`), the agent
+      runs `cargo build`, `cargo clippy` and `cargo test` once the rebase is done, and isn't
+      refused; while one runs its row says "resolves it and runs the checks" and the live step
+      ends "· checking". It commits the fix on its own, as CONTRIBUTING.md says, and the card
+      lists it under "also changed, beyond the conflicts", then ✓ each check that passes.
+- [ ] **A check still failing** after the agent: nothing is pushed; "Claude resolved the
+      conflicts, but the checks fail", each with what fails, "The rebase is done, and nothing
+      was pushed.", Hand to Claude, Undo and Open a shell here, no Abort; Hand to Claude asks
+      the run's agent to get them passing and push.
+- [ ] **A check failing before the rebase too** shows as "! `cargo test` failed before the
+      rebase too, and was left", and the sync still pushes.
+- [ ] **A project with no build, lint or test commands:** the card says "Not checked: …" and
+      the sync pushes.
+- [ ] **With Copilot,** `shell(cargo build)` and the like let it run the checks without
+      asking.
 - [ ] **⌄ Its whole output** shows the script's own output in place of the steps and the
       card, filling the area with one scrollbar, the terminal's; "⌃ Hide its whole output",
       at the top, brings them back. Hidden, the steps and card scroll with the source view's
@@ -1198,9 +1214,10 @@ untried.
       lines for Fix CI, or the `gh api graphql` line to read the threads, and shows its tab;
       it addresses them without replying or resolving.
 - [ ] **A separate agent** (Start) runs as a command with the chosen model, its steps shown;
-      it can edit, commit and push, and read the logs and threads with `gh`; what else it
-      runs, as a build or tests, is what your own settings for Claude or Copilot allow. Done,
-      ↻ Again reopens the options.
+      it can edit, commit and push, and read the logs and threads with `gh`, and run the
+      project's build, lint and test commands, which its message lists, and nothing else. For
+      Fix CI it runs the failing check's command first; it pushes only once they pass, or
+      says it couldn't and doesn't push. Done, ↻ Again reopens the options.
 - [ ] **The count follows GitHub:** resolving a thread there lowers it once the pull request
       is asked again.
 

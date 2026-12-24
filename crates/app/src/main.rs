@@ -9,6 +9,7 @@
 
 mod attention;
 mod changes;
+mod checks;
 mod clipped;
 mod commands;
 mod field;

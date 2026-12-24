@@ -6,6 +6,7 @@
 
 use super::stack::shown_pull_request;
 use super::*;
+use crate::checks;
 use crate::clipped::{self, Clipped};
 use crate::commands::{self as cmds, Blocked, Command, Pane, Source};
 use crate::fixes::{self, Task};
@@ -608,6 +609,7 @@ impl Root {
             push: options.push,
             agent: run.kind,
             model: options.model.clone(),
+            checks: project_checks(run),
         })
     }
 
@@ -684,17 +686,30 @@ impl Root {
 
     /// The message Fix CI's or Address review comments' agent is given,
     /// once what it needs is known.
-    fn fix_message(&self, ws: u64, run: u32, task: Task, cx: &App) -> Option<String> {
+    /// `separate` is whether a separate agent takes it, allowed only the
+    /// project's checks beside git and `gh`.
+    fn fix_message(
+        &self,
+        ws: u64,
+        run: u32,
+        task: Task,
+        separate: bool,
+        cx: &App,
+    ) -> Option<String> {
         let pr = self.open_pull_request(ws, run, cx)?;
         let workspace = self.workspaces.iter().find(|w| w.id == ws)?;
         let r = workspace.runs.iter().find(|r| r.id == run)?;
+        let project = project_checks(r);
+        let separate = separate.then_some(r.kind);
         match task {
             Task::Ci => match &r.commands.failed_checks {
-                Some(Ok(checks)) if !checks.is_empty() => Some(fixes::ci_message(&pr, checks)),
+                Some(Ok(checks)) if !checks.is_empty() => {
+                    Some(fixes::ci_message(&pr, checks, &project, separate))
+                }
                 _ => None,
             },
             Task::Review => match r.commands.threads {
-                Some(n) if n > 0 => Some(fixes::review_message(&pr, n)),
+                Some(n) if n > 0 => Some(fixes::review_message(&pr, n, &project, separate)),
                 _ => None,
             },
         }
@@ -709,7 +724,7 @@ impl Root {
         let Some(options) = r.commands.fix.clone() else {
             return;
         };
-        let Some(message) = self.fix_message(ws, run, options.task, cx) else {
+        let Some(message) = self.fix_message(ws, run, options.task, options.separate, cx) else {
             return;
         };
         let Some((_, r)) = self.command_run(ws, run) else {
@@ -727,7 +742,7 @@ impl Root {
             .model
             .clone()
             .or_else(|| r.commands.agent_model.clone());
-        let agent = fixes::agent_command(r.kind, model.as_deref());
+        let agent = fixes::agent_command(r.kind, model.as_deref(), &project_checks(r));
         let command = Command {
             key: options.task.key().into(),
             name: options.task.name().into(),
@@ -2455,7 +2470,7 @@ impl Root {
                 cx,
             ));
         }
-        let ready = self.fix_message(ws_id, run_id, task, cx).is_some();
+        let ready = self.fix_message(ws_id, run_id, task, false, cx).is_some();
         let go = primary(
             button(
                 "fix-go",
@@ -2596,9 +2611,14 @@ impl Root {
                 going.then_some((at + 86_400 - from) % 86_400)
             });
             let model = agent.model.as_deref().map(sync::model_name);
+            // Once it runs a check, which can take minutes, it says so.
+            let task = match agent.checking() {
+                true => "resolves it and runs the checks",
+                false => "resolves it",
+            };
             let mut what = vec![div().child(match model {
-                Some(model) => format!("{} · {model} resolves it", agent.name),
-                None => format!("{} resolves it", agent.name),
+                Some(model) => format!("{} · {model} {task}", agent.name),
+                None => format!("{} {task}", agent.name),
             })];
             if let Some(s) = seconds {
                 what.push(muted(format!("· {}", cmds::length(u64::from(s)))));
@@ -2622,7 +2642,10 @@ impl Root {
                                 .text_color(if live { t.working } else { t.done })
                                 .child("●"),
                         )
-                        .child(div().min_w_0().child(step.clone())),
+                        .child(div().min_w_0().child(step.clone()))
+                        .when(live && sync::is_check_step(step), |d| {
+                            d.child(div().flex_none().child("· checking"))
+                        }),
                 );
             }
         }
@@ -2743,6 +2766,8 @@ impl Root {
         };
         let note = |text: String| div().text_size(px(11.5)).text_color(t.muted).child(text);
         let conflicts = (p.stopped_at.as_ref()).map_or_else(Vec::new, |s| s.1.clone());
+        let plan_checks =
+            (self.last_sync_plan(ws_id, run_id, cx)).map_or_else(Vec::new, |p| p.checks);
         match entry.code {
             Some(0) => {
                 let mut facts: Vec<(bool, String)> = Vec::new();
@@ -2760,11 +2785,6 @@ impl Root {
                     (true, false) => facts.push((true, "Pushed".into())),
                     (false, _) => facts.push((false, "Not pushed".into())),
                 }
-                let undo = p.undo.join("\n");
-                let chip = match p.undo.as_slice() {
-                    [one] => short_undo(one),
-                    many => format!("git update-ref … ({} branches)", many.len()),
-                };
                 Some(
                     card(t, t.done)
                         .child(title(
@@ -2775,6 +2795,7 @@ impl Root {
                             t.done,
                         ))
                         .child(resolved(p, &conflicts, t))
+                        .children(checked(p, &plan_checks, t))
                         .child(
                             div()
                                 .flex()
@@ -2795,35 +2816,41 @@ impl Root {
                                         .child(fact)
                                 })),
                         )
-                        .when(!p.undo.is_empty(), |d| {
-                            d.child(
-                                div().flex().child(
-                                    ghost(button("sync-undo", "Undo:", t), t)
-                                        .child(copy_chip(chip, t))
-                                        .on_click(move |_, _, cx| {
-                                            cx.write_to_clipboard(gpui::ClipboardItem::new_string(
-                                                undo.clone(),
-                                            ))
-                                        }),
-                                ),
-                            )
-                            .child(note(match p.undo.len() > 1 {
-                                true => "Undo copies the commands that set each branch back \
+                        .when_some(undo_button(p, t), |d, undo| {
+                            d.child(div().flex().child(undo))
+                                .child(note(match p.undo.len() > 1 {
+                                    true => "Undo copies the commands that set each branch back \
                                          where it was."
-                                    .into(),
-                                false => "Undo copies the command that sets the branch back \
+                                        .into(),
+                                    false => "Undo copies the command that sets the branch back \
                                           where it was."
-                                    .into(),
-                            }))
+                                        .into(),
+                                }))
                         }),
                 )
             }
             Some(sync::STOPPED) => {
                 let name = p.agent.as_ref().map_or(agent, |a| a.name.as_str());
-                let why = (p.agent.as_ref())
-                    .and_then(sync::AgentPart::last_words)
-                    .map(|w| format!("{name} stopped: {w}"));
+                let last_words = (p.agent.as_ref()).and_then(sync::AgentPart::last_words);
+                let (heading, why) = match &p.checks_stopped {
+                    // What fails is listed, from its report.
+                    Some(failing) if !failing.is_empty() => (
+                        format!("{name} resolved the conflicts, but the checks fail"),
+                        None,
+                    ),
+                    Some(_) => (
+                        format!("{name} didn't say how the checks went"),
+                        last_words.map(|w| format!("What {name} said last: {w}")),
+                    ),
+                    None => (
+                        format!("{name} couldn't finish the rebase"),
+                        last_words.map(|w| format!("{name} stopped: {w}")),
+                    ),
+                };
                 let left = match (&p.left, &p.not_done) {
+                    _ if p.checks_stopped.is_some() => {
+                        "The rebase is done, and nothing was pushed.".to_string()
+                    }
                     (Some((at, still)), _) => {
                         let resolved: Vec<&str> = (conflicts.iter())
                             .filter(|f| !still.contains(f))
@@ -2860,8 +2887,13 @@ impl Root {
                 let abort = plan.as_ref().map(|p| p.abort().to_string());
                 Some(
                     card(t, t.error)
-                        .child(title(format!("{name} couldn't finish the rebase"), t.error))
+                        .child(title(heading, t.error))
                         .children(why.map(|w| div().child(w)))
+                        .children(
+                            (p.checks_stopped.as_ref())
+                                .filter(|f| !f.is_empty())
+                                .and_then(|_| checked(p, &plan_checks, t)),
+                        )
                         .child(div().child(left))
                         .child(
                             div()
@@ -2876,6 +2908,12 @@ impl Root {
                                                 this.hand_to_agent(ws_id, run_id, &hand, window, cx)
                                             }
                                         })),
+                                )
+                                // With the rebase done, there's none to abort, and Undo
+                                // sets the branches back.
+                                .when_some(
+                                    undo_button(p, t).filter(|_| p.checks_stopped.is_some()),
+                                    |d, undo| d.child(undo),
                                 )
                                 .when_some(abort.filter(|_| p.left.is_some()), |d, abort| {
                                     d.child(
@@ -3292,6 +3330,112 @@ fn tag(text: &'static str, t: &Theme) -> Div {
 
 /// What Sync stack's agent resolved: a line for each file, as its prompt
 /// asks, or its last words when it didn't write them so.
+/// What the agent said of the checks and of what it changed beyond the
+/// conflicts, from its report: each check passed, failed or failing before
+/// the rebase; or why they weren't run. Nothing with no agent, as a clean
+/// rebase isn't checked.
+fn checked(p: &sync::Progress, checks: &[checks::Check], t: &Theme) -> Option<Div> {
+    let agent = p.agent.as_ref()?;
+    let said = agent.checks();
+    let fixes = agent.fixes();
+    let mut out = div().flex().flex_col().gap(px(6.));
+    if !fixes.is_empty() {
+        out = out
+            .child(format!(
+                "{} also changed, beyond the conflicts, as the rebase broke them:",
+                agent.name
+            ))
+            .children(fixes.into_iter().map(|(file, what)| {
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(1.))
+                    .pl(px(10.))
+                    .border_l_2()
+                    .border_color(t.working.opacity(0.45))
+                    .child(
+                        div()
+                            .font_family(theme::mono())
+                            .text_size(px(11.5))
+                            .text_color(t.bright)
+                            .child(file),
+                    )
+                    .child(code_spans(&capitalized(&what), t))
+            }));
+    }
+    if said.is_empty() {
+        let why = (agent.not_checked()).unwrap_or_else(|| match checks.is_empty() {
+            true => "the project has no build, lint or test commands Ridgerunner knows of".into(),
+            false => format!("{} didn't say how they went", agent.name),
+        });
+        return Some(
+            out.child(
+                div()
+                    .text_color(t.muted)
+                    .child(code_spans(&format!("Not checked: {why}"), t)),
+            ),
+        );
+    }
+    let rows = said.into_iter().map(|(command, checked)| {
+        let (mark, color, what) = match checked {
+            sync::Checked::Passed => ("✓", t.done, "passes".to_string()),
+            sync::Checked::Failed(what) => ("✗", t.error, failing("fails", &what)),
+            sync::Checked::AlreadyFailing(what) => (
+                "!",
+                t.muted,
+                failing("failed before the rebase too, and was left", &what),
+            ),
+        };
+        div()
+            .flex()
+            .gap(px(6.))
+            .items_baseline()
+            .child(div().flex_none().text_color(color).child(mark))
+            .child(code_spans(&format!("`{command}` {what}"), t))
+    });
+    Some(
+        out.child(div().flex().flex_col().gap(px(2.)).children(rows))
+            .when(agent.not_checked().is_some(), |d| {
+                d.child(div().text_color(t.muted).child(format!(
+                    "Not checked: {}",
+                    agent.not_checked().unwrap_or_default()
+                )))
+            }),
+    )
+}
+
+/// Undo, which copies the commands that set each moved branch back, with
+/// the first as its chip; none without them.
+fn undo_button(p: &sync::Progress, t: &Theme) -> Option<gpui::Stateful<Div>> {
+    let chip = match p.undo.as_slice() {
+        [] => return None,
+        [one] => short_undo(one),
+        many => format!("git update-ref … ({} branches)", many.len()),
+    };
+    let undo = p.undo.join("\n");
+    Some(
+        ghost(button("sync-undo", "Undo:", t), t)
+            .child(copy_chip(chip, t))
+            .on_click(move |_, _, cx| {
+                cx.write_to_clipboard(gpui::ClipboardItem::new_string(undo.clone()))
+            }),
+    )
+}
+
+/// "fails: 2 tests panic", or "fails" with nothing said.
+fn failing(how: &str, what: &str) -> String {
+    match what.is_empty() {
+        true => how.to_string(),
+        false => format!("{how}: {what}"),
+    }
+}
+
+/// The project's checks, from the run's Commands list, for a separate
+/// agent to run.
+fn project_checks(run: &Run) -> Vec<checks::Check> {
+    (run.commands.list.as_ref()).map_or_else(Vec::new, |l| checks::find(&l.commands))
+}
+
 fn resolved(p: &sync::Progress, conflicts: &[String], t: &Theme) -> Div {
     let Some(agent) = &p.agent else {
         return div().child("No conflicts.");
