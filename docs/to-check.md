@@ -1328,3 +1328,12 @@ the real sites are untried.
       extension in place, and a handoff works without turning the setting off and on.
 - [ ] **While a handoff runs,** the bar and the tab show the page wanted, the area behind the
       strip is empty, and Reload loads the page wanted again.
+- [ ] **A GitHub enterprise signed out in the browser:** a pull request the pane is sent to
+      Entra for opens the enterprise's own `…/sso` in the browser's tab, not a 404, and the
+      pane is signed in once you're through. Tried with a made-up request only.
+- [ ] **`cookie-handoff.yaml`:** a `starts:` entry for the enterprise's pages makes the ⋯
+      menu's handoff open its `…/sso`; a mistake in the file fails the handoff with the
+      file's name and what's wrong.
+- [ ] **A 404 offers a handoff:** an enterprise's private repository the pane isn't signed in
+      to shows the strip's "This page wasn't found", whose Sign in through … hands off; it
+      goes on Dismiss or once the page moves on, and isn't shown with the setting off.

@@ -1371,9 +1371,19 @@ Firefox and in Chrome, for a GitHub organization's pull requests and a SharePoin
   front page stands in.
 - **The extension decides when it's done, with a test page:** it fetches the page wanted with
   the browser's cookies. If that ends on the page, the browser is signed in, and it sends the
-  cookies at once, with no tab. Otherwise it opens the page in a tab, which the site sends on
-  to its sign-in, and tests again each time a page on the site has settled for 1.5 seconds,
-  sending and closing the tab once the test passes. There's no deadline while you sign in.
+  cookies at once, with no tab. Otherwise it opens the sign-in's start in a tab, and tests
+  again each time a page on the site has settled for 1.5 seconds, sending and closing the tab
+  once the test passes. There's no deadline while you sign in.
+- **Where the sign-in starts:** the page wanted, which a site sends on to its sign-in; but a
+  GitHub enterprise's private page is a 404 to a browser signed out, not a way to its sign-in.
+  So when the request comes back to a GitHub enterprise or organization on github.com or a
+  GHE.com host (`…/enterprises/<slug>/saml/consume`, `…/orgs/<org>/…`), the tab opens its
+  start, `…/enterprises/<slug>/sso` or `…/orgs/<org>/sso`. Where the request doesn't say, as
+  for a handoff by hand, the user's optional `~/.config/ridgerunner/cookie-handoff.yaml`
+  can: under `starts:`, the start of a page's address and the page to sign in from, the
+  longest that fits winning, such as `https://github.com/contoso-emu/:
+  https://github.com/enterprises/contoso/sso`. A file that doesn't read fails the handoff,
+  saying why.
 - **The strip:** under the page's bar while a handoff runs, with a line down its left edge
   in the accent. "Signing in through Firefox…" while the extension tests; "Finish it in the
   tab Firefox opened", with Show Firefox, once it opens a tab, or "Allow github.com in
@@ -1386,6 +1396,12 @@ Firefox and in Chrome, for a GitHub organization's pull requests and a SharePoin
   hands off twice in a row on its own.
 - **By hand:** "Sign in through Firefox" in the ⋯ menu, for a page the pane didn't notice,
   such as one that loops: a handoff for the site on screen, with that page as the test page.
+- **Offered on a 404:** a site may answer a page it shows only signed in with a 404, as
+  GitHub does a private repository's, so a 404 isn't a sign-out. With the setting on, a page
+  that loads as a 404 (its own timing's `responseStatus`) gets a strip, edged in the input
+  color: "This page wasn't found. If github.com shows it only to you signed in, sign in
+  through Firefox.", with "Sign in through Firefox", which starts a handoff as the menu's
+  does, and Dismiss. It goes once the page moves on, and never starts a handoff on its own.
 - **Which browser:** the one whose extension is connected; with more than one, the system's
   default browser if it's one of them, else the one connected longest. The strip and the menu
   name it.
@@ -1400,7 +1416,7 @@ Firefox and in Chrome, for a GitHub organization's pull requests and a SharePoin
   same tab.
 - **GitHub's accounts:** for github.com, the account switcher's list (`saved_user_sessions`)
   keeps the pane's accounts after the browser's, so a personal account in the pane stays one
-  switch away. The one place that knows a site.
+  switch away. With GitHub's sign-in start, one of the two places that know a site.
 
 How it's built:
 
@@ -2262,6 +2278,8 @@ one 908-byte version from January 2021, a library only, with no command and no r
 | 2026-12-24 | While a handoff runs, the pane shows the page wanted, its address in the bar and nothing behind the strip, rather than Entra's stopped page and its sign-in address. The user's decision |
 | 2026-12-24 | Settings keeps the cookie handoff in a tab of its own, Advanced, the fourth after General, Themes and Shortcuts, rather than at the foot of General: picked again from a mockup once Shortcuts had become the third tab. The user's decision |
 | 2026-12-24 | The browser extension's files live in `extensions/` at the repository's top (`extensions/browser/`), not in `crates/`, where its helper and the code the app shares with it stay a Rust crate. The user's decision |
+| 2026-12-24 | A GitHub sign-in starts at the enterprise's or organization's own `…/sso`, from the request, not at the page wanted, which is a 404 to a browser signed out; where the request doesn't say, an optional `cookie-handoff.yaml` in the user's config maps pages to a start. The user's decision |
+| 2026-12-24 | A page that loads as a 404 with the handoff on gets a strip offering one, not a handoff of its own: a 404 isn't a sign-out, by design. The user's decision |
 
 ## References
 
