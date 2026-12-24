@@ -67,6 +67,7 @@ pub enum Id {
     PreviousWorkspace,
     NewShell,
     NewPage,
+    NewScratchpad,
     CloseTab,
     NextTab,
     PreviousTab,
@@ -173,6 +174,13 @@ pub const TABLE: &[Shortcut] = &[
         "New page",
         Everywhere,
         &["ctrl-shift-b"],
+    ),
+    row(
+        Id::NewScratchpad,
+        "new-scratchpad",
+        "New scratchpad",
+        Everywhere,
+        &["ctrl-shift-e"],
     ),
     row(
         Id::CloseTab,

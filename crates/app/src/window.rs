@@ -756,7 +756,8 @@ impl Root {
                 ws.runs.iter().flat_map(move |r| {
                     (r.tabs.iter())
                         .filter_map(|t| match t {
-                            Tab::File { view: Some(v), .. } => Some(v.clone()),
+                            Tab::File { view: Some(v), .. }
+                            | Tab::Scratch { view: Some(v), .. } => Some(v.clone()),
                             _ => None,
                         })
                         .chain(
@@ -1242,9 +1243,14 @@ impl Root {
             (false, Some(Tab::Terminal(tab))) => tab.view.read(cx).focus.clone(),
             (
                 false,
-                Some(Tab::File {
-                    view: Some(view), ..
-                }),
+                Some(
+                    Tab::File {
+                        view: Some(view), ..
+                    }
+                    | Tab::Scratch {
+                        view: Some(view), ..
+                    },
+                ),
             ) => view.read(cx).focus(cx),
             (
                 false,
@@ -1256,6 +1262,7 @@ impl Root {
                 false,
                 Some(
                     Tab::File { view: None, .. }
+                    | Tab::Scratch { view: None, .. }
                     | Tab::Page { view: None, .. }
                     | Tab::Agent { view: None, .. },
                 ),
@@ -1574,6 +1581,19 @@ impl Root {
         }
     }
 
+    /// A scratchpad at the end of the run, its editor taking the keys.
+    fn new_scratch(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.new_menu = None;
+        self.agent_wide = false;
+        let engine = self.engine.clone();
+        if let Some(ws) = self.workspaces.get_mut(self.active) {
+            ws.add_scratch(&engine, window, cx);
+            self.focus_active(window, cx);
+            self.save(cx);
+            cx.notify();
+        }
+    }
+
     /// Puts the keys in the address field of the page tab just opened, once
     /// its page and bar are made, which takes a frame or two.
     fn edit_new_page_address(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -1644,6 +1664,14 @@ impl Root {
             .child(
                 item("new-menu-page", "Page", keys.label(Id::NewPage))
                     .on_click(cx.listener(|this, _, _, cx| this.new_page(cx))),
+            )
+            .child(
+                item(
+                    "new-menu-scratch",
+                    "Untitled",
+                    keys.label(Id::NewScratchpad),
+                )
+                .on_click(cx.listener(|this, _, window, cx| this.new_scratch(window, cx))),
             );
         Some(deferred(anchored().position(at).child(menu)).into_any_element())
     }
@@ -2495,6 +2523,7 @@ impl Root {
         match id {
             Id::NewShell => self.new_shell(window, cx),
             Id::NewPage => self.new_page(cx),
+            Id::NewScratchpad => self.new_scratch(window, cx),
             Id::CloseTab if tabs > 0 && !changes => self.close_tab(current, window, cx),
             Id::ToggleAgent => self.toggle_agent(window, cx),
             Id::ToggleCommands => self.toggle_commands(window, cx),
@@ -2869,7 +2898,9 @@ impl Root {
                 Tab::Terminal(tab) => (run.place.host.read(cx))
                     .session(&tab.session)
                     .and_then(|s| s.exited),
-                Tab::File { .. } | Tab::Page { .. } | Tab::Agent { .. } => None,
+                Tab::File { .. } | Tab::Scratch { .. } | Tab::Page { .. } | Tab::Agent { .. } => {
+                    None
+                }
             };
             let title = match exited {
                 Some(_) => format!("{} (ended)", tab.title(cx)),
@@ -2891,7 +2922,9 @@ impl Root {
                     .on_mouse_down_out(
                         cx.listener(|this, _, window, cx| this.finish_rename(true, window, cx)),
                     ),
-                None => title.text(),
+                None => title
+                    .text()
+                    .when(matches!(tab, Tab::Scratch { .. }), |d| d.italic()),
             };
             // A page handed to the agent, the mark pulsing while it acts.
             let handed = match tab {
@@ -3285,7 +3318,9 @@ impl Root {
                         .map(|b| behind_bar(&tab.session, b, &t, cx)),
                 )
                 .child(div().flex_1().min_h_0().child(tab.view.clone())),
-            (false, Some(Tab::File { view, .. })) => div().size_full().children(view.clone()),
+            (false, Some(Tab::File { view, .. } | Tab::Scratch { view, .. })) => {
+                div().size_full().children(view.clone())
+            }
             (false, Some(Tab::Page { view: Some(v), .. } | Tab::Agent { view: Some(v), .. })) => {
                 match self.page_tabs.get(&v.entity_id()) {
                     Some(tab) => div().size_full().child(tab.clone()),
@@ -4382,7 +4417,7 @@ impl Root {
         let save_as_keys = cx.global::<Keys>().label(Id::SaveAs);
         let file = (self.workspace().and_then(|ws| ws.run()))
             .and_then(|run| run.tabs.get(index))
-            .is_some_and(|tab| matches!(tab, Tab::File { .. }));
+            .is_some_and(|tab| matches!(tab, Tab::File { .. } | Tab::Scratch { .. }));
         let menu = context_menu(t)
             .on_mouse_down_out(cx.listener(|this, _, _, cx| {
                 this.tab_menu = None;
@@ -4513,13 +4548,13 @@ impl Root {
             Discard::Tab(index) => run.tabs.get(*index)?.title(cx),
             Discard::Open(path) => path.rsplit('/').next().unwrap_or(path).to_string(),
         };
+        let scratch = matches!(&discard, Discard::Tab(i) if matches!(run.tabs.get(*i), Some(Tab::Scratch { .. })));
         let card = dialog_card(t, 460.)
             .child(dialog_title(t, &format!("Close {name}?")))
-            .child(
-                div()
-                    .text_color(t.muted)
-                    .child("Its unsaved edits are lost."),
-            )
+            .child(div().text_color(t.muted).child(match scratch {
+                true => "Its text is in no file, and is lost.",
+                false => "Its unsaved edits are lost.",
+            }))
             .child(
                 div()
                     .flex()

@@ -239,6 +239,9 @@ pub enum SavedKind {
     Shell(u32),
     /// A file, by its path in the run's folder.
     File(String),
+    /// A scratchpad, by its number in the run; its text is kept with the
+    /// unsaved edits, by [`scratch_key`].
+    Scratch(u32),
     /// A browser page, with where it was.
     Page(SavedPage),
     /// The agent's own page, by its address: loaded again, in a new session,
@@ -456,6 +459,13 @@ pub fn unsaved_key(target: &str, path: &str) -> String {
     format!("{target}\0{path}")
 }
 
+/// The key a scratchpad's text is kept under: the scratchpad numbered `n`
+/// in the run `run` of the workspace at `workspace` on `target`. No file's
+/// path has a nul in it, so it's never a file's key.
+pub fn scratch_key(target: &str, workspace: &str, run: u32, n: u32) -> String {
+    unsaved_key(target, &format!("scratch\0{workspace}\0{run}\0{n}"))
+}
+
 /// The state file: read once at launch, then written whenever what's kept
 /// changes.
 pub struct Store {
@@ -669,6 +679,27 @@ mod tests {
         assert!(json.contains(r#""agent":"wide""#));
         let back: State = serde_json::from_str(&json).unwrap();
         assert_eq!(back.agent, AgentPane::Wide);
+    }
+
+    #[test]
+    fn a_scratchpad_is_kept_by_its_number() {
+        let tab = SavedTab {
+            tab: SavedKind::Scratch(2),
+            name: Some("notes".into()),
+        };
+        let json = serde_json::to_string(&tab).unwrap();
+        assert_eq!(json, r#"{"scratch":2,"name":"notes"}"#);
+        assert_eq!(serde_json::from_str::<SavedTab>(&json).unwrap(), tab);
+    }
+
+    #[test]
+    fn a_scratchpads_text_has_a_key_of_its_own() {
+        let key = scratch_key("local", "/w", 3, 1);
+        assert_ne!(key, scratch_key("local", "/w", 3, 2));
+        assert_ne!(key, scratch_key("local", "/w", 4, 1));
+        assert_ne!(key, scratch_key("local", "/v", 3, 1));
+        assert_ne!(key, scratch_key("ssh:devbox", "/w", 3, 1));
+        assert_ne!(key, unsaved_key("local", "/w/scratch"));
     }
 
     #[test]

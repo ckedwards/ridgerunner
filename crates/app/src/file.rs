@@ -219,6 +219,47 @@ impl FileView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
+        let key = state::unsaved_key(&host.read(cx).target.to_string(), &path);
+        let mut this = Self::made(host, engine, root, path, key, window, cx);
+        this.restore_unsaved(window, cx);
+        this.read(cx);
+        this
+    }
+
+    /// A scratchpad: plain text in no file, until Save As gives it one. Its
+    /// text is kept by `key` across a quit, as a file's unsaved edits are,
+    /// and it's dirty while it has any.
+    pub fn scratch(
+        host: Entity<Host>,
+        engine: Entity<Engine>,
+        key: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let mut this = Self::made(host, engine, None, String::new(), key, window, cx);
+        this.base = Some(FileText {
+            text: String::new(),
+            digest: proto::digest(b""),
+            exact: true,
+        });
+        this.restore_unsaved(window, cx);
+        this
+    }
+
+    /// A scratchpad, not saved to a file yet.
+    pub fn is_scratch(&self) -> bool {
+        self.path.is_empty()
+    }
+
+    fn made(
+        host: Entity<Host>,
+        engine: Entity<Engine>,
+        root: Option<String>,
+        path: String,
+        key: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let language = language_for(&path);
         let format = image_format(&path);
         let editor = cx.new(|cx| {
@@ -250,7 +291,6 @@ impl FileView {
         });
         // Its scrolling moves the pinned lines.
         let scroll = cx.observe(&editor, |this, _, cx| this.follow_scroll(cx));
-        let key = state::unsaved_key(&host.read(cx).target.to_string(), &path);
         let folder = (host.read(cx).target.hops.is_empty())
             .then(|| path.rsplit_once('/').map(|(f, _)| f.to_string()))
             .flatten();
@@ -264,7 +304,7 @@ impl FileView {
         if let Some(root) = root {
             Host::watch(&host, root, cx, |v, cx| v.read(cx));
         }
-        let mut this = Self {
+        Self {
             host,
             path,
             editor,
@@ -306,10 +346,7 @@ impl FileView {
             _scroll: scroll,
             go_to: None,
             going: None,
-        };
-        this.restore_unsaved(window, cx);
-        this.read(cx);
-        this
+        }
     }
 
     /// Edits kept from before a quit come back over the file they were made
@@ -774,8 +811,11 @@ impl FileView {
     /// What of it is on screen, for the agent: the file, the lines shown and
     /// the selection, with its text, by line number from 1.
     pub fn viewing(&self, cx: &App) -> String {
-        let mut out = format!("The file {}", self.path);
-        if self.dirty {
+        let mut out = match self.is_scratch() {
+            true => "A scratchpad, its text in no file yet".to_string(),
+            false => format!("The file {}", self.path),
+        };
+        if self.dirty && !self.is_scratch() {
             out.push_str(", with edits not saved");
         }
         if self.shows_picture() {
@@ -952,6 +992,11 @@ impl FileView {
     }
 
     fn save(&mut self, _: &Save, _: &mut Window, cx: &mut Context<Self>) {
+        // A scratchpad's first save names its file.
+        if self.is_scratch() {
+            cx.emit(SaveAsWanted);
+            return;
+        }
         let Some(base) = &self.base else { return };
         if !base.exact {
             self.message = Some("Not saved: the file isn't UTF-8, so it opens to view only".into());

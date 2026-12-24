@@ -91,7 +91,7 @@ pub fn mono() -> SharedString {
 /// The fonts the app draws with, from `identity/fonts/`, so it looks the same
 /// whatever is installed; markdown pages get them too. All are under the SIL
 /// Open Font License 1.1.
-pub const FONTS: [(&str, &[u8]); 7] = {
+pub const FONTS: [(&str, &[u8]); 8] = {
     macro_rules! font {
         ($file:literal) => {
             (
@@ -102,6 +102,9 @@ pub const FONTS: [(&str, &[u8]); 7] = {
     }
     [
         font!("atkinson-hyperlegible-next-400-normal.ttf"),
+        // For the italic of a preview in the files tab and of a scratchpad
+        // not saved yet: without it, italic draws upright.
+        font!("atkinson-hyperlegible-next-400-italic.ttf"),
         font!("atkinson-hyperlegible-next-600-normal.ttf"),
         font!("jetbrains-mono-400-normal.ttf"),
         font!("jetbrains-mono-400-italic.ttf"),

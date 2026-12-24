@@ -391,7 +391,14 @@ It opens a dialog of two pages. The agent can start one too, as in
    start from the defaults in settings: sign-in shared, the SSH agent on, `gh` off.
 
 A new run opens on its files tab, with its agent and no shell; the "+" at the end of its tabs
-opens a menu of a shell (Ctrl+Shift+T) or a page ([Pages](#pages)).
+opens a menu of a shell (Ctrl+Shift+T), a page ([Pages](#pages)) or a scratchpad (Ctrl+Shift+E).
+
+- **A scratchpad** is a tab of text in no file, titled "Untitled", then "Untitled 2", with the
+  lowest number free, in italic until it's saved. It's plain text, with no highlighting, until
+  then. Ctrl+S, Ctrl+Shift+S or "Save as…" in its menu opens [Save As](#editing), and once saved
+  it's that file's tab, its undo and the name it was given kept. Its text is kept across a
+  quit, as a file's unsaved edits are, and closing one with text asks first, as closing a file
+  with unsaved edits does.
 
 - **A new worktree in a devcontainer workspace** gets a container of its own, as in
   [Containers](#containers).
@@ -2110,6 +2117,7 @@ one 908-byte version from January 2021, a library only, with no command and no r
 | 2026-12-23 | GitHub's auto-merge for the run's pull request is turned on and off from the app. The user's decision |
 | 2026-12-24 | A new file is made from the files tab, empty, in the run's worktree on its host, and opens like any other: from a "+" in the tree's header, with the shown file's folder written in and selected, and from New file… in a folder's or a file's right-click menu, typed in place in the tree, in that folder. A path makes the folders it needs; a name leaving the worktree or naming one that's there is refused under the field. `ridged`'s `CreateFile` makes the folders. Asked for by the user, who picked both ways from mockups over the "+" alone or the right-click alone |
 | 2026-12-24 | Save As is a dialog of the app's own, a folder on the workspace's host listed through `ridged`, as the add-workspace browser lists one, and a name, so it works on SSH hosts and in containers; it starts in the file's folder, its files show dimmed, and a name that's there turns Save into Replace. Ctrl+Shift+S (Cmd+Shift+S on macOS) and "Save as…" in a file tab's menu open it; the tab becomes the new file with its edits. Asked for by the user, who picked it from mockups over one path field with completion and a name field in the files tab's tree |
+| 2026-12-24 | A scratchpad is a tab of plain text in no file, "Untitled" then "Untitled 2", italic until its first save, which goes through Save As and makes it that file's tab. Ctrl+Shift+E and "Untitled" in the tabs' "+" menu open one. Its text is kept across a quit and closing one with text asks first. Asked for by the user, who picked it from mockups over a scratchpad named by its first line or highlighted from the start, and chose keeping and asking |
 
 ## References
 

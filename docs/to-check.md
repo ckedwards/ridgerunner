@@ -1223,3 +1223,40 @@ app: try these on a throwaway pull request.
       a repository the account can only read, the switch is dimmed and its tooltip says why.
 - [ ] **A failure** from gh, such as with the network off, shows under the switch in a few
       words.
+
+## New files, Save As and the scratchpad
+
+Unit tests cover the new file's path from what was typed, refusing names that leave the
+worktree or are there already, Save As's target from the folder and the name, a scratchpad
+becoming its file's tab and its saved state, and `ridged` making folders and replacing a file
+with its permissions kept. Seen in the dev build on Linux on 2026-12-24: the "+" in the files
+tree's header, and two scratchpads put in the state file coming back after a quit as
+"Untitled" and "Untitled 2", in italic, with an empty editor. Typing, clicking and the dialog
+are untried, and nothing was tried on an SSH host or in a container.
+
+- [ ] **The tree's "+":** a field opens in the tree, in the shown file's folder with that
+      folder written in and selected; Enter makes the file and opens it, Esc drops the field.
+- [ ] **New file… from a right click** on a folder, a file, or the tree's empty space types
+      in that folder, or at the top.
+- [ ] **Refused under the field:** a name that's there, `../x`, `/x` and `a/` say why, and
+      Enter does nothing.
+- [ ] **A path such as `a/b/c.rs`** makes the folders on its way, and the tree shows them.
+- [ ] **Save As from Ctrl+Shift+S** (Cmd+Shift+S on macOS) in a file, and from "Save as…" in
+      a file tab's menu: the dialog starts in the file's folder with its name written in.
+- [ ] **The dialog's folders:** the crumbs and ".." go up, a folder clicked goes in, files show
+      dimmed, a click on one takes its name, and hidden ones show once the name starts with a
+      dot.
+- [ ] **Replace:** a name that's there turns Save into Replace with a note; Replace writes over
+      it, and its permissions stay.
+- [ ] **After saving,** the tab is named for the new file, its edits and undo kept, and the old
+      file is as last saved. From the files tab, saved inside the worktree it stays there
+      under its new name; saved outside it, it moves to a tab of its own.
+- [ ] **On an SSH host and in a container:** the dialog lists the host's folders, not this
+      machine's, and the file is written there.
+- [ ] **A scratchpad from Ctrl+Shift+E** and from "Untitled" in the tabs' "+" menu: titled
+      Untitled, then Untitled 2, in italic, with the editor taking the keys.
+- [ ] **Its first save:** Ctrl+S opens Save As in the run's worktree with no name; once saved
+      it's a file tab, highlighted for its kind, its title no longer italic.
+- [ ] **Kept across a quit:** a scratchpad with text comes back with it after a restart.
+- [ ] **Closing one with text asks first,** "Its text is in no file, and is lost."; an empty
+      one closes without asking. Closing its run lists it among the unsaved edits.
