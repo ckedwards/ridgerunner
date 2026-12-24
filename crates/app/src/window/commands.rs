@@ -1305,7 +1305,7 @@ impl Root {
                     .text_size(px(11.))
                     .text_color(t.faint)
                     .child(format!(
-                        "Newest first, by when each was started. Running ones stay on top; the last {} that ended are kept, across restarts",
+                        "The last {} commands, newest first",
                         proto::KEPT_COMMANDS
                     )),
             );
