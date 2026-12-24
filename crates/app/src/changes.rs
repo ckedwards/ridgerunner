@@ -557,7 +557,7 @@ impl ChangesView {
 
     /// Looks again in `mode`; the last mode's changes stay on screen until
     /// the look is back.
-    fn set_mode(&mut self, mode: Mode, cx: &mut Context<Self>) {
+    pub fn set_mode(&mut self, mode: Mode, cx: &mut Context<Self>) {
         if mode != self.mode {
             self.mode = mode;
             self.look(cx);

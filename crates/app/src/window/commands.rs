@@ -9,6 +9,7 @@ use crate::clipped::{self, Clipped};
 use crate::commands::{self as cmds, Blocked, Command, Pane, Source};
 use crate::host::SessionEnded;
 use crate::split::CommandsEdge;
+use crate::sync::{self, Plan};
 use gpui_kit::component::scroll::Scrollbar;
 use proto::{CommandEntry, Record};
 
@@ -116,6 +117,7 @@ impl Root {
             // A failure before the app opened isn't news.
             run.commands.seen = cmds::now();
             self.refresh_history(ws_id, run_id, cx);
+            self.refresh_sync(ws_id, run_id, cx);
         }
         let Some((_, run)) = self.command_run(ws_id, run_id) else {
             return;
@@ -129,7 +131,10 @@ impl Root {
         // For as long as the run's files view, which is the run's.
         files.update(cx, |_, cx| {
             Host::watch(&host, path, cx, move |_, cx| {
-                let _ = this.update(cx, |this, cx| this.refresh_command_list(ws_id, run_id, cx));
+                let _ = this.update(cx, |this, cx| {
+                    this.refresh_command_list(ws_id, run_id, cx);
+                    this.refresh_sync(ws_id, run_id, cx);
+                });
             })
         });
         self.refresh_command_list(ws_id, run_id, cx);
@@ -225,7 +230,18 @@ impl Root {
         if shown_gone {
             r.commands.shown = entries.first().map(|e| e.session.clone());
         }
+        let builtin_ended = (entries.iter()).any(|e| {
+            e.key.starts_with("builtin:")
+                && !e.running
+                && r.commands.entry(&e.session).is_some_and(|old| old.running)
+        });
         r.commands.history = entries;
+        if builtin_ended {
+            self.refresh_sync(ws, run, cx);
+        }
+        let Some((_, r)) = self.command_run(ws, run) else {
+            return;
+        };
         // A command waiting on a port its holder held, now let go.
         let free = (r.commands.waiting.as_ref())
             .is_some_and(|(_, _, holder)| !r.commands.running().any(|e| &e.session == holder));
@@ -253,6 +269,7 @@ impl Root {
             return;
         }
         let (session, output) = (entry.session.clone(), entry.output.clone());
+        let sync = entry.key == "builtin:sync";
         let host = r.place.host.clone();
         let this = cx.entity().downgrade();
         host.update(cx, |host, _| {
@@ -262,6 +279,9 @@ impl Root {
                     let colors = Theme::get(cx).terminal;
                     let text =
                         result.unwrap_or_else(|e| format!("Its output can't be read: {e}\n"));
+                    if sync && let Some((_, r)) = this.command_run(ws, run) {
+                        r.commands.sync_text = Some((session.clone(), text.clone()));
+                    }
                     let view = cx.new(|cx| {
                         TerminalView::new(Arc::new(Quiet), colors, cx).expect("terminal")
                     });
@@ -382,6 +402,21 @@ impl Root {
         port: Option<u16>,
         cx: &mut Context<Self>,
     ) {
+        let line = cmds::with_shown_line(&cmds::in_folder(command.folder.as_deref(), &command.run));
+        self.launch_line(ws, run, command, port, line, cx)
+    }
+
+    /// Starts `command` running `line`, which its `run` only names, as Sync
+    /// stack's script.
+    fn launch_line(
+        &mut self,
+        ws: u64,
+        run: u32,
+        command: Command,
+        port: Option<u16>,
+        line: String,
+        cx: &mut Context<Self>,
+    ) {
         let colors = Theme::get(cx).terminal;
         let Some((prefix, r)) = self.command_run(ws, run) else {
             return;
@@ -395,7 +430,6 @@ impl Root {
             Some(_) => vec![r.place.cwd.clone()],
             None => vec![r.path.clone(), r.place.cwd.clone()],
         };
-        let line = cmds::with_shown_line(&cmds::in_folder(command.folder.as_deref(), &command.run));
         let mut env = r.place.env.clone();
         env.push((
             cmds::SHOWN_VARIABLE.into(),
@@ -429,6 +463,8 @@ impl Root {
         r.commands.shown = Some(session);
         r.commands.blocked = None;
         r.commands.menu = false;
+        r.commands.sync_text = None;
+        r.commands.sync_raw = false;
         self.refresh_history(ws, run, cx);
         cx.notify();
     }
@@ -455,6 +491,242 @@ impl Root {
         r.commands.waiting = Some((command, blocked.port, holder.clone()));
         self.stop_command(ws, run, &holder, cx);
         cx.notify();
+    }
+
+    /// Asks `ridged` what Sync stack would do, for its row and its options.
+    fn refresh_sync(&mut self, ws: u64, run: u32, cx: &mut Context<Self>) {
+        let Some(workspace) = self.workspaces.iter().find(|w| w.id == ws) else {
+            return;
+        };
+        let Some(r) = workspace.runs.iter().find(|r| r.id == run) else {
+            return;
+        };
+        let host = workspace.host.clone();
+        let path = r.path.clone();
+        let (trunk, branches) = {
+            let h = host.read(cx);
+            match h.stack(&path) {
+                Some(stack) => (stack.trunk.clone(), stack.branches.clone()),
+                None => match h.branch(&path) {
+                    Some(branch) => (String::new(), vec![branch.to_string()]),
+                    None => return,
+                },
+            }
+        };
+        let this = cx.entity().downgrade();
+        host.update(cx, |host, _| {
+            host.sync_state(path, trunk, branches, move |result, cx| {
+                let _ = this.update(cx, |this, cx| {
+                    if let Some((_, r)) = this.command_run(ws, run) {
+                        r.commands.sync = result.ok();
+                        cx.notify();
+                    }
+                });
+            })
+        });
+    }
+
+    /// Sync stack's plan, as `options` set it: its stack, or its branch alone,
+    /// and the run's agent for a conflict.
+    fn sync_plan(
+        &self,
+        ws: &Workspace,
+        run: &Run,
+        options: &sync::Options,
+        cx: &App,
+    ) -> Option<Plan> {
+        let host = ws.host.read(cx);
+        let branch = host.branch(&run.path)?.to_string();
+        let stack = host.stack(&run.path);
+        let fetched =
+            (run.commands.sync.as_ref()).map(|s| s.trunk.trim_start_matches("origin/").to_string());
+        Some(Plan {
+            trunk: match stack {
+                Some(s) => s.trunk.clone(),
+                None => fetched
+                    .filter(|t| !t.is_empty())
+                    .unwrap_or_else(|| "main".into()),
+            },
+            stack: stack.map(|s| s.branches.clone()),
+            branch,
+            whole: options.whole,
+            push: options.push,
+            agent: run.kind,
+            model: options.model.clone(),
+        })
+    }
+
+    /// Opens Sync stack's options in place of the output, asking what it
+    /// would do and the model the run's agent has.
+    pub(super) fn open_sync_options(&mut self, ws: u64, run: u32, cx: &mut Context<Self>) {
+        let Some((_, r)) = self.command_run(ws, run) else {
+            return;
+        };
+        r.commands.sync_options = Some(sync::Options::default());
+        r.commands.menu = false;
+        let (host, agent, conversation) = (
+            r.place.host.clone(),
+            r.kind.command_name().to_string(),
+            r.conversation.clone(),
+        );
+        let this = cx.entity().downgrade();
+        host.update(cx, |host, _| {
+            host.agent_model(agent, conversation, move |model, cx| {
+                let _ = this.update(cx, |this, cx| {
+                    if let Some((_, r)) = this.command_run(ws, run) {
+                        r.commands.agent_model = model;
+                        cx.notify();
+                    }
+                });
+            })
+        });
+        self.refresh_sync(ws, run, cx);
+        cx.notify();
+    }
+
+    fn change_sync_options(
+        &mut self,
+        ws: u64,
+        run: u32,
+        change: impl FnOnce(&mut sync::Options),
+        cx: &mut Context<Self>,
+    ) {
+        if let Some((_, r)) = self.command_run(ws, run)
+            && let Some(options) = &mut r.commands.sync_options
+        {
+            change(options);
+            cx.notify();
+        }
+    }
+
+    /// Sync: starts Sync stack's script as a command of the run.
+    fn start_sync(&mut self, ws: u64, run: u32, cx: &mut Context<Self>) {
+        let plan = {
+            let Some(workspace) = self.workspaces.iter().find(|w| w.id == ws) else {
+                return;
+            };
+            let Some(r) = workspace.runs.iter().find(|r| r.id == run) else {
+                return;
+            };
+            let options = r.commands.sync_options.clone().unwrap_or_default();
+            self.sync_plan(workspace, r, &options, cx)
+        };
+        let Some(plan) = plan else { return };
+        let Some((_, r)) = self.command_run(ws, run) else {
+            return;
+        };
+        r.commands.sync_options = None;
+        r.commands.sync_plan = Some(plan.clone());
+        let shown = match plan.push {
+            true => format!("{}, then {}", plan.rebase(), plan.push_command()),
+            false => plan.rebase(),
+        };
+        let command = Command {
+            key: "builtin:sync".into(),
+            name: plan.name().into(),
+            run: shown,
+            folder: None,
+            env: vec![(sync::PROMPT_VARIABLE.into(), sync::prompt(&plan))],
+            long_running: false,
+            port: None,
+            next_free_port: false,
+            source: Source::BuiltIn,
+        };
+        let script = sync::script(&plan, &sync::agent_command(&plan));
+        // Others running that don't stay up end, as when any command starts.
+        let running: Vec<String> = (r.commands.running())
+            .filter(|e| {
+                !(r.commands.list.as_ref())
+                    .and_then(|l| l.get(&e.key))
+                    .is_some_and(|c| c.long_running)
+            })
+            .map(|e| e.session.clone())
+            .collect();
+        for session in running {
+            self.stop_command(ws, run, &session, cx);
+        }
+        self.launch_line(ws, run, command, None, script, cx);
+    }
+
+    /// Abort, after Sync stack's agent stopped: ends the rebase.
+    fn abort_sync(&mut self, ws: u64, run: u32, cx: &mut Context<Self>) {
+        let Some(plan) = self.last_sync_plan(ws, run, cx) else {
+            return;
+        };
+        let command = Command {
+            key: "builtin:abort".into(),
+            name: "Abort the rebase".into(),
+            run: plan.abort().into(),
+            folder: None,
+            env: Vec::new(),
+            long_running: false,
+            port: None,
+            next_free_port: false,
+            source: Source::BuiltIn,
+        };
+        self.launch(ws, run, command, None, cx);
+        self.refresh_sync(ws, run, cx);
+    }
+
+    /// The plan Sync stack last ran, or as it would run now, as after a
+    /// restart of the app.
+    fn last_sync_plan(&self, ws: u64, run: u32, cx: &App) -> Option<Plan> {
+        let workspace = self.workspaces.iter().find(|w| w.id == ws)?;
+        let r = workspace.runs.iter().find(|r| r.id == run)?;
+        (r.commands.sync_plan.clone())
+            .or_else(|| self.sync_plan(workspace, r, &sync::Options::default(), cx))
+    }
+
+    /// Hand to Claude: gives the run's agent the rebase Sync stack's agent
+    /// left, at once, or once its turn ends if it's working.
+    fn hand_to_agent(
+        &mut self,
+        ws: u64,
+        run: u32,
+        session: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(plan) = self.last_sync_plan(ws, run, cx) else {
+            return;
+        };
+        let Some((_, r)) = self.command_run(ws, run) else {
+            return;
+        };
+        let Some(output) = r.commands.entry(session).map(|e| e.output.clone()) else {
+            return;
+        };
+        let progress = (r.commands.sync_text.as_ref())
+            .filter(|(s, _)| s == session)
+            .map(|(_, text)| sync::progress(text))
+            .unwrap_or_default();
+        let model = plan
+            .model
+            .clone()
+            .or_else(|| r.commands.agent_model.clone());
+        let message = sync::hand_over(&plan, &progress, model.as_deref(), &output);
+        if r.state(cx).0 == RunState::Working {
+            r.commands.hand_over = Some(message);
+            return cx.notify();
+        }
+        r.agent
+            .view
+            .update(cx, |v, cx| v.send_message(&message, cx));
+        self.show_pane(Pane::Agent, window, cx);
+    }
+
+    /// A run's agent's turn ended: the message Hand to Claude kept for it
+    /// goes now.
+    pub(super) fn agent_turn_ended(&mut self, w: usize, r: usize, cx: &mut Context<Self>) {
+        let Some(run) = self.workspaces.get_mut(w).and_then(|ws| ws.runs.get_mut(r)) else {
+            return;
+        };
+        if let Some(message) = run.commands.hand_over.take() {
+            run.agent
+                .view
+                .update(cx, |v, cx| v.send_message(&message, cx));
+            cx.notify();
+        }
     }
 
     /// Shows an earlier command's output, from the ▾ list.
@@ -667,8 +939,12 @@ impl Root {
             // The empty list's words take what they need.
             (_, true) => list.flex_none().into_any_element(),
         };
+        let options = (panel.sync_options.as_ref())
+            .map(|o| self.sync_options_view(ws, run, o, t, cx))
+            .unwrap_or_default();
         div()
             .id("commands")
+            .relative()
             .size_full()
             .flex()
             .flex_col()
@@ -700,6 +976,7 @@ impl Root {
                     .child(self.command_output(ws, run, t, cx))
                     .children(panel.menu.then(|| self.earlier_commands(ws, run, t, cx))),
             )
+            .children(options)
             .into_any_element()
     }
 
@@ -759,6 +1036,7 @@ impl Root {
         for problem in &commands.problems {
             list = list.child(note(problem.clone(), t.error));
         }
+        list = list.children(self.builtin_rows(ws, run, t, cx));
         if commands.commands.is_empty() {
             return list.child(self.empty_commands(ws_id, run_id, t, cx));
         }
@@ -772,6 +1050,7 @@ impl Root {
             let group = command.source.heading();
             if heading.as_ref() != Some(&group) {
                 let source = match &command.source {
+                    Source::BuiltIn => None,
                     Source::Repository => Some(cmds::REPOSITORY_FILE.to_string()),
                     Source::Yours(file) => Some(format!("~/.config/ridgerunner/repos/{file}")),
                     Source::Found(file) => {
@@ -1107,9 +1386,7 @@ impl Root {
         let stays_up = command.is_some_and(|c| c.long_running);
         let meta = cmds::header_meta(entry, stays_up, command.and_then(|c| c.port), now);
         let session = entry.session.clone();
-        let mut header = header
-            .child(pick(Some(cmds::mark(entry)), entry.name.clone(), meta))
-            .child(div().flex_1());
+        let header_base = header;
         let button = |id: &'static str| {
             div()
                 .id(id)
@@ -1125,6 +1402,37 @@ impl Root {
                 .cursor_pointer()
                 .hover(|s| s.bg(t.hover).text_color(t.bright))
         };
+        if entry.key == "builtin:sync" {
+            let p = (panel.sync_text.as_ref())
+                .filter(|(s, _)| *s == entry.session)
+                .map(|(_, text)| sync::progress(text))
+                .unwrap_or_default();
+            let in_stack = ws.host.read(cx).stack(&run.path).is_some();
+            let meta = sync_meta(entry, &p, in_stack, now);
+            let mut header = header_base
+                .child(pick(Some(cmds::mark(entry)), entry.name.clone(), meta))
+                .child(div().flex_1());
+            if entry.running {
+                let stop = session.clone();
+                header = header.child(
+                    button("commands-stop")
+                        .text_color(t.error)
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.stop_command(ws_id, run_id, &stop, cx)
+                        }))
+                        .child("■ Stop"),
+                );
+            }
+            return div()
+                .size_full()
+                .flex()
+                .flex_col()
+                .child(header)
+                .child(self.sync_body(ws, run, entry, &p, t, cx));
+        }
+        let mut header = header_base
+            .child(pick(Some(cmds::mark(entry)), entry.name.clone(), meta))
+            .child(div().flex_1());
         if entry.running {
             if let Some(port) = entry.port {
                 header = header.child(
@@ -1278,6 +1586,850 @@ impl Root {
             ))
     }
 
+    /// Sync stack's options open with no answer yet on what it would do:
+    /// asked again, as the run's branch may not have been known when they
+    /// opened.
+    pub(super) fn ask_sync_state_again(&mut self, cx: &mut Context<Self>) {
+        let Some(ws) = self.workspaces.get(self.active) else {
+            return;
+        };
+        let Some(r) = ws.runs.get(ws.active_run) else {
+            return;
+        };
+        if r.commands.sync_options.is_some() && r.commands.sync.is_none() {
+            let (ws_id, run_id) = (ws.id, r.id);
+            self.refresh_sync(ws_id, run_id, cx);
+        }
+    }
+
+    /// The shown Sync stack's output so far, read for its steps while it
+    /// runs: by the second, with the header's time.
+    pub(super) fn poll_sync_output(&mut self, cx: &mut Context<Self>) {
+        let Some(ws) = self.workspaces.get(self.active) else {
+            return;
+        };
+        let Some(r) = ws.runs.get(ws.active_run) else {
+            return;
+        };
+        let Some(entry) = (r.commands.shown.as_ref()).and_then(|s| r.commands.entry(s)) else {
+            return;
+        };
+        if !entry.running || entry.key != "builtin:sync" {
+            return;
+        }
+        let (ws_id, run_id) = (ws.id, r.id);
+        let (session, output) = (entry.session.clone(), entry.output.clone());
+        let host = r.place.host.clone();
+        let this = cx.entity().downgrade();
+        host.update(cx, |host, _| {
+            host.command_output(output, move |result, cx| {
+                let _ = this.update(cx, |this, cx| {
+                    if let (Ok(text), Some((_, r))) = (result, this.command_run(ws_id, run_id)) {
+                        r.commands.sync_text = Some((session, text));
+                        cx.notify();
+                    }
+                });
+            })
+        });
+    }
+
+    /// The Built in group: Sync stack, but where `hide:` hides it.
+    fn builtin_rows(
+        &self,
+        ws: &Workspace,
+        run: &Run,
+        t: &Theme,
+        cx: &mut Context<Self>,
+    ) -> Vec<AnyElement> {
+        let panel = &run.commands;
+        let hidden =
+            |key: &str| (panel.list.as_ref()).is_some_and(|l| l.hidden.iter().any(|h| h == key));
+        let mut rows = Vec::new();
+        let host = ws.host.read(cx);
+        let in_stack = host.stack(&run.path).is_some();
+        if !hidden("builtin:sync") && host.branch(&run.path).is_some() {
+            let name = if in_stack {
+                "Sync stack"
+            } else {
+                "Sync branch"
+            };
+            rows.push(self.builtin_row(
+                ("builtin-sync", "builtin-sync-options"),
+                ws.id,
+                run,
+                "builtin:sync",
+                name.into(),
+                None,
+                true,
+                Root::open_sync_options,
+                t,
+                cx,
+            ));
+        }
+        if !rows.is_empty() {
+            rows.insert(
+                0,
+                Self::group_heading(Source::BuiltIn.title(), None, t).into_any_element(),
+            );
+        }
+        rows
+    }
+
+    /// A built-in's row: ▶ (● while it runs), its name and AI, then `note`,
+    /// what it has to do, or dimmed with none; its last failure, ■ while it
+    /// runs, and ⋯ with `options`. A click shows it while it runs, else
+    /// `open`s it.
+    #[allow(clippy::too_many_arguments)]
+    fn builtin_row(
+        &self,
+        (id, options_id): (&'static str, &'static str),
+        ws_id: u64,
+        run: &Run,
+        key: &'static str,
+        name: String,
+        note: Option<(String, Hsla, bool)>,
+        options: bool,
+        open: fn(&mut Self, u64, u32, &mut Context<Self>),
+        t: &Theme,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let panel = &run.commands;
+        let run_id = run.id;
+        let running = panel
+            .running()
+            .find(|e| e.key == key)
+            .map(|e| e.session.clone());
+        let failure = cmds::last_failure(&panel.history, key).filter(|_| running.is_none());
+        let selected = (panel.shown.as_ref())
+            .and_then(|s| panel.entry(s))
+            .is_some_and(|e| e.key == key);
+        let dim = note.as_ref().is_some_and(|(_, _, dim)| *dim) && running.is_none();
+        let (session, stop) = (running.clone(), running.clone());
+        let name = Clipped::new(name);
+        let (note, color) = match note {
+            Some((text, color, _)) => (Clipped::new(text), color),
+            None => (Clipped::new(""), t.muted),
+        };
+        div()
+            .id(id)
+            .tooltip(clipped::tooltip_of(vec![name.clone(), note.clone()]))
+            .group("command-row")
+            .h(px(26.))
+            .flex_none()
+            .flex()
+            .items_center()
+            .gap(px(8.))
+            .pl(px(12.))
+            .pr(px(10.))
+            .whitespace_nowrap()
+            .cursor_pointer()
+            .text_color(if selected { t.bright } else { t.text })
+            .when(selected, |d| d.bg(t.select))
+            .when(!selected, |d| {
+                d.hover(|s| s.bg(t.hover).text_color(t.bright))
+            })
+            .on_click(cx.listener(move |this, _, window, cx| match &session {
+                Some(session) => this.show_command(ws_id, run_id, session.clone(), window, cx),
+                None => open(this, ws_id, run_id, cx),
+            }))
+            .child(play_mark(running.is_some(), t))
+            .child(
+                name.text()
+                    .flex_none()
+                    .max_w(relative(0.6))
+                    .when(dim, |d| d.opacity(0.5)),
+            )
+            .child(ai_tag(t))
+            .child(
+                note.text()
+                    .flex_1()
+                    .text_size(px(12.))
+                    .text_color(color)
+                    .when(dim, |d| d.opacity(0.5)),
+            )
+            .children(failure.map(|e| failure_mark(e, t)))
+            .children(stop.map(|stop| {
+                div()
+                    .id((id, 1usize))
+                    .flex_none()
+                    .px(px(4.))
+                    .rounded(px(4.))
+                    .text_size(px(10.))
+                    .text_color(t.error)
+                    .hover(|s| s.bg(t.hover))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        cx.stop_propagation();
+                        this.stop_command(ws_id, run_id, &stop, cx)
+                    }))
+                    .child("■")
+            }))
+            .when(options, |d| {
+                d.child(
+                    div()
+                        .id(options_id)
+                        .flex_none()
+                        .px(px(2.))
+                        .text_color(t.faint)
+                        .hover(|s| s.text_color(t.bright))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            cx.stop_propagation();
+                            open(this, ws_id, run_id, cx)
+                        }))
+                        .child("⋯"),
+                )
+            })
+            .into_any_element()
+    }
+
+    /// Sync stack's options, a popover under its row: whether it's needed,
+    /// the whole stack or this branch, the model for a conflict, and Push
+    /// after. A click beside it closes it.
+    fn sync_options_view(
+        &self,
+        ws: &Workspace,
+        run: &Run,
+        options: &sync::Options,
+        t: &Theme,
+        cx: &mut Context<Self>,
+    ) -> Vec<AnyElement> {
+        let (ws_id, run_id) = (ws.id, run.id);
+        let host = ws.host.read(cx);
+        let stack = host.stack(&run.path).map(|s| s.branches.clone());
+        let name = if stack.is_some() {
+            "Sync stack"
+        } else {
+            "Sync branch"
+        };
+        let close = move |this: &mut Self, cx: &mut Context<Self>| {
+            if let Some((_, r)) = this.command_run(ws_id, run_id) {
+                r.commands.sync_options = None;
+                cx.notify();
+            }
+        };
+        let need = match &run.commands.sync {
+            None => div().text_color(t.muted).child("Looking…"),
+            Some(state) => match sync::need(state, stack.as_deref().unwrap_or(&[])) {
+                Some(text) => div().text_color(t.input).child(text),
+                None => div().text_color(t.muted).child("Up to date."),
+            },
+        };
+        let mut pop = popover(t)
+            .id("sync-options")
+            .top(px(54.))
+            .left(px(12.))
+            .w(px(300.))
+            .child(
+                div()
+                    .text_size(px(14.))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(t.bright)
+                    .child(name),
+            )
+            .child(need.text_size(px(11.5)));
+        if stack.is_some() {
+            pop = pop.child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(5.))
+                    .child(
+                        radio("sync-whole", "Whole stack", options.whole, t).on_click(cx.listener(
+                            move |this, _, _, cx| {
+                                this.change_sync_options(ws_id, run_id, |o| o.whole = true, cx)
+                            },
+                        )),
+                    )
+                    .child(
+                        radio("sync-mine", "This branch", !options.whole, t).on_click(cx.listener(
+                            move |this, _, _, cx| {
+                                this.change_sync_options(ws_id, run_id, |o| o.whole = false, cx)
+                            },
+                        )),
+                    ),
+            );
+        }
+        pop = pop
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(4.))
+                    .child(
+                        div()
+                            .text_size(px(11.5))
+                            .text_color(t.muted)
+                            .child("On a conflict"),
+                    )
+                    .child(self.model_select(ws_id, run, options, t, cx)),
+            )
+            .child(
+                checkbox("sync-push", "Push after", options.push, t).on_click(cx.listener(
+                    move |this, _, _, cx| {
+                        this.change_sync_options(ws_id, run_id, |o| o.push = !o.push, cx)
+                    },
+                )),
+            )
+            .child(
+                div()
+                    .flex()
+                    .justify_end()
+                    .gap(px(8.))
+                    .child(
+                        button("sync-cancel", "Cancel", t)
+                            .on_click(cx.listener(move |this, _, _, cx| close(this, cx))),
+                    )
+                    .child(primary(button("sync-go", "Sync", t), t).on_click(
+                        cx.listener(move |this, _, _, cx| this.start_sync(ws_id, run_id, cx)),
+                    )),
+            );
+        vec![
+            backdrop("sync-options-backdrop")
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |this, _: &MouseDownEvent, _, cx| close(this, cx)),
+                )
+                .into_any_element(),
+            pop.into_any_element(),
+        ]
+    }
+
+    /// The model for a conflict: the run's agent's, named, or another, from
+    /// a menu under it.
+    fn model_select(
+        &self,
+        ws_id: u64,
+        run: &Run,
+        options: &sync::Options,
+        t: &Theme,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let run_id = run.id;
+        let run_model = run.commands.agent_model.as_deref();
+        let label = |model: &Option<String>| match model {
+            None => (
+                run_model.map_or("The run's model".into(), sync::model_name),
+                run_model.map(|_| "as the run's"),
+            ),
+            Some(m) => (sync::model_name(m), None),
+        };
+        let (name, note) = label(&options.model);
+        let select = div()
+            .id("sync-model")
+            .h(px(30.))
+            .flex()
+            .items_center()
+            .gap(px(8.))
+            .px(px(10.))
+            .bg(t.bg)
+            .border_1()
+            .border_color(if options.models_open {
+                t.accent
+            } else {
+                t.border
+            })
+            .rounded(px(6.))
+            .text_color(t.bright)
+            .cursor_pointer()
+            .on_click(cx.listener(move |this, _, _, cx| {
+                this.change_sync_options(ws_id, run_id, |o| o.models_open = !o.models_open, cx)
+            }))
+            .child(crate::look::agent_icon(run.kind, 11., t))
+            .child(name)
+            .children(note.map(|n| div().text_size(px(11.5)).text_color(t.muted).child(n)))
+            .child(
+                div()
+                    .ml_auto()
+                    .text_size(px(10.))
+                    .text_color(t.muted)
+                    .child("▾"),
+            );
+        let menu = options.models_open.then(|| {
+            let mut menu = div()
+                .id("sync-models")
+                .absolute()
+                .top(px(33.))
+                .left_0()
+                .right_0()
+                .occlude()
+                .p(px(4.))
+                .flex()
+                .flex_col()
+                .bg(t.raised)
+                .border_1()
+                .border_color(t.border)
+                .rounded(px(8.))
+                .shadow_lg();
+            for (i, model) in sync::model_choices(run.kind, run_model)
+                .into_iter()
+                .enumerate()
+            {
+                let chosen = options.model == model;
+                let (name, note) = label(&model);
+                menu = menu.child(
+                    div()
+                        .id(("sync-model-choice", i))
+                        .flex()
+                        .items_center()
+                        .gap(px(10.))
+                        .px(px(9.))
+                        .py(px(5.))
+                        .rounded(px(5.))
+                        .cursor_pointer()
+                        .when(chosen, |d| d.bg(t.hover).text_color(t.bright))
+                        .hover(|s| s.bg(t.hover).text_color(t.bright))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            let model = model.clone();
+                            this.change_sync_options(
+                                ws_id,
+                                run_id,
+                                |o| {
+                                    o.model = model;
+                                    o.models_open = false;
+                                },
+                                cx,
+                            )
+                        }))
+                        .child(div().w(px(10.)).child(if chosen { "✓" } else { "" }))
+                        .child(name)
+                        .children(note.map(|n| {
+                            div()
+                                .ml_auto()
+                                .text_size(px(11.5))
+                                .text_color(t.muted)
+                                .child(n)
+                        })),
+                );
+            }
+            menu
+        });
+        // Deferred, so it paints over what comes after it in the popover.
+        div()
+            .relative()
+            .child(select)
+            .children(menu.map(|menu| gpui::deferred(menu).with_priority(1)))
+    }
+
+    /// Sync stack's steps so far, from its output: the plain step, the
+    /// agent's with what it did, and the push.
+    fn sync_steps(&self, entry: &CommandEntry, p: &sync::Progress, now: u64, t: &Theme) -> Div {
+        let row = |mark: cmds::Mark, text: Div| {
+            div()
+                .flex()
+                .gap(px(8.))
+                .items_start()
+                .child(
+                    div()
+                        .w(px(14.))
+                        .flex_none()
+                        .flex()
+                        .justify_center()
+                        .child(mark_view(mark, t)),
+                )
+                .child(text.flex_1().min_w_0())
+        };
+        let code = |text: &str| {
+            div()
+                .flex_none()
+                .font_family(theme::mono())
+                .text_size(px(11.5))
+                .text_color(t.bright)
+                .child(text.to_string())
+        };
+        let words = |parts: Vec<Div>| {
+            div()
+                .flex()
+                .flex_wrap()
+                .items_baseline()
+                .gap_x(px(5.))
+                .children(parts)
+        };
+        let muted = |text: String| div().text_color(t.muted).child(text);
+        let took = cmds::length(entry.ended.unwrap_or(now).saturating_sub(entry.started));
+        let mut steps = div()
+            .flex_none()
+            .px(px(12.))
+            .pt(px(8.))
+            .pb(px(6.))
+            .flex()
+            .flex_col()
+            .gap(px(4.))
+            .text_size(px(12.5))
+            .border_b_1()
+            .border_color(t.border);
+        if let Some(plain) = &p.plain {
+            let (mark, tail) = match &p.stopped_at {
+                Some((at, _)) => (
+                    cmds::Mark::Failed,
+                    format!("· stopped on a conflict at {at}"),
+                ),
+                None if p.no_conflict => (
+                    cmds::Mark::Failed,
+                    "· failed, with no conflict to resolve".into(),
+                ),
+                None if entry.running && p.push.is_none() => {
+                    (cmds::Mark::Running, format!("· {took}"))
+                }
+                None if entry.stopped && p.push.is_none() => {
+                    (cmds::Mark::Stopped, "· stopped".into())
+                }
+                None if p.push.is_none() && !p.synced => (cmds::Mark::Failed, String::new()),
+                None => (cmds::Mark::Done, "· no conflicts".into()),
+            };
+            steps = steps.child(row(
+                mark,
+                words(vec![div().child("Sync"), code(plain), muted(tail)]),
+            ));
+        }
+        if let Some(agent) = &p.agent {
+            let going = agent.to.is_none() && entry.running;
+            let mark = match () {
+                _ if going => cmds::Mark::Running,
+                _ if entry.stopped && agent.to.is_none() => cmds::Mark::Stopped,
+                _ if p.left.is_some() || p.not_done.is_some() || agent.stopped.is_some() => {
+                    cmds::Mark::Failed
+                }
+                _ => cmds::Mark::Done,
+            };
+            let seconds = agent.seconds().or_else(|| {
+                let from = sync::clock_seconds(agent.from.as_deref()?)?;
+                let at = cmds::day_seconds(now)?;
+                going.then_some((at + 86_400 - from) % 86_400)
+            });
+            let model = agent.model.as_deref().map(sync::model_name);
+            let mut what = vec![div().child(match model {
+                Some(model) => format!("{} · {model} resolves it", agent.name),
+                None => format!("{} resolves it", agent.name),
+            })];
+            if let Some(s) = seconds {
+                what.push(muted(format!("· {}", cmds::length(u64::from(s)))));
+            }
+            steps = steps.child(row(mark, words(what)));
+            let last = agent.steps.len().saturating_sub(1);
+            for (i, step) in agent.steps.iter().enumerate() {
+                let live = going && i == last;
+                steps = steps.child(
+                    div()
+                        .pl(px(22.))
+                        .flex()
+                        .gap(px(6.))
+                        .font_family(theme::mono())
+                        .text_size(px(11.5))
+                        .line_height(relative(1.5))
+                        .text_color(t.muted)
+                        .child(
+                            div()
+                                .flex_none()
+                                .text_color(if live { t.working } else { t.done })
+                                .child("●"),
+                        )
+                        .child(div().min_w_0().child(step.clone())),
+                );
+            }
+        }
+        if let Some(push) = &p.push {
+            let mark = match () {
+                _ if p.synced => cmds::Mark::Done,
+                _ if entry.running => cmds::Mark::Running,
+                _ if entry.stopped => cmds::Mark::Stopped,
+                _ => cmds::Mark::Failed,
+            };
+            steps = steps.child(row(mark, words(vec![div().child("Push"), code(push)])));
+        }
+        steps
+    }
+
+    /// Sync stack's output: its steps, the plain step's own output while it
+    /// runs, then how it ended as a card; its whole output under ⌄, in
+    /// their place, so it scrolls alone rather than in them.
+    fn sync_body(
+        &self,
+        ws: &Workspace,
+        run: &Run,
+        entry: &CommandEntry,
+        p: &sync::Progress,
+        t: &Theme,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let (ws_id, run_id) = (ws.id, run.id);
+        let now = cmds::now();
+        let steps = self.sync_steps(entry, p, now, t);
+        let terminal = shown_terminal(run, cx);
+        if entry.running && p.agent.is_none() {
+            return div()
+                .flex_1()
+                .min_h_0()
+                .flex()
+                .flex_col()
+                .child(steps)
+                .child(div().flex_1().min_h_0().children(terminal))
+                .into_any_element();
+        }
+        let raw = run.commands.sync_raw;
+        let toggle = div()
+            .id("sync-raw")
+            .px(px(12.))
+            .py(px(6.))
+            .text_size(px(11.5))
+            .text_color(t.muted)
+            .cursor_pointer()
+            .hover(|s| s.text_color(t.bright))
+            .on_click(cx.listener(move |this, _, _, cx| {
+                if let Some((_, r)) = this.command_run(ws_id, run_id) {
+                    r.commands.sync_raw = !r.commands.sync_raw;
+                    cx.notify();
+                }
+            }))
+            .child(match (raw, entry.running) {
+                (true, _) => "⌃ Hide its whole output",
+                (false, true) => "Its steps, from the agent's stream of events. ⌄ Its whole output",
+                (false, false) => "⌄ Its whole output",
+            });
+        if raw {
+            return div()
+                .flex_1()
+                .min_h_0()
+                .flex()
+                .flex_col()
+                .child(toggle.flex_none().border_b_1().border_color(t.border))
+                .child(div().flex_1().min_h_0().children(terminal))
+                .into_any_element();
+        }
+        let body = div()
+            .id("sync-body")
+            .flex_1()
+            .min_h_0()
+            .overflow_y_scroll()
+            .track_scroll(&run.commands.sync_scroll)
+            .flex()
+            .flex_col()
+            .child(steps)
+            .children(self.sync_card(ws, run, entry, p, t, cx))
+            .child(toggle);
+        div()
+            .relative()
+            .flex_1()
+            .min_h_0()
+            .flex()
+            .flex_col()
+            .child(body)
+            .child(Scrollbar::vertical(&run.commands.sync_scroll).id("sync-body-scrollbar"))
+            .into_any_element()
+    }
+
+    /// How Sync stack ended: synced, with what was resolved and the undo; its agent stopped, with why, what's left and
+    /// Hand to Claude; or failed otherwise.
+    fn sync_card(
+        &self,
+        ws: &Workspace,
+        run: &Run,
+        entry: &CommandEntry,
+        p: &sync::Progress,
+        t: &Theme,
+        cx: &mut Context<Self>,
+    ) -> Option<Div> {
+        if entry.running || entry.stopped {
+            return None;
+        }
+        let (ws_id, run_id) = (ws.id, run.id);
+        let host = ws.host.read(cx);
+        let in_stack = host.stack(&run.path).is_some();
+        let branch = host.branch(&run.path).unwrap_or("the branch").to_string();
+        let agent = run.kind.short();
+        let title = |text: String, color: Hsla| {
+            div()
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(color)
+                .child(text)
+        };
+        let note = |text: String| div().text_size(px(11.5)).text_color(t.muted).child(text);
+        let conflicts = (p.stopped_at.as_ref()).map_or_else(Vec::new, |s| s.1.clone());
+        match entry.code {
+            Some(0) => {
+                let mut facts: Vec<(bool, String)> = Vec::new();
+                if let Some(stack) = host.stack(&run.path) {
+                    facts.push((
+                        true,
+                        format!("{} branches on {}", stack.branches.len(), stack.trunk),
+                    ));
+                }
+                match (p.push.is_some(), in_stack) {
+                    (true, true) => {
+                        facts.push((true, "Pushed".into()));
+                        facts.push((true, "The pull requests updated".into()));
+                    }
+                    (true, false) => facts.push((true, "Pushed".into())),
+                    (false, _) => facts.push((false, "Not pushed".into())),
+                }
+                let undo = p.undo.join("\n");
+                let chip = match p.undo.as_slice() {
+                    [one] => short_undo(one),
+                    many => format!("git update-ref … ({} branches)", many.len()),
+                };
+                Some(
+                    card(t, t.done)
+                        .child(title(
+                            match in_stack {
+                                true => "Synced the stack".into(),
+                                false => format!("Synced {branch}"),
+                            },
+                            t.done,
+                        ))
+                        .child(resolved(p, &conflicts, t))
+                        .child(
+                            div()
+                                .flex()
+                                .flex_wrap()
+                                .gap_x(px(14.))
+                                .gap_y(px(2.))
+                                .text_size(px(12.))
+                                .text_color(t.muted)
+                                .children(facts.into_iter().map(|(done, fact)| {
+                                    div()
+                                        .flex()
+                                        .gap(px(4.))
+                                        .child(
+                                            div()
+                                                .text_color(if done { t.done } else { t.muted })
+                                                .child(if done { "✓" } else { "–" }),
+                                        )
+                                        .child(fact)
+                                })),
+                        )
+                        .when(!p.undo.is_empty(), |d| {
+                            d.child(
+                                div().flex().child(
+                                    ghost(button("sync-undo", "Undo:", t), t)
+                                        .child(copy_chip(chip, t))
+                                        .on_click(move |_, _, cx| {
+                                            cx.write_to_clipboard(gpui::ClipboardItem::new_string(
+                                                undo.clone(),
+                                            ))
+                                        }),
+                                ),
+                            )
+                            .child(note(match p.undo.len() > 1 {
+                                true => "Undo copies the commands that set each branch back \
+                                         where it was."
+                                    .into(),
+                                false => "Undo copies the command that sets the branch back \
+                                          where it was."
+                                    .into(),
+                            }))
+                        }),
+                )
+            }
+            Some(sync::STOPPED) => {
+                let name = p.agent.as_ref().map_or(agent, |a| a.name.as_str());
+                let why = (p.agent.as_ref())
+                    .and_then(sync::AgentPart::last_words)
+                    .map(|w| format!("{name} stopped: {w}"));
+                let left = match (&p.left, &p.not_done) {
+                    (Some((at, still)), _) => {
+                        let resolved: Vec<&str> = (conflicts.iter())
+                            .filter(|f| !still.contains(f))
+                            .map(String::as_str)
+                            .collect();
+                        let mut text = format!("The rebase is paused at {at}");
+                        match still.len() {
+                            0 => {}
+                            1 => text.push_str(&format!(": {} still conflicts", still[0])),
+                            _ => text.push_str(&format!(": {} still conflict", still.join(", "))),
+                        }
+                        match resolved.len() {
+                            0 => {}
+                            1 => text.push_str(&format!("; {} is resolved and added", resolved[0])),
+                            _ => text.push_str(&format!(
+                                "; {} are resolved and added",
+                                resolved.join(", ")
+                            )),
+                        }
+                        text + "."
+                    }
+                    (None, Some(why)) => format!("No rebase is going: {why}."),
+                    (None, None) => "The rebase isn't done.".into(),
+                };
+                let working = run.state(cx).0 == RunState::Working;
+                let waiting = run.commands.hand_over.is_some();
+                let hand = entry.session.clone();
+                let label = match (waiting, working) {
+                    (true, _) => format!("Waiting for {agent}'s turn to end"),
+                    (false, true) => format!("Hand to {agent} when it's done"),
+                    (false, false) => format!("Hand to {agent}"),
+                };
+                let plan = self.last_sync_plan(ws_id, run_id, cx);
+                let abort = plan.as_ref().map(|p| p.abort().to_string());
+                Some(
+                    card(t, t.error)
+                        .child(title(format!("{name} couldn't finish the rebase"), t.error))
+                        .children(why.map(|w| div().child(w)))
+                        .child(div().child(left))
+                        .child(
+                            div()
+                                .flex()
+                                .flex_wrap()
+                                .gap(px(6.))
+                                .child(
+                                    primary(button("sync-hand", label, t), t)
+                                        .when(waiting, |d| d.opacity(0.6))
+                                        .on_click(cx.listener(move |this, _, window, cx| {
+                                            if !waiting {
+                                                this.hand_to_agent(ws_id, run_id, &hand, window, cx)
+                                            }
+                                        })),
+                                )
+                                .when_some(abort.filter(|_| p.left.is_some()), |d, abort| {
+                                    d.child(
+                                        button("sync-abort", "Abort:", t)
+                                            .child(copy_chip(abort, t))
+                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                this.abort_sync(ws_id, run_id, cx)
+                                            })),
+                                    )
+                                })
+                                .child(button("sync-shell", "Open a shell here", t).on_click(
+                                    cx.listener(|this, _, window, cx| this.new_shell(window, cx)),
+                                )),
+                        )
+                        .child(note(match working {
+                            true => format!(
+                                "Hand to {agent} sends the run's agent the conflict, the files, \
+                                 what was tried and why it stopped, and shows its tab. With \
+                                 {agent} working, it waits for its turn to end."
+                            ),
+                            false => format!(
+                                "Hand to {agent} sends the run's agent the conflict, the files, \
+                                 what was tried and why it stopped, and shows its tab."
+                            ),
+                        })),
+                )
+            }
+            code => {
+                let why = match (p.no_conflict, &p.push) {
+                    (true, _) => "It stopped with no conflict to resolve: its whole output, \
+                                  below, says why."
+                        .to_string(),
+                    (false, Some(push)) => {
+                        format!(
+                            "The rebase is done, but `{push}` failed: its whole output, below, says why."
+                        )
+                    }
+                    _ => "Its whole output, below, says why.".to_string(),
+                };
+                Some(
+                    card(t, t.error)
+                        .child(title(
+                            match code {
+                                Some(code) => format!("{} failed, with exit {code}", entry.name),
+                                None => format!("{} ended", entry.name),
+                            },
+                            t.error,
+                        ))
+                        .child(div().child(why)),
+                )
+            }
+        }
+    }
+
     /// The ▾ list: the run's commands, those running first, then the newest
     /// by when each was started.
     fn earlier_commands(
@@ -1382,6 +2534,28 @@ impl Root {
     }
 }
 
+/// Sync stack's header, after its name: how far it's got while it runs,
+/// then how long it took, or that its agent stopped.
+fn sync_meta(entry: &CommandEntry, p: &sync::Progress, in_stack: bool, now: u64) -> String {
+    let took = cmds::length(entry.ended.unwrap_or(now).saturating_sub(entry.started));
+    if entry.running {
+        return match &p.agent {
+            Some(a) if a.to.is_none() => format!("{} resolving · {took}", a.name),
+            _ if p.push.is_some() => format!("pushing · {took}"),
+            _ => format!("running · {took}"),
+        };
+    }
+    match entry.code {
+        _ if entry.stopped => cmds::header_meta(entry, false, None, now),
+        Some(0) => match in_stack {
+            true => format!("{took} · the stack"),
+            false => format!("{took} · {}", cmds::clock(entry.ended.unwrap_or(now))),
+        },
+        Some(sync::STOPPED) => format!("stopped · {took}"),
+        _ => cmds::header_meta(entry, false, None, now),
+    }
+}
+
 /// A command's mark: ● running, ✓ done, ✗ failed, ■ stopped.
 fn mark_view(mark: cmds::Mark, t: &Theme) -> Div {
     let (text, color) = match mark {
@@ -1391,6 +2565,187 @@ fn mark_view(mark: cmds::Mark, t: &Theme) -> Div {
         cmds::Mark::Stopped => ("■", t.muted),
     };
     div().flex_none().text_color(color).child(text)
+}
+
+/// A row's ▶, blue on hover, or ● while it runs.
+fn play_mark(running: bool, t: &Theme) -> Div {
+    div()
+        .w(px(12.))
+        .flex_none()
+        .flex()
+        .justify_center()
+        .text_size(px(10.))
+        .map(|d| match running {
+            true => d.text_color(t.working).child("●"),
+            false => d
+                .text_color(t.faint)
+                .group_hover("command-row", |s| s.text_color(t.accent))
+                .child("▶"),
+        })
+}
+
+/// A row's last failure, at its end: ✗ exit 101 · 2 min ago.
+fn failure_mark(e: &CommandEntry, t: &Theme) -> Div {
+    div()
+        .flex_none()
+        .text_size(px(11.5))
+        .text_color(t.error)
+        .child(format!(
+            "✗ {} · {}",
+            cmds::how_it_ended(e),
+            cmds::ago(e.ended.unwrap_or(e.started), cmds::now())
+        ))
+}
+
+/// The tag on a built-in that uses an agent.
+fn ai_tag(t: &Theme) -> Div {
+    div()
+        .flex_none()
+        .px(px(5.))
+        .rounded(px(3.))
+        .bg(t.accent.opacity(0.15))
+        .text_size(px(10.5))
+        .text_color(t.accent)
+        .child("AI")
+}
+
+/// A popover over the Commands tab, as a built-in's options are.
+fn popover(t: &Theme) -> Div {
+    div()
+        .absolute()
+        .occlude()
+        .pt(px(14.))
+        .px(px(14.))
+        .pb(px(12.))
+        .flex()
+        .flex_col()
+        .gap(px(10.))
+        .bg(t.raised)
+        .border_1()
+        .border_color(t.border)
+        .rounded(px(10.))
+        .shadow_lg()
+        .text_size(px(12.5))
+        .text_color(t.text)
+}
+
+/// What's under a popover, taking a click beside it.
+fn backdrop(id: &'static str) -> Stateful<Div> {
+    div().id(id).absolute().inset_0().occlude()
+}
+
+/// A choice of several, as a bordered row with its circle.
+fn radio(id: &'static str, label: impl IntoElement, on: bool, t: &Theme) -> Stateful<Div> {
+    div()
+        .id(id)
+        .flex()
+        .items_center()
+        .gap(px(8.))
+        .px(px(8.))
+        .py(px(6.))
+        .rounded(px(6.))
+        .border_1()
+        .border_color(if on { t.accent } else { t.border })
+        .when(on, |d| d.bg(t.accent.opacity(0.12)))
+        .cursor_pointer()
+        .when(!on, |d| d.hover(|s| s.bg(t.hover)))
+        .child(
+            div()
+                .size(px(12.))
+                .flex_none()
+                .rounded_full()
+                .map(|d| match on {
+                    true => d.border_4().border_color(t.accent),
+                    false => d.border_1().border_color(t.muted),
+                }),
+        )
+        .child(label)
+}
+
+/// A box to tick, and what it's for.
+fn checkbox(id: &'static str, label: &'static str, on: bool, t: &Theme) -> Stateful<Div> {
+    div()
+        .id(id)
+        .flex()
+        .items_center()
+        .gap(px(6.))
+        .cursor_pointer()
+        .child(
+            div()
+                .size(px(13.))
+                .flex_none()
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded(px(3.))
+                .border_1()
+                .border_color(if on { t.accent } else { t.muted })
+                .when(on, |d| d.bg(t.accent))
+                .text_size(px(10.))
+                .text_color(t.bg)
+                .when(on, |d| d.child("✓")),
+        )
+        .child(label)
+}
+
+/// A button in a card or a popover.
+fn button(id: &'static str, label: impl Into<SharedString>, t: &Theme) -> Stateful<Div> {
+    div()
+        .id(id)
+        .flex()
+        .items_center()
+        .gap(px(6.))
+        .px(px(11.))
+        .py(px(4.))
+        .rounded(px(6.))
+        .border_1()
+        .border_color(t.border)
+        .whitespace_nowrap()
+        .text_size(px(12.5))
+        .text_color(t.text)
+        .cursor_pointer()
+        .hover(|s| s.bg(t.hover).text_color(t.bright))
+        .child(label.into())
+}
+
+/// The button a card or popover is for.
+fn primary(button: Stateful<Div>, t: &Theme) -> Stateful<Div> {
+    button
+        .bg(t.accent)
+        .border_color(t.accent)
+        .text_color(t.bg)
+        .font_weight(FontWeight::SEMIBOLD)
+        .hover(|s| s.bg(t.accent.opacity(0.85)).text_color(t.bg))
+}
+
+/// A quiet button, with no border.
+fn ghost(button: Stateful<Div>, t: &Theme) -> Stateful<Div> {
+    button
+        .border_color(gpui::transparent_black())
+        .text_color(t.muted)
+}
+
+/// A command to copy, in a button.
+fn copy_chip(text: impl Into<SharedString>, t: &Theme) -> Div {
+    div()
+        .px(px(7.))
+        .py(px(1.))
+        .rounded(px(4.))
+        .bg(t.bg)
+        .border_1()
+        .border_color(t.border)
+        .font_family(theme::mono())
+        .text_size(px(11.5))
+        .text_color(t.text)
+        .child(text.into())
+}
+
+/// An undo line with its commit cut short: `git update-ref refs/heads/a 1b2c3d4`.
+fn short_undo(line: &str) -> String {
+    match line.rsplit_once(' ') {
+        Some((head, sha)) if sha.len() > 7 => format!("{head} {}", &sha[..7]),
+        _ => line.to_string(),
+    }
 }
 
 /// A small tag after a row's name: `stays up`.
@@ -1403,6 +2758,97 @@ fn tag(text: &'static str, t: &Theme) -> Div {
         .text_size(px(10.5))
         .text_color(t.muted)
         .child(text)
+}
+
+/// What Sync stack's agent resolved: a line for each file, as its prompt
+/// asks, or its last words when it didn't write them so.
+fn resolved(p: &sync::Progress, conflicts: &[String], t: &Theme) -> Div {
+    let Some(agent) = &p.agent else {
+        return div().child("No conflicts.");
+    };
+    let said = agent.resolutions();
+    if said.is_empty() {
+        let what = match conflicts {
+            [] => "the conflicts".to_string(),
+            [one] => format!("the conflict in `{one}`"),
+            many => format!("the conflicts in `{}`", many.join("`, `")),
+        };
+        let words = match agent.last_words() {
+            Some(words) => format!("{} resolved {what}: {words}", agent.name),
+            None => format!("{} resolved {what}.", agent.name),
+        };
+        return div().child(code_spans(&words, t));
+    }
+    let mut files: Vec<(String, Option<String>)> =
+        (conflicts.iter()).map(|f| (f.clone(), None)).collect();
+    for (file, what) in said {
+        match files.iter_mut().find(|(f, _)| *f == file) {
+            Some(known) => known.1 = Some(what),
+            None => files.push((file, Some(what))),
+        }
+    }
+    div()
+        .flex()
+        .flex_col()
+        .gap(px(6.))
+        .child(match files.len() {
+            1 => format!("{} resolved the conflict:", agent.name),
+            n => format!("{} resolved the conflicts in {n} files:", agent.name),
+        })
+        .children(files.into_iter().map(|(file, what)| {
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(1.))
+                .pl(px(10.))
+                .border_l_2()
+                .border_color(t.done.opacity(0.45))
+                .child(
+                    div()
+                        .font_family(theme::mono())
+                        .text_size(px(11.5))
+                        .text_color(t.bright)
+                        .child(file),
+                )
+                .when_some(what, |d, what| d.child(code_spans(&capitalized(&what), t)))
+        }))
+}
+
+/// Text with its `code` drawn as code, as the agent writes it.
+fn code_spans(text: &str, t: &Theme) -> gpui::StyledText {
+    let run = |len: usize, code: bool| gpui::TextRun {
+        len,
+        font: gpui::font(if code {
+            theme::mono()
+        } else {
+            theme::UI_FONT.into()
+        }),
+        color: if code { t.bright } else { t.text },
+        background_color: code.then_some(t.bg),
+        underline: None,
+        strikethrough: None,
+    };
+    // With a backtick left open, none of it is code.
+    if text.matches('`').count() % 2 == 1 || !text.contains('`') {
+        return gpui::StyledText::new(text.to_string()).with_runs(vec![run(text.len(), false)]);
+    }
+    let mut plain = String::with_capacity(text.len());
+    let mut runs = Vec::new();
+    for (i, part) in text.split('`').enumerate() {
+        if !part.is_empty() {
+            plain.push_str(part);
+            runs.push(run(part.len(), i % 2 == 1));
+        }
+    }
+    gpui::StyledText::new(plain).with_runs(runs)
+}
+
+fn capitalized(text: &str) -> String {
+    let mut chars = text.chars();
+    match chars.next() {
+        Some(first) => first.to_uppercase().chain(chars).collect(),
+        None => String::new(),
+    }
 }
 
 /// A card in the output: a tinted box in `color`, as for a taken port.

@@ -25,6 +25,7 @@ mod split;
 mod state;
 mod status;
 mod sticky;
+mod sync;
 mod terminal_link;
 mod theme;
 mod window;

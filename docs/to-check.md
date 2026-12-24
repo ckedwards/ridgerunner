@@ -1128,3 +1128,52 @@ clicks are untried.
 - [ ] **Closing a run** with a dev server running ends the server before its worktree is
       removed, and the command shows as stopped.
 
+
+## Sync stack
+
+Seen in the app on a sample branch behind `origin/main` with a conflict in one file, run with
+real git and two stand-in agents that print Claude's stream of events: one gives up, one
+resolves. The row, the options popover, the steps while the agent works, and the cards for
+both endings match the mockups. Not tried with Claude or Copilot themselves, or with `gh
+stack`; the clicks are untried.
+
+- [ ] **The row:** Sync stack in a stack, Sync branch otherwise, under Built in: its name, an
+      AI tag and ⋯; a failure since says "✗ rebase left going" when its agent stopped; `hide:
+      [builtin:sync]` hides it.
+- [ ] **Its options:** a click on the row, its ⋯, or Sync stack on the chip's rebase note opens
+      the popover under the row: "main moved · will conflict in …" or "Up to date."; Whole
+      stack / This branch only in a stack; On a conflict, the run's model named "as the
+      run's", and the others in its menu; Push after, on. A click beside it, or Cancel, closes
+      it.
+- [ ] **Opened right after the app starts,** "Looking…" turns into what it would do within a
+      second or two.
+- [ ] **With Push after, the whole stack** starts with `gh stack sync`; on a conflict it backs
+      out, `gh stack rebase` stops on it, and the steps still read "Sync `gh stack sync` ·
+      stopped on a conflict at <branch>, 2 of 3, commit 3 of 5 (…)".
+- [ ] **A clean sync:** ✓ Sync · no conflicts, ✓ Push `gh stack push`, and the branches on
+      GitHub are the new ones, then "Synced the stack", "No
+      conflicts.", and ✓ 3 branches on master, ✓ Pushed, ✓ The pull requests updated, on one
+      line; no review button; Undo copies the `git update-ref` lines, which set each branch
+      back.
+- [ ] **A conflict with Claude:** `claude -p` runs with the chosen model; its row says
+      "Claude · Opus 5.5 resolves it" with its time, and its tools show under it as it uses
+      them, not its raw stream; once it's done the branches are checked to hold the ones
+      below before pushing.
+- [ ] **What the agent resolved:** after a conflict, the card says "Claude resolved the
+      conflicts in 2 files:", each path as code with the agent's line for it under, its own
+      `code` drawn as code; no git commands or branch states in it.
+- [ ] **A conflict with Copilot:** the same with `copilot -p`; `shell(git:*)`, `shell(gh
+      stack)` and `write` let it edit, `git add` and continue without asking.
+- [ ] **When the agent fails:** "Claude couldn't finish the rebase", its last words, where the
+      rebase is paused and which files still conflict; Hand to Claude sends the run's agent
+      the message (where, resolved and still conflicting, why, its output, how to finish or
+      abort) and shows its tab, or, with the agent working, "Hand to Claude when it's done"
+      sends it when its turn ends; Abort ends the rebase; Open a shell here opens one.
+- [ ] **⌄ Its whole output** shows the script's own output in place of the steps and the
+      card, filling the area with one scrollbar, the terminal's; "⌃ Hide its whole output",
+      at the top, brings them back. Hidden, the steps and card scroll with the source view's
+      scrollbar.
+- [ ] **The model menu** under "On a conflict" draws over Push after and the buttons.
+- [ ] **With rerere on,** a conflict git resolves from a past resolution still stops the
+      rebase with no files listed, and the agent goes on.
+- [ ] **Offline,** the fetch fails and it says so in a red card, changing nothing.

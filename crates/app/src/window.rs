@@ -368,12 +368,14 @@ impl Root {
         })
         .detach();
         // A running command's time, in its output's header, moves on by the
-        // second while it's on screen.
+        // second while it's on screen; Sync stack's steps with it.
         cx.spawn(async move |this, cx| {
             loop {
                 cx.background_executor().timer(Duration::from_secs(1)).await;
                 let tick = |r: &mut Self, cx: &mut Context<Self>| {
+                    r.ask_sync_state_again(cx);
                     if r.command_on_screen_running() {
+                        r.poll_sync_output(cx);
                         cx.notify()
                     }
                 };
@@ -1265,13 +1267,16 @@ impl Root {
 
     /// Sounds, and a notification when the window is behind, for a run that
     /// isn't on screen.
-    fn agent_changed(&mut self, host: Entity<Host>, ev: &AgentChanged, _: &mut Context<Self>) {
+    fn agent_changed(&mut self, host: Entity<Host>, ev: &AgentChanged, cx: &mut Context<Self>) {
         let found = self.workspaces.iter().enumerate().find_map(|(w, ws)| {
             (ws.runs.iter())
                 .position(|r| r.agent.session == ev.session && r.place.host == host)
                 .map(|r| (w, r))
         });
         let Some((w, r)) = found else { return };
+        if ev.state != AgentState::Working {
+            self.agent_turn_ended(w, r, cx);
+        }
         if self.in_front && self.on_screen(w, r) {
             return;
         }

@@ -647,12 +647,19 @@ impl Root {
                     cx.write_to_clipboard(ClipboardItem::new_string("gh stack rebase".into()))
                 },
             ));
+            let sync = note_button(t, "rebase-sync", "Sync stack", true).on_click(cx.listener(
+                move |this, _, window, cx| {
+                    this.close_chip_panel(cx);
+                    this.show_pane(Pane::Commands, window, cx);
+                    this.open_sync_options(ws_id, run_id, cx);
+                },
+            ));
             panel = panel.child(note(
                 t,
                 &format!("Needs rebase on {}.", s.below()),
                 "It has moved since this branch was made on it.",
                 "gh stack rebase",
-                vec![copy],
+                vec![sync, copy],
             ));
         }
 
