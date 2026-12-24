@@ -21,8 +21,8 @@ const ANSWER_WAIT: Duration = Duration::from_secs(120);
 /// takes minutes, and removing a container can take a while.
 const RUNS_WAIT: Duration = Duration::from_secs(15 * 60);
 
-/// What the agent is told when it starts: what the tools are for, and when
-/// to look at the run.
+/// What the agent is told when it starts: what the tools are for, when to
+/// look at the run, and when work goes in a run of its own.
 const INSTRUCTIONS: &str = "You run inside Ridgerunner, beside the user's run: \
 the worktree you work in, with its tabs of files, terminals and browser pages. \
 These tools let you see that run as the user does, and give you a browser page of your own. \
@@ -30,9 +30,22 @@ When the user says \"this\", \"here\", \"that error\" or the like without saying
 they most likely mean what's on their screen: look with `viewing` first, \
 then `terminal` or `page` for the tab it names. \
 `run` gives the run's branch, stack, pull request and tabs. \
-Look only when it helps with what the user asked. \
-When you find work that belongs on a branch of its own, such as a bug beside the one you're fixing \
-or a follow-up, `start_run` starts a run for it, with a prompt for its agent. \
+Look only when it helps with what the user asked.\n\n\
+Each line of work gets a run of its own, so the user can try, review and land each one apart. \
+Work that would make its own branch and pull request is a new line of work: a follow-up, \
+a bug beside the one you're fixing, a fix a pasted report proposes, a change asked for after the current one. \
+Read and diagnose it in your run, to write the new run's prompt well; then `start_run` is your first change for it, \
+and the new run makes the edits. \
+Words such as \"here\", \"now\", \"in this repo\" or \"fix this\" say what to work on and how soon, \
+never which run: only work that continues your run's own branch stays in it. \
+A run on the default branch, such as one in the main checkout, has no line of work of its own: \
+everything it would change goes through `start_run`, and its checkout stays on the default branch. \
+A stack is the exception: one run holds the whole stack, its worktree walking the stack's branches. \
+The next pull request in your stack stays in your run, on a branch added to the stack; \
+work that doesn't depend on the stack gets a new run. \
+When the user may truly mean your run, ask. \
+Reach other worktrees with `git -C <path>` and absolute paths, even for one command: \
+a `cd` can move your run there, as Claude Code's `CwdChanged` hook does.\n\n\
 `runs` lists your workspace's runs; once a run's work is merged and the user agrees it's done, \
 `close_run` closes it, and can remove its worktree and delete its branch. \
 The browser tools work in your own page, or with `tab` in a page of the user's they handed to you \
@@ -91,7 +104,7 @@ fn tools() -> Value {
         },
         {
             "name": "start_run",
-            "description": "Starts another run in your workspace, for work that belongs on a branch of its own, such as a bug beside the one you're fixing or a follow-up, with its own agent, which begins with `prompt`. Ridgerunner opens that prompt with a line of its own, naming your run as the one that started it, not the user, and giving `why`, so the new agent and the user reading its terminal know where the run came from. It works in a new worktree on a new branch (`branch`, from `from`), in a new worktree on a branch that exists (`existing_branch`, a local branch or a remote's such as `origin/fix`, which gets a local branch tracking it), or in a worktree that exists and no run has open (`worktree`): give one of the three. A branch that exists and is in a stack on GitHub brings the whole stack, which the new run can move along: for a stacked pull request, give its branch as `existing_branch` (`gh pr view <number> --json headRefName` names it). The run appears in the workspace's run strip without taking the user's screen. The new agent has none of your conversation, so the prompt has to stand alone: what to do, where, and what you found; who started the run is Ridgerunner's line, not yours to write. Answers once the run has started, with its branch and folder. The run is named after the branch it starts on, and keeps that name as its branch changes.",
+            "description": "Starts another run in your workspace, for a line of work of its own, with its own agent, which begins with `prompt`. Ridgerunner opens that prompt with a line of its own, naming your run as the one that started it, not the user, and giving `why`, so the new agent and the user reading its terminal know where the run came from. It works in a new worktree on a new branch (`branch`, from `from`), in a new worktree on a branch that exists (`existing_branch`, a local branch or a remote's such as `origin/fix`, which gets a local branch tracking it), or in a worktree that exists and no run has open (`worktree`): give one of the three. A branch that exists and is in a stack on GitHub brings the whole stack, which the new run can move along: for a stacked pull request, give its branch as `existing_branch` (`gh pr view <number> --json headRefName` names it). The run appears in the workspace's run strip without taking the user's screen. The new agent has none of your conversation, so the prompt has to stand alone: what to do, where, and what you found; who started the run is Ridgerunner's line, not yours to write. Answers once the run has started, with its branch and folder. The run is named after the branch it starts on, and keeps that name as its branch changes.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -326,5 +339,24 @@ mod tests {
         let result = answer(&call, None, socket).unwrap();
         assert_eq!(result["isError"], true);
         assert!(answer(&json!({"id": 4, "method": "nope"}), None, socket).is_err());
+    }
+
+    #[test]
+    fn its_instructions_say_when_to_start_a_run() {
+        let init = json!({"jsonrpc": "2.0", "id": 1, "method": "initialize",
+            "params": {"protocolVersion": "2025-06-18", "capabilities": {}}});
+        let result = answer(&init, None, std::path::Path::new("/nonexistent")).unwrap();
+        let instructions = result["instructions"].as_str().unwrap();
+        for part in [
+            "Each line of work gets a run of its own",
+            "its own branch and pull request",
+            "`start_run` is your first change",
+            "never which run",
+            "A run on the default branch",
+            "A stack is the exception",
+            "`git -C <path>`",
+        ] {
+            assert!(instructions.contains(part), "no {part:?} in {instructions}");
+        }
     }
 }
