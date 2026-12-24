@@ -48,7 +48,7 @@ pub fn context_item(
     id: &'static str,
     icon: &'static str,
     label: &'static str,
-    key: Option<&'static str>,
+    key: Option<String>,
 ) -> Stateful<Div> {
     menu_row(t, id, icon, None, label, key)
 }
@@ -77,7 +77,7 @@ fn menu_row(
     icon: &'static str,
     tint: Option<Hsla>,
     label: &'static str,
-    key: Option<&'static str>,
+    key: Option<String>,
 ) -> Stateful<Div> {
     let bright = t.bright;
     // An svg takes no color from its parent, so it follows the row's hover

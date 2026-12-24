@@ -1,11 +1,15 @@
-//! The settings dialog: one card in two tabs, opened with Ctrl+, or the gear
-//! in the title bar. A change applies at once and is saved with the state.
+//! The settings dialog: one card in three tabs, opened with Ctrl+, or the
+//! gear in the title bar. A change applies at once and is saved with the
+//! state.
 //!
 //! General holds the settings that are a choice or a box to tick; Themes
 //! holds the twelve themes in a grid, dark beside light, each drawn as a
 //! small window in its own colors. The app follows the system's light or
-//! dark until a theme is clicked, and again after Reset. Both tabs are the
+//! dark until a theme is clicked, and again after Reset. Shortcuts lists
+//! every keyboard shortcut, whose keys change from a click. The tabs are the
 //! same size, so switching doesn't move the dialog.
+
+mod shortcuts;
 
 use super::*;
 use crate::state::{AgentRuns, Appearance, SCROLLBACKS};
@@ -44,6 +48,7 @@ const AGENT_RUNS_ALL: [AgentRuns; 3] = [AgentRuns::Off, AgentRuns::Start, AgentR
 enum Tab {
     General,
     Themes,
+    Shortcuts,
 }
 
 /// What the keys are on: a setting's row, a theme's cell, or Reset.
@@ -52,6 +57,8 @@ enum Pick {
     Setting(usize),
     Theme(usize),
     Reset,
+    /// A shortcut's row, by its place in the table.
+    Shortcut(usize),
 }
 
 /// The open dialog.
@@ -63,6 +70,10 @@ pub(super) struct Settings {
     /// The keys have moved since the last click: only then is what they're
     /// on marked, so a click leaves nothing that looks selected.
     keys: bool,
+    /// The shortcuts' list, kept scrolled to the picked row.
+    shortcut_scroll: ScrollHandle,
+    /// A shortcut's new keys being recorded.
+    recording: Option<shortcuts::Recording>,
 }
 
 /// A cell's pair and whether it's the dark one.
@@ -87,6 +98,8 @@ impl Root {
             pick: Pick::Setting(GENERAL[0]),
             scroll: ScrollHandle::new(),
             keys: false,
+            shortcut_scroll: ScrollHandle::new(),
+            recording: None,
         });
         cx.notify();
     }
@@ -96,12 +109,17 @@ impl Root {
             return;
         };
         settings.tab = tab;
+        settings.recording = None;
         settings.pick = match tab {
             Tab::General => Pick::Setting(GENERAL[0]),
             Tab::Themes => {
                 let at = cell_of(&Theme::get(cx));
                 settings.scroll.scroll_to_item(at / 2);
                 Pick::Theme(at)
+            }
+            Tab::Shortcuts => {
+                settings.shortcut_scroll.scroll_to_item(0);
+                Pick::Shortcut(0)
             }
         };
         cx.notify();
@@ -218,6 +236,11 @@ impl Root {
             return;
         };
         settings.keys = true;
+        if settings.recording.is_some() {
+            self.recording_key(ev, window, cx);
+            cx.notify();
+            return;
+        }
         let (tab, pick) = (settings.tab, settings.pick);
         let key = ev.keystroke.key.as_str();
         match key {
@@ -228,7 +251,8 @@ impl Root {
             "tab" => {
                 let other = match tab {
                     Tab::General => Tab::Themes,
-                    Tab::Themes => Tab::General,
+                    Tab::Themes => Tab::Shortcuts,
+                    Tab::Shortcuts => Tab::General,
                 };
                 self.settings_tab(other, cx);
             }
@@ -259,7 +283,18 @@ impl Root {
                     "space" | "enter" => self.pick_theme(at, window, cx),
                     _ => {}
                 },
-                (Tab::General, _) | (Tab::Themes, Pick::Setting(_)) => {}
+                (Tab::Shortcuts, Pick::Shortcut(at)) => {
+                    let n = crate::shortcuts::TABLE.len();
+                    match key {
+                        "up" => self.move_pick(Pick::Shortcut((at + n - 1) % n)),
+                        "down" => self.move_pick(Pick::Shortcut((at + 1) % n)),
+                        "space" | "enter" => self.start_recording(at, window, cx),
+                        _ => {}
+                    }
+                }
+                (Tab::General, _)
+                | (Tab::Themes, Pick::Setting(_) | Pick::Shortcut(_))
+                | (Tab::Shortcuts, _) => {}
             },
         }
         cx.notify();
@@ -276,8 +311,13 @@ impl Root {
     fn move_pick(&mut self, pick: Pick) {
         if let Some(settings) = &mut self.settings {
             settings.pick = pick;
-            if let Pick::Theme(at) = pick {
-                settings.scroll.scroll_to_item(at / 2);
+            match pick {
+                Pick::Theme(at) => settings.scroll.scroll_to_item(at / 2),
+                Pick::Shortcut(at) => {
+                    let row = shortcuts::list_child(at);
+                    settings.shortcut_scroll.scroll_to_item(row);
+                }
+                _ => {}
             }
         }
     }
@@ -313,10 +353,12 @@ impl Root {
             .border_b_1()
             .border_color(t.border)
             .child(tab_button(Tab::General, "General", cx))
-            .child(tab_button(Tab::Themes, "Themes", cx));
+            .child(tab_button(Tab::Themes, "Themes", cx))
+            .child(tab_button(Tab::Shortcuts, "Shortcuts", cx));
         let page = match settings.tab {
             Tab::General => self.general_page(&t, settings.pick, cx),
             Tab::Themes => self.themes_page(&t, settings, cx),
+            Tab::Shortcuts => self.shortcuts_page(&t, settings, cx),
         };
         // One height for both tabs, so switching doesn't move the dialog: as
         // much of the window as the rest of it leaves, up to the whole grid.
@@ -327,6 +369,7 @@ impl Root {
         let hint = match settings.tab {
             Tab::General => "↑↓ moves · ←→ or Space changes · Tab switches tabs · Esc closes",
             Tab::Themes => "Arrows move · Space or Enter uses one · Tab switches tabs · Esc closes",
+            Tab::Shortcuts => shortcuts::hint(settings.recording.as_ref()),
         };
         let card = dialog_card(&t, 680.)
             .text_size(px(13.))

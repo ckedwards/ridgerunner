@@ -16,37 +16,22 @@ use crate::theme::Theme;
 use browser::{Engine, PageEvent, PageView};
 use futures::future::{Either, select};
 use gpui::{
-    AnyWindowHandle, App, Context, Entity, FocusHandle, Focusable, KeyBinding, ScrollHandle,
+    AnyWindowHandle, App, Context, Entity, FocusHandle, Focusable, ScrollHandle,
     UniformListScrollHandle, Window, actions, div, prelude::*, px, uniform_list,
 };
 use gpui_kit::component::highlighter::SyntaxHighlighter;
 use gpui_kit::component::input::{
     Editor, EditorState, GutterColumn, GutterDecoration, GutterDecorationCollection, InputEvent,
-    InputHitArea, Position, ReplaceAll, ReplaceNext, Rope, RopeExt, TabSize,
+    InputHitArea, Position, Rope, RopeExt, TabSize,
 };
 use gpui_kit::component::scroll::Scrollbar;
 use proto::{FileText, WriteRefused};
 use std::sync::Arc;
 use std::time::Duration;
 
+// Bound to its keys, and the find bar's replace buttons to theirs, from the
+// shortcuts' table, in `crate::shortcuts`.
 actions!(file, [Save]);
-
-/// Cmd+S on macOS, Ctrl+S elsewhere: GPUI 0.3.0 has no `secondary-`.
-const SAVE: &str = if cfg!(target_os = "macos") {
-    "cmd-s"
-} else {
-    "ctrl-s"
-};
-
-/// Save, and the find bar's replace buttons, which have no keys of their
-/// own, as the second spike found.
-pub fn bind_keys(cx: &mut App) {
-    cx.bind_keys([
-        KeyBinding::new(SAVE, Save, Some("FileView")),
-        KeyBinding::new("ctrl-shift-enter", ReplaceNext, Some("FileView")),
-        KeyBinding::new("ctrl-alt-enter", ReplaceAll, Some("FileView")),
-    ]);
-}
 
 /// The browser's engine, which rendered markdown is a page in: the window
 /// sets it, for the files tab's editors.

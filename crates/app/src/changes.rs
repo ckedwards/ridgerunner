@@ -9,6 +9,7 @@ use crate::clipped::{self, Clipped};
 use crate::file::{FileView, PageEngine};
 use crate::host::Host;
 use crate::menu::{context_item, context_menu, icon};
+use crate::shortcuts::{Id, Keys, Place as KeyPlace};
 use crate::split::{self, OpenEdge, Sizes, TreeEdge};
 use crate::state;
 use crate::theme::Theme;
@@ -759,24 +760,26 @@ impl ChangesView {
     }
 
     fn key(&mut self, ev: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
-        let m = ev.keystroke.modifiers;
         // The tree's keys, not those typed in a file's editor.
-        if m.control || m.alt || m.platform || !self.focus.is_focused(window) {
+        if !self.focus.is_focused(window) {
             return;
         }
-        if ev.keystroke.key == "escape" && self.menu.take().is_some() {
+        let m = ev.keystroke.modifiers;
+        let plain = !m.control && !m.alt && !m.shift && !m.platform;
+        if plain && ev.keystroke.key == "escape" && self.menu.take().is_some() {
             cx.notify();
             cx.stop_propagation();
             return;
         }
-        match ev.keystroke.key.as_str() {
-            "1" => self.set_mode(Mode::Unstaged, cx),
-            "2" => self.set_mode(Mode::Uncommitted, cx),
-            "3" => self.set_mode(Mode::Branch, cx),
-            "c" => self.toggle_changed_only(cx),
-            "up" | "k" => self.step(false, cx),
-            "down" | "j" => self.step(true, cx),
-            "f5" => self.look(cx),
+        let keys = cx.global::<Keys>();
+        match keys.find(KeyPlace::FilesTab, &ev.keystroke) {
+            Some(Id::Unstaged) => self.set_mode(Mode::Unstaged, cx),
+            Some(Id::Uncommitted) => self.set_mode(Mode::Uncommitted, cx),
+            Some(Id::Branch) => self.set_mode(Mode::Branch, cx),
+            Some(Id::ChangedOnly) => self.toggle_changed_only(cx),
+            Some(Id::PreviousFile) => self.step(false, cx),
+            Some(Id::NextFile) => self.step(true, cx),
+            Some(Id::Refresh) => self.look(cx),
             _ => return,
         }
         cx.stop_propagation();

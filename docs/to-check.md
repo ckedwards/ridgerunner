@@ -71,6 +71,35 @@ Opened by a test hack; the keys and clicks are untried.
 - [ ] **Scrollback:** a new shell after a change keeps that many lines.
 - [ ] **New containers get:** the new-run dialog's second page starts from them.
 
+## Shortcuts in Settings
+
+Tests covered the table, overrides, conflicts, the terminal warning, saving them and Save's
+binding following its keys; the page itself wasn't seen, and no key was recorded by hand.
+
+- [ ] **The tab:** Tab from Themes reaches Shortcuts; every shortcut is listed under its place,
+      with its keys, and the list scrolls with its scrollbar; the dialog keeps its size.
+- [ ] **Recording:** a click on a shortcut's keys, or Enter on its row, shows "Press the new
+      keys…"; the next key press becomes its keys at once, and they work: try New shell on
+      Ctrl+Alt+T. Esc cancels and leaves the keys as they were. Ctrl+S, Ctrl+Shift+Enter and
+      the like are recorded even with a file open behind the dialog, not acted on.
+- [ ] **A swap after a conflict:** giving New shell Ctrl+Shift+B says it's New page's and asks;
+      Enter or Swap gives New shell Ctrl+Shift+B and New page Ctrl+Shift+T, and both work;
+      Esc or Cancel changes nothing.
+- [ ] **The terminal warning:** giving a shortcut Ctrl+R says a terminal won't get it and asks;
+      once used, Ctrl+R in a shell no longer searches its history.
+- [ ] **A reset:** Reset beside a changed shortcut puts back its keys and hides; Reset all puts
+      back every one and hides.
+- [ ] **After a restart:** a changed shortcut keeps its keys, Save's among them, in a file; the
+      state file has only the changed ones under `shortcuts`.
+- [ ] **Menus and tooltips** follow: the "+" menu, a tab's menu, the page bar's buttons and its
+      ⋯ menu show the new keys.
+- [ ] **A page's Back, Forward and Reload keys** (Alt+←, Alt+→, F5, Ctrl+Shift+R) still work
+      in a page, now caught by its tab, and not while typing in its address or find field.
+- [ ] **A terminal's copy and paste** on Ctrl+Shift+C and Ctrl+Shift+V still work, and follow
+      a change.
+- [ ] **Moving the tab** left and right are listed under Everywhere on Ctrl+Alt+PageUp and
+      Ctrl+Alt+PageDown; after a change, the new keys move the tab shown and the old ones don't.
+
 ## Restoring after a restart
 
 - [ ] **A real reboot:** after a conversation with an agent, restart the machine and open the

@@ -1452,20 +1452,9 @@ impl PageView {
             self.prompt_outcome(outcome, cx);
             return cx.stop_propagation();
         }
+        // Back, forward and reload are the app's shortcuts, caught by the
+        // page's tab before they get here.
         let m = &keystroke.modifiers;
-        // Back, forward and reload, as browsers have them.
-        match (keystroke.key.as_str(), m.alt, m.control) {
-            ("left", true, false) => {
-                return self.send(Message::new(ToHost::Traverse, self.id).i32(-1));
-            }
-            ("right", true, false) => {
-                return self.send(Message::new(ToHost::Traverse, self.id).i32(1));
-            }
-            ("f5", false, false) if m.shift => return self.reload_without_cache(),
-            ("f5", false, false) => return self.reload(),
-            ("r", false, true) if m.shift => return self.reload_without_cache(),
-            _ => {}
-        }
         self.check_scroll_soon(cx);
         let (code, character) = keys::code(keystroke);
         // A chord types nothing (Ctrl+A selects all).

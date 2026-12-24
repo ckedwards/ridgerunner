@@ -19,6 +19,7 @@ mod markdown;
 mod memory;
 mod menu;
 mod page_tab;
+mod shortcuts;
 mod split;
 mod state;
 mod status;
@@ -122,11 +123,12 @@ fn main() {
         });
 }
 
-/// The app's key bindings, after the editor crate's, which they override.
+/// The app's key bindings, after the editor crate's, which they override,
+/// on the shortcuts' defaults until the window applies those saved.
 fn bind_keys(cx: &mut App) {
-    file::bind_keys(cx);
     term::bind_keys(cx);
     browser::bind_keys(cx);
+    shortcuts::apply(shortcuts::Keys::default(), cx);
 }
 
 #[cfg(test)]

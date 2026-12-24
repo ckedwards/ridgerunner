@@ -7,6 +7,7 @@ use crate::split::Sizes;
 use crate::theme::Pair;
 use crate::workspace::{Credentials, RunName};
 use serde::{Deserialize, Deserializer, Serialize, Serializer, de::DeserializeOwned};
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 /// `workspaces` and the fields that say what a workspace or a run is have no
@@ -58,6 +59,10 @@ pub struct State {
     /// question is answered.
     #[serde(default)]
     pub default_agent: Option<crate::workspace::AgentKind>,
+    /// Keyboard shortcuts changed in Settings, by the shortcut's id, each
+    /// with its keys in GPUI's spelling; the rest are on their defaults.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub shortcuts: BTreeMap<String, Vec<String>>,
 }
 
 fn new_app_id() -> String {
@@ -93,6 +98,7 @@ impl Default for State {
             sizes: Sizes::default(),
             agent: AgentPane::Sidebar,
             default_agent: None,
+            shortcuts: BTreeMap::new(),
         }
     }
 }
@@ -608,6 +614,19 @@ mod tests {
         assert_eq!(serde_json::from_str::<SavedTab>(&json).unwrap(), tab);
         let plain = serde_json::to_string(&SavedKind::Agent(SavedPage::at("about:blank"))).unwrap();
         assert_eq!(plain, r#"{"agent":{"url":"about:blank"}}"#);
+    }
+
+    #[test]
+    fn changed_shortcuts_come_back_and_none_are_written_until_one_is() {
+        let mut state = State::default();
+        let json = serde_json::to_string(&state).unwrap();
+        assert!(!json.contains("shortcuts"), "{json}");
+        state
+            .shortcuts
+            .insert("next-run".into(), vec!["ctrl-alt-pagedown".into()]);
+        let json = serde_json::to_string(&state).unwrap();
+        let back: State = serde_json::from_str(&json).unwrap();
+        assert_eq!(back.shortcuts, state.shortcuts);
     }
 
     #[test]

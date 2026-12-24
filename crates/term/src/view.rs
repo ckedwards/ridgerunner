@@ -698,27 +698,25 @@ impl TerminalView {
     fn key_down(&mut self, ev: &KeyDownEvent, _window: &mut Window, cx: &mut Context<Self>) {
         let ks = &ev.keystroke;
         let m = ks.modifiers;
-        // Copy and paste, as Linux terminals bind them.
-        if m.control && m.shift && !m.alt && !m.platform {
-            match ks.key.as_str() {
-                "c" => {
-                    if let Some(text) = self.selection_text() {
-                        cx.write_to_clipboard(ClipboardItem::new_string(text));
-                    }
-                    self.swallowed = Some(ks.key.clone());
-                    cx.stop_propagation();
-                    return;
+        // Copy and paste, on the app's keys for them.
+        match crate::ClipboardKeys::find(cx, ks) {
+            Some(crate::Clipboard::Copy) => {
+                if let Some(text) = self.selection_text() {
+                    cx.write_to_clipboard(ClipboardItem::new_string(text));
                 }
-                "v" => {
-                    if let Some(text) = cx.read_from_clipboard().and_then(|c| c.text()) {
-                        self.paste(&text, cx);
-                    }
-                    self.swallowed = Some(ks.key.clone());
-                    cx.stop_propagation();
-                    return;
-                }
-                _ => {}
+                self.swallowed = Some(ks.key.clone());
+                cx.stop_propagation();
+                return;
             }
+            Some(crate::Clipboard::Paste) => {
+                if let Some(text) = cx.read_from_clipboard().and_then(|c| c.text()) {
+                    self.paste(&text, cx);
+                }
+                self.swallowed = Some(ks.key.clone());
+                cx.stop_propagation();
+                return;
+            }
+            None => {}
         }
         // While the input method composes, the keys are its own.
         if self.marked.is_some() {

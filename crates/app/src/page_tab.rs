@@ -6,11 +6,13 @@
 //! and asks for changes.
 
 use crate::field;
+use crate::shortcuts::{Id, Keys, Place as KeyPlace};
 use crate::theme::Theme;
 use browser::{PageEvent, PageView};
 use gpui::{
     AnyElement, App, ClipboardItem, Context, Div, Entity, FocusHandle, Focusable, Hsla,
-    KeyDownEvent, MouseButton, Stateful, Subscription, Window, div, img, prelude::*, px, svg,
+    KeyDownEvent, MouseButton, SharedString, Stateful, Subscription, Window, div, img, prelude::*,
+    px, svg,
 };
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::tooltip::Tooltip;
@@ -206,45 +208,44 @@ impl PageTab {
         let m = k.modifiers;
         let in_address = self.address.read(cx).focus_handle(cx).is_focused(window);
         let in_find = self.find.read(cx).focus_handle(cx).is_focused(window);
-        let handled = match (k.key.as_str(), m.control, m.alt) {
-            ("escape", false, false) if in_find => {
+        let plain = !m.control && !m.alt && !m.shift && !m.platform;
+        // A field's or the menu's own Esc.
+        if k.key == "escape" && plain {
+            let handled = if in_find {
                 self.close_find(window, cx);
                 true
-            }
-            ("f", true, false) if !m.shift => {
-                self.open_find(window, cx);
-                true
-            }
-            ("escape", false, false) if in_address => {
+            } else if in_address {
                 self.drop_address(window, cx);
                 true
-            }
-            ("escape", false, false) if self.menu.is_some() => {
-                self.menu = None;
+            } else if self.menu.take().is_some() {
                 cx.notify();
                 true
+            } else {
+                false
+            };
+            if handled {
+                cx.stop_propagation();
             }
-            ("l", true, false) if !m.shift => {
-                self.edit_address(window, cx);
-                true
-            }
-            ("=" | "+", true, false) => {
-                self.page.update(cx, |p, cx| p.step_zoom(1, cx));
-                true
-            }
-            ("-", true, false) => {
-                self.page.update(cx, |p, cx| p.step_zoom(-1, cx));
-                true
-            }
-            ("0", true, false) => {
-                self.page.update(cx, |p, cx| p.set_zoom(1., cx));
-                true
-            }
-            _ => false,
-        };
-        if handled {
-            cx.stop_propagation();
+            return;
         }
+        let Some(id) = cx.global::<Keys>().find(KeyPlace::Page, k) else {
+            return;
+        };
+        // In a field, its own arrows and keys win over the page's.
+        let in_page = !in_address && !in_find;
+        match id {
+            Id::Find => self.open_find(window, cx),
+            Id::EditAddress => self.edit_address(window, cx),
+            Id::ZoomIn => self.page.update(cx, |p, cx| p.step_zoom(1, cx)),
+            Id::ZoomOut => self.page.update(cx, |p, cx| p.step_zoom(-1, cx)),
+            Id::ZoomReset => self.page.update(cx, |p, cx| p.set_zoom(1., cx)),
+            Id::Back if in_page => self.page.read(cx).back(),
+            Id::Forward if in_page => self.page.read(cx).forward(),
+            Id::Reload if in_page => self.page.read(cx).reload(),
+            Id::ReloadWithoutCache if in_page => self.page.read(cx).reload_without_cache(),
+            _ => return,
+        }
+        cx.stop_propagation();
     }
 
     fn toggle_menu(&mut self, menu: Menu, window: &mut Window, cx: &mut Context<Self>) {
@@ -290,6 +291,9 @@ impl PageTab {
         let handed = page.agent_may_use();
         let forced = page.forced_size();
         let focused = self.address.read(cx).focus_handle(cx).is_focused(window);
+        let keys = cx.global::<Keys>().clone();
+        let reset_tip =
+            SharedString::from(format!("Reset the zoom  {}", keys.label(Id::ZoomReset)));
         let address = div()
             .flex_1()
             .min_w_0()
@@ -331,7 +335,7 @@ impl PageTab {
                     t,
                     "page-back",
                     "icons/chevron-left.svg",
-                    "Back  Alt+←",
+                    format!("Back  {}", keys.label(Id::Back)),
                     back,
                 )
                 .on_click(cx.listener(|this, _, _, cx| this.page.read(cx).back())),
@@ -341,7 +345,7 @@ impl PageTab {
                     t,
                     "page-forward",
                     "icons/chevron-right.svg",
-                    "Forward  Alt+→",
+                    format!("Forward  {}", keys.label(Id::Forward)),
                     forward,
                 )
                 .on_click(cx.listener(|this, _, _, cx| this.page.read(cx).forward())),
@@ -354,7 +358,7 @@ impl PageTab {
                     t,
                     "page-reload",
                     "icons/rotate-cw.svg",
-                    "Reload  F5 · Shift: skip the cache",
+                    format!("Reload  {} · Shift: skip the cache", keys.label(Id::Reload)),
                     true,
                 )
                 .on_click(cx.listener(|this, event: &gpui::ClickEvent, _, cx| {
@@ -370,8 +374,8 @@ impl PageTab {
             .when(zoom != 1., |bar| {
                 bar.child(
                     chip(t, "page-zoom", format!("{}%", (zoom * 100.).round()))
-                        .tooltip(|window, cx| {
-                            Tooltip::new("Reset the zoom  Ctrl+0").build(window, cx)
+                        .tooltip(move |window, cx| {
+                            Tooltip::new(reset_tip.clone()).build(window, cx)
                         })
                         .on_click(cx.listener(|this, _, _, cx| {
                             this.page.update(cx, |p, cx| p.set_zoom(1., cx))
@@ -651,7 +655,8 @@ impl PageTab {
             return Some(self.render_size_menu(t, cx));
         }
         let zoom = self.page.read(cx).zoom();
-        let item = |id: &'static str, label: &'static str, key: Option<&'static str>| {
+        let keys = cx.global::<Keys>().clone();
+        let item = |id: &'static str, label: &'static str, key: Option<String>| {
             div()
                 .id(id)
                 .flex()
@@ -684,7 +689,7 @@ impl PageTab {
                             t,
                             "page-zoom-out",
                             "icons/minus.svg",
-                            "Zoom out  Ctrl+-",
+                            format!("Zoom out  {}", keys.label(Id::ZoomOut)),
                             true,
                         )
                         .on_click(cx.listener(|this, _, _, cx| {
@@ -699,17 +704,23 @@ impl PageTab {
                             .child(format!("{}%", (zoom * 100.).round())),
                     )
                     .child(
-                        button(t, "page-zoom-in", "icons/plus.svg", "Zoom in  Ctrl+=", true)
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.page.update(cx, |p, cx| p.step_zoom(1, cx))
-                            })),
+                        button(
+                            t,
+                            "page-zoom-in",
+                            "icons/plus.svg",
+                            format!("Zoom in  {}", keys.label(Id::ZoomIn)),
+                            true,
+                        )
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.page.update(cx, |p, cx| p.step_zoom(1, cx))
+                        })),
                     ),
             );
         let menu = self
             .menu_box(t, 6., cx)
             .w(px(270.))
             .child(
-                item("page-find", "Find in page", Some("Ctrl+F"))
+                item("page-find", "Find in page", Some(keys.label(Id::Find)))
                     .on_click(cx.listener(|this, _, window, cx| this.open_find(window, cx))),
             )
             .child(zoom_row)
@@ -718,7 +729,7 @@ impl PageTab {
                 item(
                     "page-hard-reload",
                     "Reload, skipping the cache",
-                    Some("Ctrl+Shift+R"),
+                    Some(keys.label(Id::ReloadWithoutCache)),
                 )
                 .on_click(cx.listener(|this, _, _, cx| {
                     this.menu = None;
@@ -803,9 +814,10 @@ fn button(
     t: &Theme,
     id: &'static str,
     path: &'static str,
-    tip: &'static str,
+    tip: impl Into<SharedString>,
     enabled: bool,
 ) -> Stateful<Div> {
+    let tip = tip.into();
     div()
         .id(id)
         .w(px(28.))
@@ -819,7 +831,7 @@ fn button(
         .when(enabled, |b| {
             b.cursor_pointer()
                 .hover(|s| s.bg(t.hover))
-                .tooltip(move |window, cx| Tooltip::new(tip).build(window, cx))
+                .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
         })
 }
 
