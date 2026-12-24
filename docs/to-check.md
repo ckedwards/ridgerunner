@@ -90,18 +90,18 @@ Opened by a test hack; the keys and clicks are untried.
 ## After an update
 
 Tested by `ridged`'s and the host's tests, with servers of two builds in one process; the app's
-bars and buttons are untried. The first update onto this build is still the old way, as the
+bar and its button are untried. The first update onto this build is still the old way, as the
 server before it has no `ridged-<build>.ctl`: stop that one by hand once.
 
-- [ ] **Restart here:** update the installed app (`scripts/install-from-source.sh`, then
+- [ ] **The old screen:** update the installed app (`scripts/install-from-source.sh`, then
       reopen it) with an agent working in a run and a shell running something. The run doesn't
-      start a second agent: its pane shows the old screen, read only and moving along, under
-      "Still running in another version of Ridgerunner, read only here: working", and its dot
-      follows the old agent, with the done sound when it finishes off screen. Restart here
-      resumes the conversation, with no "Claude was interrupted" when it had finished its turn.
-- [ ] **A shell tab** in such a run shows its old screen the same way, and Restart here gives a
-      new shell, the old one's program ended.
-- [ ] **Restart all** across the window restarts every such run, and the bar goes.
+      start a second agent: its pane shows the old screen, read only and moving along, with no
+      bar over it, its header saying "Working", and its dot follows the old agent, with the
+      done sound when it finishes off screen. A shell tab in it shows its old screen the same
+      way. The only word of it is the bar across the window.
+- [ ] **Restart all** across the window restarts every such run, and the bar goes: the agent
+      resumes its conversation, with no "Claude was interrupted" when it had finished its turn,
+      and each shell starts afresh, the old one's program ended.
 - [ ] **Closing a run** still in the old server ends its sessions there (`pgrep -fa claude`
       shows no copy left for it).
 - [ ] **No old server left:** once every run is restarted or closed, no old `ridged-* serve` is
