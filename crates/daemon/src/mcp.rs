@@ -99,9 +99,10 @@ fn tools() -> Value {
                     "from": {"type": "string", "description": "With `branch`: the branch to start it from, your run's branch if not given."},
                     "existing_branch": {"type": "string", "description": "A branch that exists and is in no worktree: a local one, or a remote's as fetched, such as `origin/fix`."},
                     "worktree": {"type": "string", "description": "The full path of a worktree of your workspace's repository that no run has open, as `git worktree list` gives it."},
-                    "prompt": {"type": "string", "description": "The new run's agent's first message."}
+                    "prompt": {"type": "string", "description": "The new run's agent's first message. Ridgerunner opens it with a line of its own, naming your run as the one that started it, not the user, and giving `why`: don't write who started it yourself."},
+                    "why": {"type": "string", "description": "One sentence on what you were doing and why this work goes in a run of its own, such as what the user asked for or what you found. The new run's agent is told it, and the user reads it in that run's terminal."}
                 },
-                "required": ["prompt"]
+                "required": ["prompt", "why"]
             }
         },
         {

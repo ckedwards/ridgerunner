@@ -1,7 +1,8 @@
 //! The agent's `start_run`: a run in its workspace, in a new worktree on a
 //! new branch or on one that exists, or in a worktree that exists, its agent
 //! given a first prompt, made as the new-run dialog makes one but left
-//! unshown.
+//! unshown. The prompt opens with the run that asked and why, so the new
+//! agent, and the user reading its terminal, know an agent started it.
 
 use super::*;
 use crate::link::Hop;
@@ -14,6 +15,18 @@ use serde_json::Value;
 struct Wanted {
     on: On,
     prompt: String,
+    /// Why the calling agent split this work out, for the opening line.
+    why: String,
+}
+
+/// The run that called `start_run`, as `runs` names it.
+struct Caller {
+    /// Its name in the run strip.
+    name: String,
+    /// Its branch now, when known.
+    branch: Option<String>,
+    /// Its pull request's number, when known.
+    pull_request: Option<u64>,
 }
 
 /// Where the new run works.
@@ -58,6 +71,13 @@ impl Root {
         };
         let ws = &self.workspaces[w];
         let ws_host = ws.host.read(cx);
+        let run = &ws.runs[r];
+        let caller = Caller {
+            name: ws.run_name(run),
+            branch: ws_host.branch(&run.path).map(String::from),
+            pull_request: stack::shown_pull_request(ws, &run.path, cx).map(|pr| pr.number),
+        };
+        let prompt = opening(&caller, &wanted.why, &wanted.prompt);
         if plain_container(&ws_host.target) {
             return refuse(
                 cx,
@@ -84,7 +104,7 @@ impl Root {
             On::Branch(branch) => (branch, None),
             On::Worktree(folder) => {
                 let start = Start {
-                    prompt: Some(wanted.prompt),
+                    prompt: Some(prompt),
                     agent: ws.runs[r].kind,
                     quiet: true,
                     branch: None,
@@ -98,7 +118,7 @@ impl Root {
         // A new branch names the run; a branch that exists may be a
         // remote's, so the run is named after the local one, once known.
         let start = Start {
-            prompt: Some(wanted.prompt),
+            prompt: Some(prompt),
             agent: ws.runs[r].kind,
             quiet: true,
             branch: from.is_some().then(|| branch.clone()),
@@ -262,7 +282,7 @@ impl Root {
 }
 
 /// The arguments of a `start_run` call, checked: one of `branch`,
-/// `existing_branch` and `worktree`, and a prompt.
+/// `existing_branch` and `worktree`, a prompt and why.
 fn wanted(arguments: &str) -> Result<Wanted, String> {
     let arguments: Value = serde_json::from_str(arguments).unwrap_or_default();
     let text = |key: &str| {
@@ -313,10 +333,38 @@ fn wanted(arguments: &str) -> Result<Wanted, String> {
         "`prompt` is missing: the new run's agent's first message, \
          which has to stand alone, as it has none of your conversation.",
     )?;
+    let why = text("why").ok_or(
+        "`why` is missing: a sentence on what you were doing and why this work goes in a run \
+         of its own. The new run's agent is told it, with your run's name, so it and the user \
+         know an agent started the run, and why.",
+    )?;
     Ok(Wanted {
         on,
         prompt: prompt.into(),
+        why: why.into(),
     })
+}
+
+/// The new agent's first message: who started its run, the agent in the
+/// calling run and not the user, and why, then the calling agent's prompt.
+/// Ridgerunner writes who, so it's never left out or wrong.
+fn opening(caller: &Caller, why: &str, prompt: &str) -> String {
+    let mut about = Vec::new();
+    if let Some(branch) = caller.branch.as_ref().filter(|b| **b != caller.name) {
+        about.push(format!("on the branch `{branch}`"));
+    }
+    if let Some(number) = caller.pull_request {
+        about.push(format!("pull request #{number}"));
+    }
+    let about = match about.is_empty() {
+        true => String::new(),
+        false => format!(" ({})", about.join(", ")),
+    };
+    format!(
+        "Started by: the agent in the run `{}`{about}, through `start_run`, not the user. \
+         Why: {why}\n\n{prompt}",
+        caller.name
+    )
 }
 
 /// A name the new-run dialog's field would take, and git won't read as an
@@ -330,7 +378,6 @@ fn plain_container(target: &Target) -> bool {
     matches!(target.hops.last(), Some(Hop::Container { .. }))
 }
 
-/// The answer to a run started: where it is, so the agent can tell the user.
 /// The answer to `start_run`: where the run started, and its `name` when
 /// known, the branch it starts on.
 fn started(workspace: &str, what: &str, folder: &str, name: Option<&str>) -> String {
@@ -356,16 +403,19 @@ mod tests {
     #[test]
     fn start_run_takes_a_branch_a_prompt_and_perhaps_a_base() {
         assert_eq!(
-            wanted(r#"{"branch": " fix/next ", "prompt": "Fix the next bug."}"#),
+            wanted(
+                r#"{"branch": " fix/next ", "prompt": "Fix the next bug.", "why": " Found it. "}"#
+            ),
             Ok(Wanted {
                 on: On::New {
                     branch: "fix/next".into(),
                     from: None,
                 },
                 prompt: "Fix the next bug.".into(),
+                why: "Found it.".into(),
             })
         );
-        let with_base = r#"{"branch": "b", "from": "origin/main", "prompt": "p"}"#;
+        let with_base = r#"{"branch": "b", "from": "origin/main", "prompt": "p", "why": "w"}"#;
         assert_eq!(
             wanted(with_base).unwrap().on,
             On::New {
@@ -374,7 +424,7 @@ mod tests {
             }
         );
         // An empty base is the run's own branch.
-        let empty_base = r#"{"branch": "b", "from": "", "prompt": "p"}"#;
+        let empty_base = r#"{"branch": "b", "from": "", "prompt": "p", "why": "w"}"#;
         assert!(matches!(
             wanted(empty_base).unwrap().on,
             On::New { from: None, .. }
@@ -385,36 +435,90 @@ mod tests {
     fn start_run_takes_a_branch_or_a_worktree_that_exists() {
         let on = |args: &str| wanted(args).unwrap().on;
         assert_eq!(
-            on(r#"{"existing_branch": "origin/fix/a", "prompt": "p"}"#),
+            on(r#"{"existing_branch": "origin/fix/a", "prompt": "p", "why": "w"}"#),
             On::Branch("origin/fix/a".into())
         );
         assert_eq!(
-            on(r#"{"worktree": "/r.worktrees/a/", "prompt": "p"}"#),
+            on(r#"{"worktree": "/r.worktrees/a/", "prompt": "p", "why": "w"}"#),
             On::Worktree("/r.worktrees/a/".into())
         );
         let error = |args: &str| wanted(args).unwrap_err();
-        assert!(error(r#"{"prompt": "p"}"#).contains("Say where the run works"));
-        assert!(error(r#"{"branch": "a", "worktree": "/w", "prompt": "p"}"#).contains("not more"));
-        assert!(error(r#"{"worktree": "w", "prompt": "p"}"#).contains("full path"));
-        assert!(error(r#"{"existing_branch": "-D", "prompt": "p"}"#).contains("can't be a branch"));
-        let from = r#"{"existing_branch": "a", "from": "main", "prompt": "p"}"#;
+        assert!(error(r#"{"prompt": "p", "why": "w"}"#).contains("Say where the run works"));
+        assert!(
+            error(r#"{"branch": "a", "worktree": "/w", "prompt": "p", "why": "w"}"#)
+                .contains("not more")
+        );
+        assert!(error(r#"{"worktree": "w", "prompt": "p", "why": "w"}"#).contains("full path"));
+        assert!(
+            error(r#"{"existing_branch": "-D", "prompt": "p", "why": "w"}"#)
+                .contains("can't be a branch")
+        );
+        let from = r#"{"existing_branch": "a", "from": "main", "prompt": "p", "why": "w"}"#;
         assert!(error(from).contains("only with `branch`"));
     }
 
     #[test]
     fn start_run_refuses_what_it_cant_use() {
         let error = |args: &str| wanted(args).unwrap_err();
-        assert!(error(r#"{"branch": "  ", "prompt": "p"}"#).contains("Say where"));
+        assert!(error(r#"{"branch": "  ", "prompt": "p", "why": "w"}"#).contains("Say where"));
         assert!(error(r#"{"branch": "b"}"#).contains("`prompt` is missing"));
         assert!(error(r#"{"branch": "b", "prompt": " \n"}"#).contains("`prompt` is missing"));
-        assert!(error(r#"{"branch": 3, "prompt": "p"}"#).contains("Say where"));
+        assert!(error(r#"{"branch": 3, "prompt": "p", "why": "w"}"#).contains("Say where"));
         // Nothing git would read as an option, nor what the dialog refuses.
-        assert!(error(r#"{"branch": "-D", "prompt": "p"}"#).contains("can't be a branch"));
-        assert!(error(r#"{"branch": "a b", "prompt": "p"}"#).contains("can't be a branch"));
-        assert!(error(r#"{"branch": "a~1", "prompt": "p"}"#).contains("can't be a branch"));
-        let option_base = r#"{"branch": "b", "from": "--orphan", "prompt": "p"}"#;
+        assert!(
+            error(r#"{"branch": "-D", "prompt": "p", "why": "w"}"#).contains("can't be a branch")
+        );
+        assert!(
+            error(r#"{"branch": "a b", "prompt": "p", "why": "w"}"#).contains("can't be a branch")
+        );
+        assert!(
+            error(r#"{"branch": "a~1", "prompt": "p", "why": "w"}"#).contains("can't be a branch")
+        );
+        let option_base = r#"{"branch": "b", "from": "--orphan", "prompt": "p", "why": "w"}"#;
         assert!(error(option_base).contains("isn't a branch to start from"));
         assert!(error("not json").contains("Say where"));
+        assert!(error(r#"{"branch": "b", "prompt": "p"}"#).contains("`why` is missing"));
+        assert!(
+            error(r#"{"branch": "b", "prompt": "p", "why": " "}"#).contains("`why` is missing")
+        );
+    }
+
+    #[test]
+    fn the_prompt_opens_with_the_run_that_started_it_and_why() {
+        let caller = Caller {
+            name: "fix/flaky".into(),
+            branch: Some("fix/flaky".into()),
+            pull_request: Some(82),
+        };
+        assert_eq!(
+            opening(&caller, "The user asked for it there.", "Do the thing."),
+            "Started by: the agent in the run `fix/flaky` (pull request #82), through \
+             `start_run`, not the user. Why: The user asked for it there.\n\nDo the thing."
+        );
+        // Its branch when it has moved off the one that named it; nothing
+        // in brackets when neither is known.
+        let moved = Caller {
+            branch: Some("fix/next".into()),
+            pull_request: None,
+            ..caller
+        };
+        let moved = opening(&moved, "w", "p");
+        assert!(
+            moved.starts_with(
+                "Started by: the agent in the run `fix/flaky` (on the branch `fix/next`), "
+            ),
+            "{moved}"
+        );
+        let bare = Caller {
+            name: "checkout".into(),
+            branch: None,
+            pull_request: None,
+        };
+        let bare = opening(&bare, "w", "p");
+        assert!(
+            bare.starts_with("Started by: the agent in the run `checkout`, "),
+            "{bare}"
+        );
     }
 
     #[test]
