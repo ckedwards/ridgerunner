@@ -42,6 +42,8 @@ Text that can be cut off with "…" is drawn with `Clipped` (`crates/app/src/cli
 
 An area that scrolls has gpui-kit's `Scrollbar` (`gpui_kit::component::scroll`), over the area's `ScrollHandle`, `UniformListScrollHandle` or `ListState`, as the last child of a `relative()` box around it, so the user can see there's more and drag to it. When it shows, how wide it is and its colors are left to the theme, as the source view's are, unless `docs/design.md` says otherwise for that place.
 
+A keyboard shortcut is a row in `crates/app/src/shortcuts.rs`, so Settings lists it and the user can change it: handlers match keys with `Keys::find`, and menus and tooltips show them with `Keys::label`, never written in. Defaults avoid keys a terminal program reads. A dialog's Enter, Esc and arrows, and text editing keys, aren't shortcuts.
+
 Clippy checks the code in CI on each platform it builds, with warnings as errors. It's too slow for the hook, so run it before pushing: `mise exec -- cargo clippy --workspace --all-targets -- -D warnings` (Zig builds libghostty).
 
 - Fix what it reports rather than allowing it.
