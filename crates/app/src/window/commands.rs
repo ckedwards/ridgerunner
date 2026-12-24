@@ -2139,7 +2139,8 @@ impl Root {
     }
 
     /// Sync stack's output: its steps, the plain step's own output while it
-    /// runs, then how it ended as a card; its whole output under ⌄.
+    /// runs, then how it ended as a card; its whole output under ⌄, in
+    /// their place, so it scrolls alone rather than in them.
     fn sync_body(
         &self,
         ws: &Workspace,
@@ -2183,6 +2184,16 @@ impl Root {
                 (false, true) => "Its steps, from the agent's stream of events. ⌄ Its whole output",
                 (false, false) => "⌄ Its whole output",
             });
+        if raw {
+            return div()
+                .flex_1()
+                .min_h_0()
+                .flex()
+                .flex_col()
+                .child(toggle.flex_none().border_b_1().border_color(t.border))
+                .child(div().flex_1().min_h_0().children(terminal))
+                .into_any_element();
+        }
         let body = div()
             .id("sync-body")
             .flex_1()
@@ -2193,10 +2204,7 @@ impl Root {
             .flex_col()
             .child(steps)
             .children(self.sync_card(ws, run, entry, p, t, cx))
-            .child(toggle)
-            .when(raw, |d| {
-                d.child(div().flex_none().h(px(320.)).children(terminal))
-            });
+            .child(toggle);
         div()
             .relative()
             .flex_1()

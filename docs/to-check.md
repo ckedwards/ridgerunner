@@ -1169,8 +1169,10 @@ stack`; the clicks are untried.
       the message (where, resolved and still conflicting, why, its output, how to finish or
       abort) and shows its tab, or, with the agent working, "Hand to Claude when it's done"
       sends it when its turn ends; Abort ends the rebase; Open a shell here opens one.
-- [ ] **⌄ Its whole output** shows the script's own output under the card, and the steps,
-      card and output scroll together, with the source view's scrollbar.
+- [ ] **⌄ Its whole output** shows the script's own output in place of the steps and the
+      card, filling the area with one scrollbar, the terminal's; "⌃ Hide its whole output",
+      at the top, brings them back. Hidden, the steps and card scroll with the source view's
+      scrollbar.
 - [ ] **The model menu** under "On a conflict" draws over Push after and the buttons.
 - [ ] **With rerere on,** a conflict git resolves from a past resolution still stops the
       rebase with no files listed, and the agent goes on.
