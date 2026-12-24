@@ -2833,6 +2833,41 @@ impl Root {
                     icon.into_any_element()
                 }
             });
+            // A page's speaker, while it plays sound or is muted: a click
+            // on it mutes or unmutes it, and is its own, as the ×'s is.
+            let speaker = tab.sound(cx).and_then(|(muted, audible)| {
+                let (path, tip, color) = match (muted, audible) {
+                    (false, false) => return None,
+                    (false, true) => (
+                        "icons/volume-2.svg",
+                        "Mute page",
+                        if selected { t.text } else { t.muted },
+                    ),
+                    (true, true) => ("icons/volume-x.svg", "Unmute page", t.bright),
+                    // Muted and quiet: kept, faint, so it can be unmuted.
+                    (true, false) => ("icons/volume-x.svg", "Unmute page", t.faint),
+                };
+                let button = div()
+                    .id(SharedString::from(format!("tab-sound-{i}")))
+                    .flex_none()
+                    .size(px(20.))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .rounded(px(3.))
+                    .text_color(color)
+                    .cursor_pointer()
+                    .hover(|s| s.text_color(t.bright).bg(t.hover))
+                    .tooltip(move |window, cx| {
+                        gpui_kit::component::tooltip::Tooltip::new(tip).build(window, cx)
+                    })
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        cx.stop_propagation();
+                        this.toggle_mute(i, cx);
+                    }))
+                    .child(svg().path(path).size(px(14.)).text_color(color));
+                Some(tab_bar::own_press(button))
+            });
             let group = SharedString::from(format!("tab-{i}"));
             let item = tab_button(group.clone(), t, selected)
                 .group(group.clone())
@@ -2864,6 +2899,7 @@ impl Root {
                 .tooltip(title.tooltip())
                 .child(label)
                 .children(mark)
+                .children(speaker)
                 .child(
                     // Seen on the tab shown, and on the one under the
                     // mouse.
@@ -4260,9 +4296,30 @@ impl Root {
         cx.notify();
     }
 
-    /// A tab's menu, from a right click on it: rename or close it.
+    /// Mutes the run's tab at `index` if it's a page that isn't, and
+    /// unmutes it if it is.
+    fn toggle_mute(&mut self, index: usize, cx: &mut Context<Self>) {
+        self.tab_menu = None;
+        let Some(tab) = (self.workspaces.get_mut(self.active))
+            .and_then(|ws| ws.runs.get_mut(ws.active_run))
+            .and_then(|run| run.tabs.get_mut(index))
+        else {
+            return;
+        };
+        if let Some((muted, _)) = tab.sound(cx) {
+            tab.set_muted(!muted, cx);
+        }
+        cx.notify();
+    }
+
+    /// A tab's menu, from a right click on it: rename it, mute or unmute it
+    /// if it's a page, or close it.
     fn tab_menu(&self, t: &Theme, cx: &mut Context<Self>) -> Option<AnyElement> {
         let (index, at) = self.tab_menu?;
+        let muted = (self.workspace().and_then(|ws| ws.run()))
+            .and_then(|run| run.tabs.get(index))
+            .and_then(|tab| tab.sound(cx))
+            .map(|(muted, _)| muted);
         let menu = context_menu(t)
             .on_mouse_down_out(cx.listener(|this, _, _, cx| {
                 this.tab_menu = None;
@@ -4273,6 +4330,14 @@ impl Root {
                     cx.listener(move |this, _, window, cx| this.start_rename(index, window, cx)),
                 ),
             )
+            .children(muted.map(|muted| {
+                let (glyph, label) = match muted {
+                    true => (icon::UNMUTE, "Unmute page"),
+                    false => (icon::MUTE, "Mute page"),
+                };
+                context_item(t, "tab-menu-mute", glyph, label, None)
+                    .on_click(cx.listener(move |this, _, _, cx| this.toggle_mute(index, cx)))
+            }))
             .child(
                 context_item(
                     t,

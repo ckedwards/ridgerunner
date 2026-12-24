@@ -190,6 +190,26 @@ place of the click on the pull request.
       change, such as a sign-in "approve" page with a number in a bordered box, the box, its
       border and the rest of the page don't flicker. Before, that box flickered.
 
+## Muting a page
+
+Tried in the dev app with a test page playing a quiet tone: muted, Ladybird's stream gave
+nothing, and unmuted it played the tone. Mute was kept with the tabs through a restart, those
+not loaded included. The dev app was on a workspace not shown, so its window didn't redraw, and
+the tab's speaker and menu weren't seen.
+
+- [ ] **The speaker** shows on a page tab while it plays sound (Perilous Peter, say), after the
+      title and before the ×, and goes about 3 s after the sound stops.
+- [ ] **Clicking it** mutes the page: the sound stops, the game goes on, and the speaker turns
+      into a bright crossed one. Clicking that unmutes it. The click neither selects nor drags
+      the tab, and the tooltip says "Mute page" or "Unmute page".
+- [ ] **A muted page that goes quiet** keeps a faint crossed speaker, and loses it once
+      unmuted.
+- [ ] **The tab's right-click menu** has "Mute page" or "Unmute page" between Rename and Close
+      on a page tab, and the agent's, but not on a shell or file tab.
+- [ ] **The agent's page starts muted:** ask the agent to open a page with sound (a video); its
+      tab shows a bright crossed speaker and nothing is heard. Not tried: it needs a real agent.
+- [ ] **A restart** brings a muted tab back muted, and an unmuted agent's page back unmuted.
+
 ## The agent's browser
 
 Tested by running `ridged mcp` by hand in a run's agent session, against a page served on this

@@ -48,6 +48,9 @@ pub(crate) enum ToHost {
     /// Added for Ridgerunner: find in page, through Ladybird's: a query,
     /// the next or previous match, or done. Answered by `FromHost::Found`.
     Find = 29,
+    /// Added for Ridgerunner: mute or unmute the page, through Ladybird's
+    /// own per-tab mute, which the page can't tell.
+    Mute = 30,
 }
 
 /// A message to the host, written field by field.
@@ -114,6 +117,12 @@ pub(crate) enum FromHost {
     Retire {
         view: u64,
         ids: Vec<i32>,
+    },
+    /// Whether the page is playing sound, muted or not; it stays true a few
+    /// seconds after the sound stops.
+    Audible {
+        view: u64,
+        audible: bool,
     },
     /// The backing store `id` shows the view's new frame, changed in `damage`
     /// from the one before.
@@ -253,6 +262,7 @@ impl FromHost {
             Ready | ClipboardWrite { .. } | ClipboardRead { .. } => None,
             Store { view, .. }
             | Retire { view, .. }
+            | Audible { view, .. }
             | Present { view, .. }
             | Title { view, .. }
             | Url { view, .. }
@@ -486,6 +496,10 @@ pub(crate) fn parse(kind: u8, fields: &[u8]) -> Option<FromHost> {
             let ids = (0..count).map(|_| f.i32()).collect::<Option<_>>()?;
             FromHost::Retire { view, ids }
         }
+        127 => FromHost::Audible {
+            view,
+            audible: f.u8()? != 0,
+        },
         113 => FromHost::LinkHovered {
             view,
             url: f.str()?,
@@ -595,6 +609,22 @@ mod tests {
             })
         );
         assert_eq!(parse(126, &fields[..16]), None, "cut short");
+    }
+
+    #[test]
+    fn a_page_reports_its_sound_and_is_muted_by_its_view() {
+        let mut fields = 9u64.to_le_bytes().to_vec();
+        fields.push(1);
+        assert_eq!(
+            parse(127, &fields),
+            Some(FromHost::Audible {
+                view: 9,
+                audible: true
+            })
+        );
+        assert_eq!(parse(127, &fields[..8]), None, "cut short");
+        let mute = Message::new(ToHost::Mute, 9).u8(1).finish();
+        assert_eq!((mute[4], mute[13]), (30, 1));
     }
 
     #[test]
