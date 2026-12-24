@@ -497,7 +497,7 @@ impl Root {
 }
 
 /// A small on and off switch.
-fn switch(t: &Theme, on: bool) -> Div {
+pub(super) fn switch(t: &Theme, on: bool) -> Div {
     div()
         .flex_none()
         .mt(px(1.))
@@ -533,6 +533,7 @@ mod tests {
             review: None,
             checks: (0, 0, 0),
             base: "main".into(),
+            auto_merge: None,
         })
     }
 

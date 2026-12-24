@@ -24,8 +24,8 @@ pub(super) struct NamingBranch {
 /// wherever on them it was clicked.
 #[derive(Clone, Copy)]
 pub(super) struct Opened {
-    ws: u64,
-    run: u32,
+    pub(super) ws: u64,
+    pub(super) run: u32,
 }
 
 /// What's wrong with `gh` on the run's host, where it matters.
@@ -157,11 +157,15 @@ fn pull_request_marks(pr: &PullRequest, t: &Theme) -> Vec<Div> {
         (0, n) => Some((format!("● {n}"), t.input)),
         (n, _) => Some((format!("✗ {n}"), t.deleted)),
     };
+    // In the purple of Close when merged's ◷, as the two go together.
+    let auto_merge = (pr.state == "OPEN" && pr.auto_merge.is_some())
+        .then(|| ("auto-merge".to_string(), t.merged));
     [state, review]
         .into_iter()
         .flatten()
         .map(|(s, c)| (s.to_string(), c))
         .chain(checks)
+        .chain(auto_merge)
         .map(|(s, c)| div().flex_none().text_color(c).child(s))
         .collect()
 }
@@ -268,10 +272,13 @@ impl Root {
             .is_some_and(|o| o.ws == ws && o.run == run)
         {
             self.naming_branch = None;
+            self.chip_panel_closed();
             cx.notify();
             return;
         }
+        self.chip_panel_closed();
         self.chip_panel = Some(Opened { ws, run });
+        self.ask_merge_options(ws, run, cx);
         let Some(workspace) = self.workspace_by_id(ws) else {
             return;
         };
@@ -317,6 +324,7 @@ impl Root {
     pub(super) fn close_chip_panel(&mut self, cx: &mut Context<Self>) -> bool {
         let open = self.chip_panel.take().is_some() | self.run_menu.take().is_some();
         self.naming_branch = None;
+        self.chip_panel_closed();
         cx.notify();
         open
     }
@@ -796,7 +804,8 @@ impl Root {
                 };
             }
         }
-        let panel = panel.child(self.close_when_merged_row(ws, run, t, cx));
+        let panel = (panel.children(self.auto_merge_row(ws, run, t, cx)))
+            .child(self.close_when_merged_row(ws, run, t, cx));
         Some(hung_below(BELOW_CHIP, panel))
     }
 }
@@ -886,7 +895,12 @@ fn note(t: &Theme, title: &str, why: &str, fix: &str, buttons: Vec<Stateful<Div>
         )
 }
 
-fn note_button(t: &Theme, id: &'static str, label: &'static str, strong: bool) -> Stateful<Div> {
+pub(super) fn note_button(
+    t: &Theme,
+    id: &'static str,
+    label: &'static str,
+    strong: bool,
+) -> Stateful<Div> {
     div()
         .id(id)
         .flex_none()

@@ -174,6 +174,9 @@ pub struct Host {
     remote_stacks: HashMap<String, (String, Vec<String>)>,
     /// Moves along a stack waiting on their answers, by folder.
     wanted_moves: HashMap<String, Answer<()>>,
+    /// Changes to a pull request's auto-merge waiting on their answers, by
+    /// folder. Sent once, never again on a new connection.
+    wanted_auto_merges: HashMap<String, Answer<proto::AutoMerged>>,
     /// `gh` on this host, for each folder's repository, as last asked.
     gh: HashMap<String, proto::GhStatus>,
     /// Requests waiting on their answers.
@@ -223,6 +226,7 @@ fn answer_key(event: &Event) -> Option<String> {
         Event::FileCreated { path, .. } => format!("create {path}"),
         Event::PullRequest { path, .. } => format!("pr {path}"),
         Event::StackPullRequests { path, .. } => format!("stack prs {path}"),
+        Event::MergeOptions { path, .. } => format!("merge options {path}"),
         Event::DirListing { path, .. } => format!("ls {path}"),
         Event::Fetched { path, .. } => format!("fetch {path}"),
         Event::BranchState { path, branch, .. } => format!("merged {path}\0{branch}"),
@@ -295,6 +299,7 @@ impl Host {
             stacks: HashMap::new(),
             remote_stacks: HashMap::new(),
             wanted_moves: HashMap::new(),
+            wanted_auto_merges: HashMap::new(),
             gh: HashMap::new(),
             wanted_branches: HashMap::new(),
             wanted_probes: HashMap::new(),
@@ -832,6 +837,51 @@ impl Host {
         );
     }
 
+    /// What GitHub allows for pull request `number`'s auto-merge, in the
+    /// repository holding `path`. Read only. Answered with the number asked
+    /// about, which is another's when one was already being asked.
+    pub fn merge_options(
+        &mut self,
+        path: String,
+        number: u64,
+        then: impl FnOnce(u64, Result<proto::MergeOptions, String>, &mut App) + 'static,
+    ) {
+        let key = format!("merge options {path}");
+        let request = Request::MergeOptions { path, number };
+        self.ask(key, request, move |event, cx| {
+            if let Event::MergeOptions { number, result, .. } = event {
+                then(number, result, cx)
+            }
+        });
+    }
+
+    /// Turns pull request `number`'s auto-merge on or off, or merges it, in
+    /// the repository holding `path`. Sent once: one lost with the link is
+    /// answered as failed, not sent again. One at a time per folder.
+    pub fn auto_merge(
+        &mut self,
+        path: String,
+        number: u64,
+        to: proto::AutoMerge,
+        then: impl FnOnce(Result<proto::AutoMerged, String>, &mut App) + 'static,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.is_up() {
+            cx.defer(move |cx| then(Err("not connected".into()), cx));
+            return;
+        }
+        if self.wanted_auto_merges.contains_key(&path) {
+            cx.defer(move |cx| then(Err("still busy with the last change".into()), cx));
+            return;
+        }
+        self.send(Request::AutoMerge {
+            path: path.clone(),
+            number,
+            to,
+        });
+        self.wanted_auto_merges.insert(path, Box::new(then));
+    }
+
     /// Asks whether the branch checked out at `path`, whose pull request is
     /// `number`, is in a stack on GitHub; [`Host::remote_stack`] has the
     /// answer when it comes. Read only.
@@ -1318,6 +1368,10 @@ impl Host {
             let why = why.clone();
             cx.defer(move |cx| then(Err(why), cx));
         }
+        for (_, then) in self.wanted_auto_merges.drain() {
+            let why = why.clone();
+            cx.defer(move |cx| then(Err(why), cx));
+        }
         for then in self.wanted_dirty.drain().flat_map(|(_, t)| t) {
             let why = why.clone();
             cx.defer(move |cx| then(Err(why), cx));
@@ -1692,6 +1746,11 @@ impl Host {
                     cx.defer(move |cx| then(result, cx));
                 }
             }
+            Event::AutoMerged { path, result, .. } => {
+                if let Some(then) = self.wanted_auto_merges.remove(&path) {
+                    cx.defer(move |cx| then(result, cx));
+                }
+            }
             Event::RemoteStack {
                 path,
                 branch,
@@ -1755,6 +1814,7 @@ impl Host {
             | Event::FileCreated { .. }
             | Event::PullRequest { .. }
             | Event::StackPullRequests { .. }
+            | Event::MergeOptions { .. }
             | Event::DirListing { .. }
             | Event::Fetched { .. }
             | Event::BranchState { .. }

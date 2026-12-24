@@ -20,6 +20,7 @@ mod add_workspace;
 mod agent_browser;
 mod agents;
 mod auto_close;
+mod auto_merge;
 mod close_plan;
 mod close_run;
 mod commands;
@@ -173,6 +174,11 @@ pub struct Root {
     /// The pull requests of the branches of each folder's stack, as last
     /// asked when its chip's panel opened.
     stack_pulls: std::collections::HashMap<String, Vec<(String, Option<proto::PullRequest>)>>,
+    /// What GitHub allows for the auto-merge of each folder's open pull
+    /// request, by its number, as last asked when its chip's panel opened.
+    merge_options: std::collections::HashMap<String, (u64, Result<proto::MergeOptions, String>)>,
+    /// A change to a pull request's auto-merge from the chip's panel.
+    auto_merge: Option<auto_merge::Flow>,
     /// A tab's menu, by index in the active run, where the right click was.
     tab_menu: Option<(usize, Point<Pixels>)>,
     /// A run's menu in the run strip, by its id in the active workspace,
@@ -443,6 +449,8 @@ impl Root {
             run_menu: None,
             closed_at: None,
             stack_pulls: std::collections::HashMap::new(),
+            merge_options: std::collections::HashMap::new(),
+            auto_merge: None,
             tab_menu: None,
             strip_menu: None,
             new_menu: None,
@@ -948,6 +956,7 @@ impl Root {
                             {
                                 root.follow_pull_request(ws_id, &path, &old, &new, cx);
                             }
+                            root.pull_request_told(ws_id, &path, cx);
                         }
                         Err(e) => {
                             if let Some(asked) = ws.pull_requests.get_mut(&path) {
