@@ -332,6 +332,58 @@ impl ChangesView {
         cx.notify();
     }
 
+    /// An open file's view was saved as the worktree's file at `path`, or
+    /// outside the worktree for None: it's open by that name, or, outside,
+    /// it leaves the list for a tab of its own. Whether it was held here,
+    /// and if so whether it stays.
+    pub fn saved_as(
+        &mut self,
+        view: &Entity<FileView>,
+        path: Option<String>,
+        cx: &mut Context<Self>,
+    ) -> Option<bool> {
+        let i = self
+            .open
+            .iter()
+            .position(|o| o.view.as_ref() == Some(view))?;
+        let shown = self.selected.as_deref() == Some(self.open[i].path.as_str());
+        let Some(path) = path else {
+            self.open.remove(i);
+            if shown {
+                match self
+                    .open
+                    .get(i)
+                    .or(i.checked_sub(1).and_then(|i| self.open.get(i)))
+                {
+                    Some(next) => {
+                        let next = next.path.clone();
+                        self.select(next, cx);
+                    }
+                    None => {
+                        self.selected = None;
+                        self.diff = None;
+                    }
+                }
+            }
+            cx.notify();
+            return Some(false);
+        };
+        // The file saved over was open too: this one takes its place.
+        self.open
+            .retain(|o| o.path != path || o.view.as_ref() == Some(view));
+        if let Some(o) = self.open.iter_mut().find(|o| o.view.as_ref() == Some(view)) {
+            o.path = path.clone();
+            o.preview = false;
+        }
+        if shown {
+            self.select(path, cx);
+            self.as_diff = Some(false);
+        }
+        self.look(cx);
+        cx.notify();
+        Some(true)
+    }
+
     fn unsaved_key(&self, file: &str, cx: &App) -> String {
         let target = self.host.read(cx).target.to_string();
         state::unsaved_key(&target, &format!("{}/{file}", self.path))
@@ -933,7 +985,7 @@ impl ChangesView {
         let full = format!("{}/{path}", self.path);
         let view = cx.entity().downgrade();
         self.host.update(cx, |h, _| {
-            h.create_file(full, String::new(), move |result, cx| {
+            h.create_file(full, String::new(), false, move |result, cx| {
                 let _ = view.update(cx, |v, cx| v.new_file_made(path, result, cx));
             })
         });

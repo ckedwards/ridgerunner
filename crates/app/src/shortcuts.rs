@@ -86,6 +86,7 @@ pub enum Id {
     Reload,
     ReloadWithoutCache,
     Save,
+    SaveAs,
     ReplaceNext,
     ReplaceAll,
     PreviousFile,
@@ -288,6 +289,10 @@ pub const TABLE: &[Shortcut] = &[
     Shortcut {
         mac: Some(&["cmd-s"]),
         ..row(Id::Save, "save", "Save", File, &["ctrl-s"])
+    },
+    Shortcut {
+        mac: Some(&["cmd-shift-s"]),
+        ..row(Id::SaveAs, "save-as", "Save as", File, &["ctrl-shift-s"])
     },
     row(
         Id::ReplaceNext,
@@ -675,15 +680,16 @@ pub fn apply(keys: Keys, cx: &mut App) {
     cx.set_global(keys);
 }
 
-/// Save and the find bar's replace buttons, which have no keys of their own,
+/// Save, Save as and the find bar's replace buttons, which have no keys of their own,
 /// as GPUI bindings in a file view: a binding runs before the editor's key
 /// handling, which would otherwise take them. The last ones made are taken
 /// out first, keeping the rest of the keymap as it was.
 fn bind_file_keys(keys: &Keys, cx: &mut App) {
-    use crate::file::Save;
+    use crate::file::{Save, SaveAs};
     use gpui_kit::component::input::{ReplaceAll, ReplaceNext};
-    let actions: [(Id, Box<dyn Action>); 3] = [
+    let actions: [(Id, Box<dyn Action>); 4] = [
         (Id::Save, Box::new(Save)),
+        (Id::SaveAs, Box::new(SaveAs)),
         (Id::ReplaceNext, Box::new(ReplaceNext)),
         (Id::ReplaceAll, Box::new(ReplaceAll)),
     ];

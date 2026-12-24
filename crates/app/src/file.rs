@@ -31,7 +31,13 @@ use std::time::Duration;
 
 // Bound to its keys, and the find bar's replace buttons to theirs, from the
 // shortcuts' table, in `crate::shortcuts`.
-actions!(file, [Save]);
+actions!(file, [Save, SaveAs]);
+
+/// The file view asks for Save As: its keys, or a scratchpad's first save.
+/// The window, which knows where the view is, opens the dialog.
+pub struct SaveAsWanted;
+
+impl gpui::EventEmitter<SaveAsWanted> for FileView {}
 
 /// The browser's engine, which rendered markdown is a page in: the window
 /// sets it, for the files tab's editors.
@@ -1015,6 +1021,73 @@ impl FileView {
         cx.notify();
     }
 
+    /// The file it shows, by its full path on the host.
+    pub fn path(&self) -> &str {
+        &self.path
+    }
+
+    /// The buffer's text, to save it as another file.
+    pub fn text(&self, cx: &App) -> (String, Rope) {
+        let editor = self.editor.read(cx);
+        (editor.value().to_string(), editor.text().clone())
+    }
+
+    /// It's now the file at `path`, just written with `text` (as `rope`),
+    /// whose digest is `digest`: Save As done. The buffer stays as it is,
+    /// with its undo; edits made since `text` was taken stay unsaved. The
+    /// file is followed in `root`, its worktree, if it's in one; markdown
+    /// and SVG show their source, being typed in.
+    pub fn saved_as(
+        &mut self,
+        path: String,
+        root: Option<String>,
+        digest: u64,
+        text: String,
+        rope: Rope,
+        cx: &mut Context<Self>,
+    ) {
+        self.forget_unsaved();
+        let target = self.host.read(cx).target.clone();
+        self.key = state::unsaved_key(&target.to_string(), &path);
+        self.folder = (target.hops.is_empty())
+            .then(|| path.rsplit_once('/').map(|(f, _)| f.to_string()))
+            .flatten();
+        let language = language_for(&path);
+        if language != self.language {
+            self.language = language;
+            self.sticky_highlighter = None;
+            self.sticky.clear();
+            self.editor
+                .update(cx, |e, cx| e.set_highlighter(language, cx));
+        }
+        self.format = image_format(&path);
+        self.rendered = (language == "markdown" || self.format == Some(gpui::ImageFormat::Svg))
+            .then_some(false);
+        self.page = None;
+        self._page_events = None;
+        self.path = path;
+        self.base = Some(FileText {
+            text,
+            digest,
+            exact: true,
+        });
+        self.dirty = *self.editor.read(cx).text() != rope;
+        self.clean = rope;
+        self.disk = None;
+        self.diff = None;
+        self.error = None;
+        self.message = None;
+        self.saving = None;
+        self.save_again = false;
+        if self.dirty {
+            self.keep_soon(cx);
+        }
+        if let Some(root) = root {
+            Host::watch(&self.host, root, cx, |v, cx| v.read(cx));
+        }
+        cx.notify();
+    }
+
     /// Takes the file on disk, dropping the buffer's edits; an undo brings
     /// them back.
     fn reload(&mut self, cx: &mut Context<Self>) {
@@ -1316,6 +1389,7 @@ impl Render for FileView {
             .font_features(gpui::FontFeatures::disable_ligatures())
             .key_context("FileView")
             .on_action(cx.listener(Self::save))
+            .on_action(cx.listener(|_, _: &SaveAs, _, cx| cx.emit(SaveAsWanted)))
             .children(changed)
             .children(header)
             .children(problem)

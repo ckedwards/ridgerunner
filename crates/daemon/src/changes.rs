@@ -220,14 +220,18 @@ pub fn read_bytes(path: &str, unless: Option<u64>) -> Result<proto::FileBytes> {
 
 /// Makes a file that isn't there yet, with the folders on its way that
 /// aren't either, and gives the digest of what it holds; one that is there
-/// is left as it is.
-pub fn create_file(path: &str, text: &str) -> std::result::Result<u64, String> {
+/// is left as it is, unless `replace`, when `text` is written over it as a
+/// save is.
+pub fn create_file(path: &str, text: &str, replace: bool) -> std::result::Result<u64, String> {
     use std::io::Write;
     if let Some(folder) = Path::new(path)
         .parent()
         .filter(|f| !f.as_os_str().is_empty())
     {
         std::fs::create_dir_all(folder).map_err(|e| format!("{}: {e}", folder.display()))?;
+    }
+    if replace && Path::new(path).exists() {
+        return replace_file(path, text).map_err(|e| format!("{path}: {e}"));
     }
     let mut file = std::fs::OpenOptions::new()
         .write(true)
@@ -260,7 +264,18 @@ pub fn write_file(path: &str, text: &str, base: u64) -> std::result::Result<u64,
     if now != base {
         return Err(WriteRefused::Changed);
     }
-    let permissions = std::fs::metadata(&target).map_err(failed)?.permissions();
+    replace_file(path, text).map_err(failed)
+}
+
+/// Writes `text` over the file at `path`, beside it and renamed over it,
+/// keeping its permissions; through a link, the file it links to. Gives the
+/// digest of what it holds now.
+fn replace_file(path: &str, text: &str) -> std::io::Result<u64> {
+    let target = std::fs::canonicalize(path)?;
+    if !target.is_file() {
+        return Err(std::io::Error::other("that's a folder, not a file"));
+    }
+    let permissions = std::fs::metadata(&target)?.permissions();
     let name = target.file_name().map(|n| n.to_string_lossy().into_owned());
     let temp = target.with_file_name(format!(
         ".{}.ridged-{}",
@@ -272,9 +287,9 @@ pub fn write_file(path: &str, text: &str, base: u64) -> std::result::Result<u64,
         .and_then(|()| std::fs::rename(&temp, &target));
     if let Err(e) = written {
         let _ = std::fs::remove_file(&temp);
-        return Err(failed(e));
+        return Err(e);
     }
-    Ok(new)
+    Ok(proto::digest(text.as_bytes()))
 }
 
 /// Lines in a new file, for its count; none for a binary or a large one.
@@ -607,11 +622,11 @@ mod tests {
         let path = dir.join(".ridgerunner.yaml");
         let path = path.to_str().unwrap();
         assert_eq!(
-            create_file(path, "commands: {}\n"),
+            create_file(path, "commands: {}\n", false),
             Ok(proto::digest(b"commands: {}\n"))
         );
         assert_eq!(std::fs::read_to_string(path).unwrap(), "commands: {}\n");
-        let again = create_file(path, "other").unwrap_err();
+        let again = create_file(path, "other", false).unwrap_err();
         assert!(again.ends_with("is there already"), "{again}");
         assert_eq!(std::fs::read_to_string(path).unwrap(), "commands: {}\n");
         std::fs::remove_dir_all(&dir).unwrap();
@@ -622,11 +637,30 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("create-folders-{}", std::process::id()));
         let path = dir.join("docs/drafts/plan.md");
         let path = path.to_str().unwrap();
-        assert_eq!(create_file(path, ""), Ok(proto::digest(b"")));
+        assert_eq!(create_file(path, "", false), Ok(proto::digest(b"")));
         assert_eq!(std::fs::read_to_string(path).unwrap(), "");
         // A folder can't be made where a file is.
         let under_a_file = dir.join("docs/drafts/plan.md/more.md");
-        assert!(create_file(under_a_file.to_str().unwrap(), "").is_err());
+        assert!(create_file(under_a_file.to_str().unwrap(), "", false).is_err());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_file_is_replaced_only_when_asked() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("create-replace-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("run.sh");
+        std::fs::write(&path, "old").unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let path = path.to_str().unwrap();
+        assert!(create_file(path, "new", false).is_err());
+        assert_eq!(create_file(path, "new", true), Ok(proto::digest(b"new")));
+        assert_eq!(std::fs::read_to_string(path).unwrap(), "new");
+        let mode = std::fs::metadata(path).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o755);
+        // Not a folder, though.
+        assert!(create_file(dir.to_str().unwrap(), "x", true).is_err());
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

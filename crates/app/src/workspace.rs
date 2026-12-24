@@ -1154,6 +1154,63 @@ impl Workspace {
         }
     }
 
+    /// The active run's file tab at `index`, its view made if it hasn't one
+    /// yet, as after a restore. None for a tab that isn't a file's.
+    pub fn file_view(
+        &mut self,
+        index: usize,
+        engine: &Entity<browser::Engine>,
+        window: &mut gpui::Window,
+        cx: &mut App,
+    ) -> Option<Entity<FileView>> {
+        let host = self.host.clone();
+        let run = self.runs.get_mut(self.active_run)?;
+        let worktree = run.path.clone();
+        let Some(Tab::File { path, view, .. }) = run.tabs.get_mut(index) else {
+            return None;
+        };
+        if view.is_none() {
+            let (root, full) = (file_root(&worktree, path), file_path(&worktree, path));
+            let engine = engine.clone();
+            *view = Some(cx.new(|cx| FileView::new(host, engine, root, full, window, cx)));
+        }
+        view.clone()
+    }
+
+    /// The file view `view` of the run `run` was saved as the file at
+    /// `full`: its tab is named for it, or its place in the files tab is.
+    /// One in the files tab saved outside the worktree moves to a tab of its
+    /// own, as the files tab holds only the worktree's files.
+    pub fn saved_as(&mut self, run: u32, view: &Entity<FileView>, full: &str, cx: &mut App) {
+        let Some(run) = self.runs.iter_mut().find(|r| r.id == run) else {
+            return;
+        };
+        let path = crate::new_file::tab_path(&run.path, full);
+        for tab in &mut run.tabs {
+            if let Tab::File {
+                path: p,
+                view: Some(v),
+                ..
+            } = tab
+                && v == view
+            {
+                *p = path;
+                return;
+            }
+        }
+        let inside = (!path.starts_with('/')).then(|| path.clone());
+        let moved = run.changes.update(cx, |c, cx| c.saved_as(view, inside, cx));
+        if moved == Some(false) {
+            run.tabs.push(Tab::File {
+                path,
+                view: Some(view.clone()),
+                name: None,
+            });
+            run.active_tab = run.tabs.len() - 1;
+            run.showing_changes = false;
+        }
+    }
+
     /// The active run is on screen: the sessions `ridged` lost start again,
     /// and the shown file tab gets its view.
     pub fn show_active(

@@ -765,16 +765,23 @@ impl Host {
         entry.1.push(Box::new(then));
     }
 
-    /// Makes a file that isn't there yet, and the folders on its way: the
-    /// answer is the new file's digest.
+    /// Makes a file that isn't there yet, and the folders on its way, or
+    /// with `replace` writes over one that is: the answer is the file's
+    /// digest.
     pub fn create_file(
         &mut self,
         path: String,
         text: String,
+        replace: bool,
         then: impl FnOnce(Result<u64, String>, &mut App) + 'static,
     ) {
         let key = format!("create {path}");
-        self.ask(key, Request::CreateFile { path, text }, move |event, cx| {
+        let request = Request::CreateFile {
+            path,
+            text,
+            replace,
+        };
+        self.ask(key, request, move |event, cx| {
             if let Event::FileCreated { result, .. } = event {
                 then(result, cx)
             }
