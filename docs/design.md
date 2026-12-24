@@ -1,7 +1,7 @@
 # Ridgerunner: initial design
 
 Status: spikes 1 to 6 done (in `experiments/`, the browser on Linux only), the window mocked
-up (on the `test/mockups` branch), the app being built in `crates/` · Started 2026-12-18
+up (in mockups kept outside the repository), the app being built in `crates/` · Started 2026-12-18
 
 A ridgerunner walks a stretch of the Appalachian Trail, keeps watch over it, and helps hikers along.
 This app does the same for coding agents working in their own worktrees.
@@ -223,8 +223,8 @@ until Reset, which goes back to Dark and Light.
   in the editor and in markdown alike. A markdown page gets the theme as CSS variables, and an
   open one changes in place.
 
-The mockups the first light and dark themes came from, with the variants not chosen, are on the
-`test/mockups` branch.
+The mockups the first light and dark themes came from, with the variants not chosen, are kept
+outside the repository, with the other UI mockups.
 
 ### The look
 
