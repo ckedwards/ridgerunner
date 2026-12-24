@@ -43,7 +43,7 @@ put() {
 put target/release/ridge "$dest/ridge"
 mkdir -p "$dest/extension"
 rm -rf "$dest/extension/web.new"
-cp -R crates/extension/web "$dest/extension/web.new"
+cp -R extensions/browser "$dest/extension/web.new"
 rm -rf "$dest/extension/web"
 mv "$dest/extension/web.new" "$dest/extension/web"
 put target/release/ridgerunner-extension-host "$dest/extension/ridgerunner-extension-host"

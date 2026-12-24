@@ -41,7 +41,7 @@ helper=$(dirname "$ridge")/ridgerunner-extension-host
 # the app's data folder when it's turned on.
 extension() {
     mkdir -p "$1"
-    cp -R "$root/crates/extension/web" "$1/web"
+    cp -R "$root/extensions/browser" "$1/web"
     install -m 755 "$helper" "$1/ridgerunner-extension-host"
 }
 

@@ -1405,7 +1405,9 @@ Firefox and in Chrome, for a GitHub organization's pull requests and a SharePoin
 How it's built:
 
 - **The extension:** one Manifest V3 extension for Chrome, Edge and Firefox, named
-  Ridgerunner, not for cookies alone, as it may do more later. Its IDs are fixed: a public
+  Ridgerunner, not for cookies alone, as it may do more later. Its files are in
+  `extensions/browser/`, apart from the Rust in `crates/`, with its end-to-end check in
+  `extensions/checks/`. Its IDs are fixed: a public
   `key` for the Chromium family, a `gecko.id` for Firefox. It holds a native messaging port to
   its helper from the moment its background starts, which keeps the background alive in both
   (211 s idle in Chromium, 1,500 s in Firefox, with no heartbeat).
@@ -2258,6 +2260,8 @@ one 908-byte version from January 2021, a library only, with no command and no r
 | 2026-12-23 | From mockups with several options for each: a strip under the page's bar while a handoff runs, rather than a card over the page or a chip on the bar; "Sign in through …" in the ⋯ menu to start one by hand, rather than a key in the address field or a strip offered when a page loops; the tab in the user's browser in a tab group named Ridgerunner, with the extension's button counting its tabs and its popup saying what it's doing, rather than a window of its own or a strip in the page; and the setting in a third Settings tab, Advanced, rather than at the end of General or with the extension's setup steps in it. The user's picks |
 | 2026-12-24 | The extension's helper answers only the Ridgerunner app, by the program the system says is at the other end of its socket, rather than any program running as the user: a site the user allowed and is signed in to hands over its cookies with no tab and no prompt, so the asker has to be the app. The user's decision |
 | 2026-12-24 | While a handoff runs, the pane shows the page wanted, its address in the bar and nothing behind the strip, rather than Entra's stopped page and its sign-in address. The user's decision |
+| 2026-12-24 | Settings keeps the cookie handoff in a tab of its own, Advanced, the fourth after General, Themes and Shortcuts, rather than at the foot of General: picked again from a mockup once Shortcuts had become the third tab. The user's decision |
+| 2026-12-24 | The browser extension's files live in `extensions/` at the repository's top (`extensions/browser/`), not in `crates/`, where its helper and the code the app shares with it stay a Rust crate. The user's decision |
 
 ## References
 

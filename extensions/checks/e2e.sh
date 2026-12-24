@@ -5,11 +5,11 @@
 # would be. The app is stood in for by ask.py, which speaks the helper's
 # socket as the app does. Needs chromium, node, openssl and python3.
 #
-#   crates/extension/checks/e2e.sh
+#   extensions/checks/e2e.sh
 set -euo pipefail
 
 here=$(cd "$(dirname "$0")" && pwd)
-root=$(cd "$here/../../.." && pwd)
+root=$(cd "$here/../.." && pwd)
 work=$root/target/extension-e2e
 debug_port=9334
 
@@ -22,7 +22,7 @@ mkdir -p "$work/profile/NativeMessagingHosts" "$work/sockets" "$work/helper"
 helper=$work/helper/ridgerunner-extension-host
 cp "$root/target/debug/ridgerunner-extension-host" "$helper"
 realpath "$(command -v python3)" >"$work/helper/app"
-cp -R "$root/crates/extension/web" "$work/ext"
+cp -R "$root/extensions/browser" "$work/ext"
 # A test can't click the browser's permission prompt: the copy is allowed
 # github.com from the start, and the site-access page is checked on another.
 python3 - "$work/ext/manifest.json" <<'PY'

@@ -79,7 +79,7 @@ The crate the commit changes, or `dev-infra` for `scripts/` and other developer 
 | `proto` | What the app and `ridged` say to each other |
 | `term` | The terminal: libghostty-vt and drawing its grid |
 | `browser` | The browser host and its view in the app |
-| `extension` | The Ridgerunner browser extension and its native messaging helper |
+| `extension` | The Ridgerunner browser extension (`extensions/`) and its native messaging helper |
 | `dev-infra` | `scripts/`, the hooks and other developer tooling |
 
 The list is `SCOPES` in `scripts/commit-lint.sh`: a new crate's name is added there, and here.

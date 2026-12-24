@@ -386,7 +386,9 @@ mod tests {
     fn the_extensions_id_is_its_keys() {
         // Chromium's ID is the first half of the public key's SHA-256, in
         // the letters a to p: check the manifest's key still gives it.
-        let manifest: Value = serde_json::from_str(include_str!("../web/manifest.json")).unwrap();
+        let manifest: Value =
+            serde_json::from_str(include_str!("../../../extensions/browser/manifest.json"))
+                .unwrap();
         assert!(manifest["key"].as_str().is_some_and(|k| k.len() > 300));
         assert_eq!(
             manifest["browser_specific_settings"]["gecko"]["id"],

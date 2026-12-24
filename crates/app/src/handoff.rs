@@ -31,7 +31,7 @@ fn shipped() -> Result<(PathBuf, PathBuf), String> {
     if let Some(dir) = carried {
         return Ok((dir.join("web"), dir.join(install::HELPER)));
     }
-    let web = Path::new(env!("CARGO_MANIFEST_DIR")).join("../extension/web");
+    let web = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../extensions/browser");
     let helper = std::env::current_exe()
         .map_err(|e| e.to_string())?
         .with_file_name(install::HELPER);
