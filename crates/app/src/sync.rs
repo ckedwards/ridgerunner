@@ -189,7 +189,9 @@ pub fn prompt(plan: &Plan) -> String {
          again for each conflict it stops on, until the rebase is done. Don't push, don't \
          abort the rebase, and change nothing but what the conflicts need. If you can't \
          resolve one with confidence, stop and say why, leaving the rebase as it is. At the \
-         end, say in a few lines what you resolved and how.",
+         end, write one line for each file you resolved, as `path: what you kept, and why`, in \
+         a short sentence, and nothing else: no commands, branches or state, which are shown \
+         already.",
         cont = plan.continue_rebase()
     )
 }
@@ -363,6 +365,8 @@ pub struct AgentPart {
     pub steps: Vec<String>,
     /// What it said, a paragraph each.
     pub said: Vec<String>,
+    /// What it said, a line each.
+    pub lines: Vec<String>,
     /// How it ended, by its own account: finished, or stopped and why.
     pub stopped: Option<String>,
 }
@@ -374,6 +378,17 @@ impl AgentPart {
             .last()
             .map(String::as_str)
             .or(self.stopped.as_deref())
+    }
+
+    /// What it said it did with each file, one line each as its prompt
+    /// asks: `path: what it kept, and why`. The last line for a file wins.
+    pub fn resolutions(&self) -> Vec<(String, String)> {
+        let mut out: Vec<(String, String)> = Vec::new();
+        for (file, what) in self.lines.iter().filter_map(|l| file_line(l)) {
+            out.retain(|(f, _)| *f != file);
+            out.push((file, what));
+        }
+        out
     }
 
     /// How long it took, from its clock times, in seconds.
@@ -389,6 +404,19 @@ pub fn clock_seconds(clock: &str) -> Option<u32> {
     let mut parts = clock.split(':').map(|p| p.parse::<u32>().ok());
     let (h, m, s) = (parts.next()??, parts.next()??, parts.next()??);
     Some(h * 3600 + m * 60 + s)
+}
+
+/// `path: what` from a line of the agent's, the path perhaps as code or
+/// bold and the line perhaps a list item.
+fn file_line(line: &str) -> Option<(String, String)> {
+    let line = line.trim().trim_start_matches(['-', '*', '•']).trim_start();
+    let (path, what) = line.split_once(':')?;
+    let path = path.trim_matches(['`', '*']);
+    let what = what.trim_start_matches(['`', '*']).trim();
+    let looks_like_a_path = !path.is_empty()
+        && !path.contains(char::is_whitespace)
+        && (path.contains('/') || path.contains('.'));
+    (looks_like_a_path && !what.is_empty()).then(|| (path.to_string(), what.to_string()))
 }
 
 fn files(list: &str) -> Vec<String> {
@@ -469,6 +497,7 @@ pub fn progress(text: &str) -> Progress {
                 end_paragraph(agent, &mut paragraph);
             } else {
                 paragraph.push(line.trim().to_string());
+                agent.lines.push(line.trim().to_string());
             }
         } else if let Some(command) = line.strip_prefix("$ ") {
             match (&p.plain, &p.agent, &p.stopped_at) {
@@ -1051,5 +1080,33 @@ Finish the rebase (`gh stack rebase --continue`) and push (`gh stack sync`) or a
         );
         assert!(progress(&out).no_conflict, "{out}");
         assert!(!out.contains("the agent ran"), "{out}");
+    }
+
+    #[test]
+    fn its_last_lines_say_what_it_did_with_each_file() {
+        let out = "A separate agent resolves it: Claude, at 14:27:03.
+  Read docs/design.md
+Both sides added rows.
+
+- `docs/design.md`: kept both sides' rows, master's first.
+**crates/app/src/window.rs**: kept master's ids, and added `Id::ToggleCommands`.
+docs/design.md: kept both sides' rows, in date order.
+Note: this isn't a path.
+The agent finished.
+";
+        let agent = progress(out).agent.unwrap();
+        assert_eq!(
+            agent.resolutions(),
+            [
+                (
+                    "crates/app/src/window.rs".to_string(),
+                    "kept master's ids, and added `Id::ToggleCommands`.".to_string()
+                ),
+                (
+                    "docs/design.md".to_string(),
+                    "kept both sides' rows, in date order.".to_string()
+                ),
+            ]
+        );
     }
 }

@@ -626,8 +626,8 @@ starts from its row.
     events, not its terminal. The model defaults to the run's agent's: Claude Code writes each
     reply's model into its transcript (`message.model`), Copilot into its session's
     `events.jsonl`; before a first reply, the agent's settings.
-  - **Done,** it says what was resolved, with Review the changes, which opens the files tab in
-    Branch mode, and the command to undo.
+  - **Done,** it says what was resolved, a line for each file from the agent, which its
+    prompt asks for, then the branches, the push and the command to undo. No review button.
   - **When that agent fails too,** it says why and what's left, mid-rebase or aborted, with
     Hand to Claude, Abort and a shell. Hand to Claude sends the run's agent the conflict, the
     files, what was tried, why it stopped and the worktree's state, and shows its tab; with the
@@ -2057,6 +2057,7 @@ one 908-byte version from January 2021, a library only, with no command and no r
 | 2026-12-21 | A command's `port` is checked free and passed as `$PORT`; `next_free_port` moves a taken one on to the next free one, so the app knows the port without reading the output. Asked for by the user |
 | 2026-12-21 | Sync stack, a built-in, rebases and pushes the stack through `gh stack sync`, and on a conflict hands it to a separate agent in the run's worktree, with the model of the run's agent by default; when that agent fails too, a Hand to Claude button gives the job to the run's agent. Reverses: the app never rebasing, which stayed with `gh stack` in a terminal. The user's request and picks; rejected: separate Sync, Rebase with AI and Submit stack commands, stopping when the agent fails, and handing over without a button |
 | 2026-12-21 | Fix CI and Address review comments are built-ins, each asking whether the run's agent, the default, or a separate one takes it; review comments aren't shown in the app, only counted and linked to GitHub's page. The user's picks |
+| 2026-12-23 | Sync stack's done card has no review button: the files tab's Branch mode showed the whole branch, not what the sync did. The agent ends with a line for each file it resolved, which the card lists. Reverses: Review the changes opening the files tab in Branch mode. The user's pick from mockups; rejected: `git range-diff` in the output, a Sync mode in the files tab, a tab of each conflict's sides and result, and opening the resolved files |
 
 ## References
 

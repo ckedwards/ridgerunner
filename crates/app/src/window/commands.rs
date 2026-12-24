@@ -729,19 +729,6 @@ impl Root {
         }
     }
 
-    /// Review the changes, after Sync stack: the files tab, in Branch mode.
-    fn review_changes(&mut self, ws: u64, run: u32, window: &mut Window, cx: &mut Context<Self>) {
-        let Some((_, r)) = self.command_run(ws, run) else {
-            return;
-        };
-        r.showing_changes = true;
-        r.changes
-            .update(cx, |v, cx| v.set_mode(proto::Mode::Branch, cx));
-        self.focus_active(window, cx);
-        self.save(cx);
-        cx.notify();
-    }
-
     /// Shows an earlier command's output, from the ▾ list.
     fn show_command(
         &mut self,
@@ -2221,8 +2208,7 @@ impl Root {
             .into_any_element()
     }
 
-    /// How Sync stack ended: synced, with what was resolved, Review the
-    /// changes and the undo; its agent stopped, with why, what's left and
+    /// How Sync stack ended: synced, with what was resolved and the undo; its agent stopped, with why, what's left and
     /// Hand to Claude; or failed otherwise.
     fn sync_card(
         &self,
@@ -2251,26 +2237,22 @@ impl Root {
         let conflicts = (p.stopped_at.as_ref()).map_or_else(Vec::new, |s| s.1.clone());
         match entry.code {
             Some(0) => {
-                let resolved = match (&p.agent, conflicts.len()) {
-                    (None, _) => "No conflicts.".to_string(),
-                    (Some(a), n) => {
-                        let what = match n {
-                            0 => "the conflicts".to_string(),
-                            1 => format!("the conflict in {}", conflicts[0]),
-                            _ => format!("the conflicts in {}", conflicts.join(", ")),
-                        };
-                        match a.last_words() {
-                            Some(words) => format!("{} resolved {what}: {words}", a.name),
-                            None => format!("{} resolved {what}.", a.name),
-                        }
-                    }
-                };
+                let mut facts: Vec<(bool, String)> = Vec::new();
+                if let Some(stack) = host.stack(&run.path) {
+                    facts.push((
+                        true,
+                        format!("{} branches on {}", stack.branches.len(), stack.trunk),
+                    ));
+                }
                 let pushed = p.push.is_some() || p.plain.as_deref() == Some("gh stack sync");
-                let pushed = match (pushed, in_stack) {
-                    (true, true) => "Pushed, and the pull requests updated.",
-                    (true, false) => "Pushed.",
-                    (false, _) => "Not pushed.",
-                };
+                match (pushed, in_stack) {
+                    (true, true) => {
+                        facts.push((true, "Pushed".into()));
+                        facts.push((true, "The pull requests updated".into()));
+                    }
+                    (true, false) => facts.push((true, "Pushed".into())),
+                    (false, _) => facts.push((false, "Not pushed".into())),
+                }
                 let undo = p.undo.join("\n");
                 let chip = match p.undo.as_slice() {
                     [one] => short_undo(one),
@@ -2285,38 +2267,48 @@ impl Root {
                             },
                             t.done,
                         ))
-                        .child(div().child(format!("{resolved} {pushed}")))
+                        .child(resolved(p, &conflicts, t))
                         .child(
                             div()
                                 .flex()
                                 .flex_wrap()
-                                .gap(px(6.))
-                                .child(
-                                    primary(button("sync-review", "Review the changes", t), t)
-                                        .on_click(cx.listener(move |this, _, window, cx| {
-                                            this.review_changes(ws_id, run_id, window, cx)
-                                        })),
-                                )
-                                .when(!p.undo.is_empty(), |d| {
-                                    d.child(
-                                        ghost(button("sync-undo", "Undo:", t), t)
-                                            .child(copy_chip(chip, t))
-                                            .on_click(move |_, _, cx| {
-                                                cx.write_to_clipboard(
-                                                    gpui::ClipboardItem::new_string(undo.clone()),
-                                                )
-                                            }),
-                                    )
-                                }),
+                                .gap_x(px(14.))
+                                .gap_y(px(2.))
+                                .text_size(px(12.))
+                                .text_color(t.muted)
+                                .children(facts.into_iter().map(|(done, fact)| {
+                                    div()
+                                        .flex()
+                                        .gap(px(4.))
+                                        .child(
+                                            div()
+                                                .text_color(if done { t.done } else { t.muted })
+                                                .child(if done { "✓" } else { "–" }),
+                                        )
+                                        .child(fact)
+                                })),
                         )
-                        .child(note(match p.undo.len() > 1 {
-                            true => "Review opens the files tab in Branch mode. Undo copies the \
-                                     commands that set each branch back where it was."
-                                .into(),
-                            false => "Review opens the files tab in Branch mode. Undo copies the \
-                                      command that sets the branch back where it was."
-                                .into(),
-                        })),
+                        .when(!p.undo.is_empty(), |d| {
+                            d.child(
+                                div().flex().child(
+                                    ghost(button("sync-undo", "Undo:", t), t)
+                                        .child(copy_chip(chip, t))
+                                        .on_click(move |_, _, cx| {
+                                            cx.write_to_clipboard(gpui::ClipboardItem::new_string(
+                                                undo.clone(),
+                                            ))
+                                        }),
+                                ),
+                            )
+                            .child(note(match p.undo.len() > 1 {
+                                true => "Undo copies the commands that set each branch back \
+                                         where it was."
+                                    .into(),
+                                false => "Undo copies the command that sets the branch back \
+                                          where it was."
+                                    .into(),
+                            }))
+                        }),
                 )
             }
             Some(sync::STOPPED) => {
@@ -2759,6 +2751,97 @@ fn tag(text: &'static str, t: &Theme) -> Div {
         .text_size(px(10.5))
         .text_color(t.muted)
         .child(text)
+}
+
+/// What Sync stack's agent resolved: a line for each file, as its prompt
+/// asks, or its last words when it didn't write them so.
+fn resolved(p: &sync::Progress, conflicts: &[String], t: &Theme) -> Div {
+    let Some(agent) = &p.agent else {
+        return div().child("No conflicts.");
+    };
+    let said = agent.resolutions();
+    if said.is_empty() {
+        let what = match conflicts {
+            [] => "the conflicts".to_string(),
+            [one] => format!("the conflict in `{one}`"),
+            many => format!("the conflicts in `{}`", many.join("`, `")),
+        };
+        let words = match agent.last_words() {
+            Some(words) => format!("{} resolved {what}: {words}", agent.name),
+            None => format!("{} resolved {what}.", agent.name),
+        };
+        return div().child(code_spans(&words, t));
+    }
+    let mut files: Vec<(String, Option<String>)> =
+        (conflicts.iter()).map(|f| (f.clone(), None)).collect();
+    for (file, what) in said {
+        match files.iter_mut().find(|(f, _)| *f == file) {
+            Some(known) => known.1 = Some(what),
+            None => files.push((file, Some(what))),
+        }
+    }
+    div()
+        .flex()
+        .flex_col()
+        .gap(px(6.))
+        .child(match files.len() {
+            1 => format!("{} resolved the conflict:", agent.name),
+            n => format!("{} resolved the conflicts in {n} files:", agent.name),
+        })
+        .children(files.into_iter().map(|(file, what)| {
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(1.))
+                .pl(px(10.))
+                .border_l_2()
+                .border_color(t.done.opacity(0.45))
+                .child(
+                    div()
+                        .font_family(theme::mono())
+                        .text_size(px(11.5))
+                        .text_color(t.bright)
+                        .child(file),
+                )
+                .when_some(what, |d, what| d.child(code_spans(&capitalized(&what), t)))
+        }))
+}
+
+/// Text with its `code` drawn as code, as the agent writes it.
+fn code_spans(text: &str, t: &Theme) -> gpui::StyledText {
+    let run = |len: usize, code: bool| gpui::TextRun {
+        len,
+        font: gpui::font(if code {
+            theme::mono()
+        } else {
+            theme::UI_FONT.into()
+        }),
+        color: if code { t.bright } else { t.text },
+        background_color: code.then_some(t.bg),
+        underline: None,
+        strikethrough: None,
+    };
+    // With a backtick left open, none of it is code.
+    if text.matches('`').count() % 2 == 1 || !text.contains('`') {
+        return gpui::StyledText::new(text.to_string()).with_runs(vec![run(text.len(), false)]);
+    }
+    let mut plain = String::with_capacity(text.len());
+    let mut runs = Vec::new();
+    for (i, part) in text.split('`').enumerate() {
+        if !part.is_empty() {
+            plain.push_str(part);
+            runs.push(run(part.len(), i % 2 == 1));
+        }
+    }
+    gpui::StyledText::new(plain).with_runs(runs)
+}
+
+fn capitalized(text: &str) -> String {
+    let mut chars = text.chars();
+    match chars.next() {
+        Some(first) => first.to_uppercase().chain(chars).collect(),
+        None => String::new(),
+    }
 }
 
 /// A card in the output: a tinted box in `color`, as for a taken port.

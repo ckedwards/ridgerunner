@@ -1150,13 +1150,17 @@ stack`; the clicks are untried.
 - [ ] **With Push after, the whole stack** starts with `gh stack sync`; on a conflict it backs
       out, `gh stack rebase` stops on it, and the steps still read "Sync `gh stack sync` ·
       stopped on a conflict at <branch>, 2 of 3, commit 3 of 5 (…)".
-- [ ] **A clean sync:** ✓ Sync · no conflicts, ✓ Push, then "Synced the stack" with Review the
-      changes, which opens the files tab in Branch mode; Undo copies the `git update-ref`
-      lines, which set each branch back.
+- [ ] **A clean sync:** ✓ Sync · no conflicts, ✓ Push, then "Synced the stack", "No
+      conflicts.", and ✓ 3 branches on master, ✓ Pushed, ✓ The pull requests updated, on one
+      line; no review button; Undo copies the `git update-ref` lines, which set each branch
+      back.
 - [ ] **A conflict with Claude:** `claude -p` runs with the chosen model; its row says
       "Claude · Opus 5.5 resolves it" with its time, and its tools show under it as it uses
       them, not its raw stream; once it's done the branches are checked to hold the ones
       below before pushing.
+- [ ] **What the agent resolved:** after a conflict, the card says "Claude resolved the
+      conflicts in 2 files:", each path as code with the agent's line for it under, its own
+      `code` drawn as code; no git commands or branch states in it.
 - [ ] **A conflict with Copilot:** the same with `copilot -p`; `shell(git:*)`, `shell(gh
       stack)` and `write` let it edit, `git add` and continue without asking.
 - [ ] **When the agent fails:** "Claude couldn't finish the rebase", its last words, where the
