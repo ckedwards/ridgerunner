@@ -158,6 +158,7 @@ impl Root {
             let what = match tab {
                 Tab::Terminal(_) => format!("terminal \"{title}\""),
                 Tab::File { path, .. } => format!("file {path}"),
+                Tab::Scratch { .. } => format!("scratchpad \"{title}\", in no file yet"),
                 Tab::Page { url, view, .. } => {
                     let url = view.as_ref().map_or(url.as_str(), |v| v.read(cx).url());
                     match view {
@@ -214,6 +215,10 @@ impl Root {
             }
             Tab::File { view: Some(v), .. } => format!("Tab {number}, {}", v.read(cx).viewing(cx)),
             Tab::File { path, .. } => format!("Tab {number}, the file {path}"),
+            Tab::Scratch { view: Some(v), .. } => {
+                format!("Tab {number}, {}", v.read(cx).viewing(cx))
+            }
+            Tab::Scratch { .. } => format!("Tab {number}, a scratchpad, in no file yet"),
             Tab::Page { url, view, .. } => {
                 let url = view.as_ref().map_or(url.as_str(), |v| v.read(cx).url());
                 format!(

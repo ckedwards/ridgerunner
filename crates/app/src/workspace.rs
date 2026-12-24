@@ -427,6 +427,19 @@ fn file_path(worktree: &str, path: &str) -> String {
     }
 }
 
+/// A scratchpad's title, by its number: Untitled, then Untitled 2.
+pub fn untitled(n: u32) -> String {
+    match n {
+        0 | 1 => "Untitled".into(),
+        n => format!("Untitled {n}"),
+    }
+}
+
+/// The lowest number, from 1, that none of the scratchpads `taken` has.
+fn next_untitled(taken: &[u32]) -> u32 {
+    (1..).find(|n| !taken.contains(n)).unwrap_or(1)
+}
+
 /// The worktree a file tab's file is in, for a run in `worktree`.
 fn file_root(worktree: &str, path: &str) -> Option<String> {
     (!path.starts_with('/')).then(|| worktree.to_string())
@@ -560,6 +573,14 @@ pub enum Tab {
         view: Option<Entity<FileView>>,
         name: Option<String>,
     },
+    /// A scratchpad: text in no file until it's saved as one, which makes
+    /// it a file tab. Numbered in its run, for its title and the key its
+    /// text is kept by across a quit; with its view once shown.
+    Scratch {
+        n: u32,
+        view: Option<Entity<FileView>>,
+        name: Option<String>,
+    },
     /// A browser page, with its view once shown: a restored page loads when
     /// first shown, and stays loaded, told it's hidden, while another tab is.
     /// Without a view, `kept` is how it's to be when it loads.
@@ -627,9 +648,26 @@ impl Kept {
 }
 
 impl Tab {
-    /// A file with edits not saved.
+    /// A file with edits not saved, or a scratchpad with text.
     pub fn dirty(&self, cx: &App) -> bool {
-        matches!(self, Tab::File { view: Some(v), .. } if v.read(cx).dirty())
+        matches!(
+            self,
+            Tab::File { view: Some(v), .. } | Tab::Scratch { view: Some(v), .. }
+                if v.read(cx).dirty()
+        )
+    }
+
+    /// A scratchpad saved as the file at `path`, a path in the run's
+    /// worktree or a full one: it's that file's tab now, with the same view
+    /// and the name it was given.
+    pub fn became_file(&mut self, path: String) {
+        if let Tab::Scratch { view, name, .. } = self {
+            *self = Tab::File {
+                path,
+                view: view.take(),
+                name: name.take(),
+            };
+        }
     }
 
     /// The name given it, if any: it shows in place of the title.
@@ -637,6 +675,7 @@ impl Tab {
         match self {
             Tab::Terminal(Terminal { name, .. })
             | Tab::File { name, .. }
+            | Tab::Scratch { name, .. }
             | Tab::Page { name, .. }
             | Tab::Agent { name, .. } => name.as_deref(),
         }
@@ -652,7 +691,7 @@ impl Tab {
                 Some((page.muted(), page.audible()))
             }
             Tab::Page { kept, .. } | Tab::Agent { kept, .. } => Some((kept.muted, false)),
-            Tab::Terminal(_) | Tab::File { .. } => None,
+            Tab::Terminal(_) | Tab::File { .. } | Tab::Scratch { .. } => None,
         }
     }
 
@@ -663,7 +702,7 @@ impl Tab {
                 v.update(cx, |p, cx| p.set_muted(muted, cx))
             }
             Tab::Page { kept, .. } | Tab::Agent { kept, .. } => kept.muted = muted,
-            Tab::Terminal(_) | Tab::File { .. } => {}
+            Tab::Terminal(_) | Tab::File { .. } | Tab::Scratch { .. } => {}
         }
     }
 
@@ -674,6 +713,7 @@ impl Tab {
         match self {
             Tab::Terminal(Terminal { name, .. })
             | Tab::File { name, .. }
+            | Tab::Scratch { name, .. }
             | Tab::Page { name, .. }
             | Tab::Agent { name, .. } => *name = new,
         }
@@ -686,6 +726,7 @@ impl Tab {
         match self {
             Tab::Terminal(t) => t.title.clone(),
             Tab::File { path, .. } => path.rsplit('/').next().unwrap_or(path).to_string(),
+            Tab::Scratch { n, .. } => untitled(*n),
             Tab::Page { view: Some(v), .. } if !v.read(cx).title().is_empty() => {
                 v.read(cx).title().to_string()
             }
@@ -901,6 +942,11 @@ impl Workspace {
                             view: None,
                             name: None,
                         }),
+                        SavedKind::Scratch(n) => run.tabs.push(Tab::Scratch {
+                            n,
+                            view: None,
+                            name: None,
+                        }),
                         SavedKind::Page(page) => run.tabs.push(Tab::Page {
                             kept: Kept {
                                 zoom: page.zoom,
@@ -1087,7 +1133,9 @@ impl Workspace {
                 .place
                 .host
                 .update(cx, |host, _| host.close_session(&tab.session)),
-            Tab::File { view: Some(v), .. } => v.update(cx, |v, _| v.forget_unsaved()),
+            Tab::File { view: Some(v), .. } | Tab::Scratch { view: Some(v), .. } => {
+                v.update(cx, |v, _| v.forget_unsaved())
+            }
             Tab::File {
                 path, view: None, ..
             } => {
@@ -1096,6 +1144,11 @@ impl Workspace {
                     &target,
                     &run.file_path(&path),
                 ));
+            }
+            Tab::Scratch { n, view: None, .. } => {
+                let target = self.host.read(cx).target.to_string();
+                let key = crate::state::scratch_key(&target, &self.path, run.id, n);
+                crate::state::forget_unsaved(&key);
             }
             Tab::Page { .. } | Tab::Agent { .. } => {}
         }
@@ -1164,17 +1217,55 @@ impl Workspace {
         cx: &mut App,
     ) -> Option<Entity<FileView>> {
         let host = self.host.clone();
+        let target = host.read(cx).target.to_string();
         let run = self.runs.get_mut(self.active_run)?;
-        let worktree = run.path.clone();
-        let Some(Tab::File { path, view, .. }) = run.tabs.get_mut(index) else {
-            return None;
-        };
-        if view.is_none() {
-            let (root, full) = (file_root(&worktree, path), file_path(&worktree, path));
-            let engine = engine.clone();
-            *view = Some(cx.new(|cx| FileView::new(host, engine, root, full, window, cx)));
+        let (worktree, run_id) = (run.path.clone(), run.id);
+        let engine = engine.clone();
+        match run.tabs.get_mut(index)? {
+            Tab::File { path, view, .. } => {
+                if view.is_none() {
+                    let (root, full) = (file_root(&worktree, path), file_path(&worktree, path));
+                    *view = Some(cx.new(|cx| FileView::new(host, engine, root, full, window, cx)));
+                }
+                view.clone()
+            }
+            Tab::Scratch { n, view, .. } => {
+                if view.is_none() {
+                    let key = crate::state::scratch_key(&target, &self.path, run_id, *n);
+                    *view = Some(cx.new(|cx| FileView::scratch(host, engine, key, window, cx)));
+                }
+                view.clone()
+            }
+            _ => None,
         }
-        view.clone()
+    }
+
+    /// A new scratchpad at the end of the active run, shown: numbered with
+    /// the lowest number none of its scratchpads has.
+    pub fn add_scratch(
+        &mut self,
+        engine: &Entity<browser::Engine>,
+        window: &mut gpui::Window,
+        cx: &mut App,
+    ) {
+        let Some(run) = self.runs.get_mut(self.active_run) else {
+            return;
+        };
+        let taken: Vec<u32> = (run.tabs.iter())
+            .filter_map(|t| match t {
+                Tab::Scratch { n, .. } => Some(*n),
+                _ => None,
+            })
+            .collect();
+        run.tabs.push(Tab::Scratch {
+            n: next_untitled(&taken),
+            view: None,
+            name: None,
+        });
+        run.active_tab = run.tabs.len() - 1;
+        run.showing_changes = false;
+        let index = run.active_tab;
+        self.file_view(index, engine, window, cx);
     }
 
     /// The file view `view` of the run `run` was saved as the file at
@@ -1187,15 +1278,20 @@ impl Workspace {
         };
         let path = crate::new_file::tab_path(&run.path, full);
         for tab in &mut run.tabs {
-            if let Tab::File {
-                path: p,
-                view: Some(v),
-                ..
-            } = tab
-                && v == view
-            {
-                *p = path;
-                return;
+            match tab {
+                Tab::File {
+                    path: p,
+                    view: Some(v),
+                    ..
+                } if v == view => {
+                    *p = path;
+                    return;
+                }
+                Tab::Scratch { view: Some(v), .. } if v == view => {
+                    tab.became_file(path);
+                    return;
+                }
+                _ => {}
             }
         }
         let inside = (!path.starts_with('/')).then(|| path.clone());
@@ -1238,6 +1334,8 @@ impl Workspace {
             return;
         }
         let worktree = run.path.clone();
+        let target = host.read(cx).target.to_string();
+        let run_id = run.id;
         match run.tabs.get_mut(run.active_tab) {
             Some(Tab::File {
                 path,
@@ -1247,6 +1345,15 @@ impl Workspace {
                 let (root, full) = (file_root(&worktree, path), file_path(&worktree, path));
                 let engine = engine.clone();
                 *view = Some(cx.new(|cx| FileView::new(host, engine, root, full, window, cx)));
+            }
+            Some(Tab::Scratch {
+                n,
+                view: view @ None,
+                ..
+            }) => {
+                let key = crate::state::scratch_key(&target, &self.path, run_id, *n);
+                let engine = engine.clone();
+                *view = Some(cx.new(|cx| FileView::scratch(host, engine, key, window, cx)));
             }
             Some(Tab::Page {
                 url,
@@ -1382,6 +1489,11 @@ impl Workspace {
                 let target = self.host.read(cx).target.to_string();
                 let file = run.file_path(path);
                 crate::state::has_unsaved(&crate::state::unsaved_key(&target, &file))
+            }
+            Tab::Scratch { n, view: None, .. } => {
+                let target = self.host.read(cx).target.to_string();
+                let key = crate::state::scratch_key(&target, &self.path, run.id, *n);
+                crate::state::has_unsaved(&key)
             }
             tab => tab.dirty(cx),
         }
@@ -1536,7 +1648,9 @@ impl Run {
         std::iter::once(self.agent.session.clone())
             .chain(self.tabs.iter().filter_map(|t| match t {
                 Tab::Terminal(t) => Some(t.session.clone()),
-                Tab::File { .. } | Tab::Page { .. } | Tab::Agent { .. } => None,
+                Tab::File { .. } | Tab::Scratch { .. } | Tab::Page { .. } | Tab::Agent { .. } => {
+                    None
+                }
             }))
             .collect()
     }
@@ -1628,6 +1742,7 @@ impl Run {
                                 .unwrap_or(1),
                         ),
                         Tab::File { path, .. } => SavedKind::File(path.clone()),
+                        Tab::Scratch { n, .. } => SavedKind::Scratch(*n),
                         Tab::Page { view: Some(v), .. } => {
                             SavedKind::Page(Kept::of(v.read(cx)).saved(v.read(cx).url().into()))
                         }
@@ -1797,6 +1912,35 @@ pub(crate) fn moved(index: usize, from: usize, to: usize) -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn scratchpads_are_untitled_then_numbered_from_the_lowest_free() {
+        assert_eq!(untitled(1), "Untitled");
+        assert_eq!(untitled(2), "Untitled 2");
+        assert_eq!(next_untitled(&[]), 1);
+        assert_eq!(next_untitled(&[1, 2]), 3);
+        // The first one closed, its number is the next one's.
+        assert_eq!(next_untitled(&[2, 3]), 1);
+        assert_eq!(next_untitled(&[1, 3]), 2);
+    }
+
+    #[test]
+    fn a_scratchpad_saved_becomes_its_files_tab_keeping_its_name() {
+        let mut tab = Tab::Scratch {
+            n: 2,
+            view: None,
+            name: Some("notes".into()),
+        };
+        tab.became_file("docs/notes.md".into());
+        assert!(matches!(
+            &tab,
+            Tab::File { path, view: None, name: Some(name) }
+                if path == "docs/notes.md" && name == "notes"
+        ));
+        // A file tab stays as it is.
+        tab.became_file("other.md".into());
+        assert!(matches!(&tab, Tab::File { path, .. } if path == "docs/notes.md"));
+    }
     use std::time::Duration;
 
     /// A page tab not loaded yet is muted and unmuted as it'll load, and
