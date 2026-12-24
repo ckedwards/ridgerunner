@@ -9,6 +9,7 @@ use crate::clipped::{self, Clipped};
 use crate::file::{FileView, PageEngine};
 use crate::host::Host;
 use crate::menu::{context_item, context_menu, icon};
+use crate::new_file::{self, Refused};
 use crate::shortcuts::{Id, Keys, Place as KeyPlace};
 use crate::split::{self, OpenEdge, Sizes, TreeEdge};
 use crate::state;
@@ -18,7 +19,9 @@ use gpui::{
     MouseButton, MouseDownEvent, Pixels, Point, ScrollHandle, ScrollStrategy, SharedString,
     UniformListScrollHandle, Window, anchored, deferred, div, prelude::*, px, uniform_list,
 };
+use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::scroll::Scrollbar;
+use gpui_kit::component::tooltip::Tooltip;
 use proto::{Change, ChangeSet, DiffLine, LineKind, Mode, TreeEntry};
 use std::collections::{BTreeMap, HashMap, HashSet};
 
@@ -70,8 +73,10 @@ pub struct ChangesView {
     as_diff: Option<bool>,
     open_folded: bool,
     tree_folded: bool,
-    /// A file's menu, from a right click, and where.
-    menu: Option<(String, Point<Pixels>)>,
+    /// A file's or a folder's menu, from a right click, and where.
+    menu: Option<(Menu, Point<Pixels>)>,
+    /// A new file being named, in the tree.
+    naming: Option<Naming>,
     /// Focus the shown file's editor once it is made.
     focus_file: bool,
     /// A file was shown: the first changed one is shown only until then, so
@@ -104,8 +109,41 @@ struct Opened {
     _edits: Option<gpui::Subscription>,
 }
 
+/// What a right click was on.
+#[derive(Clone)]
+enum Menu {
+    /// A file, in the tree or the open list, by its path.
+    File(String),
+    /// A folder in the tree, by its path; "" for the tree's empty space,
+    /// which is the worktree's top.
+    Folder(String),
+}
+
+/// A new file's name, typed in a field in the tree, under the folder it's
+/// typed in, or at the top for the worktree's root.
+struct Naming {
+    /// The folder, from the worktree's root; "" for the root.
+    folder: String,
+    input: Entity<InputState>,
+    /// What's under the field: the path Enter makes, or why it won't.
+    note: Result<String, String>,
+    /// Being made on the host.
+    making: bool,
+    _heard: gpui::Subscription,
+}
+
+/// A row of the tree: a file or folder, or the new file's field and the
+/// note under it.
+#[derive(Clone, Copy, PartialEq)]
+enum Kind {
+    Entry,
+    Field,
+    Note,
+}
+
 #[derive(Clone)]
 struct Row {
+    kind: Kind,
     path: String,
     name: String,
     depth: u16,
@@ -144,6 +182,7 @@ impl ChangesView {
             open_folded: false,
             tree_folded: false,
             menu: None,
+            naming: None,
             focus_file: false,
             picked: false,
             first_shown: false,
@@ -693,6 +732,7 @@ impl ChangesView {
                     let path = format!("{prefix}{name}");
                     let open = !closed.contains(&path);
                     rows.push(Row {
+                        kind: Kind::Entry,
                         path: path.clone(),
                         name: name.to_string(),
                         depth,
@@ -707,6 +747,7 @@ impl ChangesView {
                 }
                 for (name, change) in &folder.files {
                     rows.push(Row {
+                        kind: Kind::Entry,
                         path: format!("{prefix}{name}"),
                         name: name.to_string(),
                         depth,
@@ -730,6 +771,7 @@ impl ChangesView {
                     };
                     let open = entry.dir && view.opened.contains(&path);
                     rows.push(Row {
+                        kind: Kind::Entry,
                         path: path.clone(),
                         name: entry.name.clone(),
                         depth,
@@ -745,7 +787,187 @@ impl ChangesView {
             }
             walk(self, "", 0, &mut rows);
         }
+        // The new file's field, and its note: first in the folder it's
+        // typed in, or at the top.
+        if let Some(naming) = &self.naming {
+            let (at, depth) = match naming.folder.as_str() {
+                "" => (0, 0),
+                folder => match rows.iter().position(|r| r.dir && r.path == folder) {
+                    Some(i) => (i + 1, rows[i].depth + 1),
+                    None => (0, 0),
+                },
+            };
+            for (i, kind) in [Kind::Field, Kind::Note].into_iter().enumerate() {
+                rows.insert(
+                    at + i,
+                    Row {
+                        kind,
+                        path: String::new(),
+                        name: String::new(),
+                        depth,
+                        dir: false,
+                        open: false,
+                        change: None,
+                        changed: 0,
+                    },
+                );
+            }
+        }
         self.rows = rows;
+    }
+
+    /// Opens the field for a new file's name in `folder`, "" for the root,
+    /// with `start` in it, selected, to type over or after.
+    fn start_naming(
+        &mut self,
+        folder: String,
+        start: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.menu = None;
+        self.tree_folded = false;
+        // Its folder opens, to type in it.
+        if !folder.is_empty() {
+            if self.changed_only {
+                self.closed.remove(&folder);
+            } else if self.opened.insert(folder.clone()) && !self.children.contains_key(&folder) {
+                self.fetch_children(folder.clone(), cx);
+            }
+        }
+        let input = cx.new(|cx| {
+            let mut state =
+                InputState::new(window, cx).placeholder("A name, or a path such as docs/notes.md");
+            state.set_value(start.clone(), window, cx);
+            if !start.is_empty() {
+                state.select_all(window, cx);
+            }
+            state
+        });
+        input.update(cx, |s, cx| s.focus(window, cx));
+        let heard = cx.subscribe(&input, |v, _, event: &InputEvent, cx| match event {
+            InputEvent::Change => {
+                v.judge_name(cx);
+                cx.notify();
+            }
+            InputEvent::PressEnter { .. } => v.make_new_file(cx),
+            _ => {}
+        });
+        self.naming = Some(Naming {
+            folder,
+            input,
+            note: Ok(String::new()),
+            making: false,
+            _heard: heard,
+        });
+        self.judge_name(cx);
+        self.rebuild();
+        if let Some(i) = self.rows.iter().position(|r| r.kind == Kind::Field) {
+            self.tree_scroll.scroll_to_item(i, ScrollStrategy::Top);
+        }
+        cx.notify();
+    }
+
+    /// The new file's path from what's typed, or why it won't do.
+    fn typed_new_file(&self, cx: &App) -> Option<Result<String, Refused>> {
+        let naming = self.naming.as_ref()?;
+        let typed = naming.input.read(cx).value().to_string();
+        Some(new_file::typed_path(&naming.folder, &typed).and_then(
+            |path| match self.is_there(&path) {
+                true => Err(Refused::There(path)),
+                false => Ok(path),
+            },
+        ))
+    }
+
+    /// Puts under the field what Enter would make, or why it won't.
+    fn judge_name(&mut self, cx: &mut Context<Self>) {
+        let Some(judged) = self.typed_new_file(cx) else {
+            return;
+        };
+        if let Some(naming) = &mut self.naming {
+            naming.note = match judged {
+                Ok(path) => Ok(path),
+                // Nothing typed yet is no trouble: the note says what to type.
+                Err(Refused::Empty) => Ok(String::new()),
+                Err(refused) => Err(refused.says()),
+            };
+        }
+    }
+
+    /// Whether the tree knows a file or folder at `path`: a changed one, or
+    /// one listed in a folder opened. Any other is found by `ridged`, which
+    /// makes a file only where there's none.
+    fn is_there(&self, path: &str) -> bool {
+        let changed = match &self.set {
+            Some(Ok(set)) => set.files.iter().any(|f| {
+                f.change != Change::Deleted
+                    && (f.path == path || f.path.starts_with(&format!("{path}/")))
+            }),
+            _ => false,
+        };
+        let (folder, name) = path.rsplit_once('/').unwrap_or(("", path));
+        let listed = (self.children.get(folder).into_iter().flatten())
+            .any(|e| e.name == name && e.change != Some(Change::Deleted));
+        changed || listed
+    }
+
+    /// Makes the file named on the host, empty, then opens it, kept, with
+    /// the keys in its editor.
+    fn make_new_file(&mut self, cx: &mut Context<Self>) {
+        let Some(judged) = self.typed_new_file(cx) else {
+            return;
+        };
+        let Some(naming) = self.naming.as_mut().filter(|n| !n.making) else {
+            return;
+        };
+        let path = match judged {
+            Ok(path) => path,
+            Err(refused) => {
+                naming.note = Err(refused.says());
+                cx.notify();
+                return;
+            }
+        };
+        naming.making = true;
+        let full = format!("{}/{path}", self.path);
+        let view = cx.entity().downgrade();
+        self.host.update(cx, |h, _| {
+            h.create_file(full, String::new(), move |result, cx| {
+                let _ = view.update(cx, |v, cx| v.new_file_made(path, result, cx));
+            })
+        });
+        cx.notify();
+    }
+
+    /// The new file is made: it opens, kept, its editor taking the keys,
+    /// and the tree looks again to show it.
+    fn new_file_made(&mut self, path: String, result: Result<u64, String>, cx: &mut Context<Self>) {
+        match result {
+            Ok(_) => {
+                self.naming = None;
+                self.look(cx);
+                self.open_file(path, None, cx);
+                self.focus_file = true;
+            }
+            Err(e) => {
+                if let Some(naming) = &mut self.naming {
+                    naming.making = false;
+                    naming.note = Err(e);
+                }
+            }
+        }
+        self.rebuild();
+        cx.notify();
+    }
+
+    /// Drops the new file's field, the keys going back to the tree.
+    fn cancel_naming(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.naming.take().is_some() {
+            self.rebuild();
+            window.focus(&self.focus, cx);
+            cx.notify();
+        }
     }
 
     /// A file clicked, in the tree or the open list: shown, or with a double
@@ -794,6 +1016,11 @@ impl ChangesView {
         range
             .filter_map(|i| self.rows.get(i).cloned())
             .map(|row| {
+                match row.kind {
+                    Kind::Field => return self.name_field(&t, row.depth, cx),
+                    Kind::Note => return self.name_note(&t, row.depth),
+                    Kind::Entry => {}
+                }
                 let selected = self.selected.as_deref() == Some(row.path.as_str());
                 let color = match (&row.change, row.dir) {
                     (Some(c), _) => change_color(&t, c),
@@ -859,11 +1086,17 @@ impl ChangesView {
                             }
                         })
                     })
-                    .when(!dir && !ghost, |d| {
+                    .when(!ghost, |d| {
                         d.on_mouse_down(
                             MouseButton::Right,
                             cx.listener(move |v, ev: &MouseDownEvent, _, cx| {
-                                v.menu = Some((path.clone(), ev.position));
+                                // Its own, not the empty space's under it.
+                                cx.stop_propagation();
+                                let on = match dir {
+                                    true => Menu::Folder(path.clone()),
+                                    false => Menu::File(path.clone()),
+                                };
+                                v.menu = Some((on, ev.position));
                                 cx.notify();
                             }),
                         )
@@ -871,6 +1104,86 @@ impl ChangesView {
                     .into_any_element()
             })
             .collect()
+    }
+
+    /// The new file's field, in the tree: Enter makes the file, Esc drops
+    /// the field.
+    fn name_field(&self, t: &Theme, depth: u16, cx: &mut Context<Self>) -> gpui::AnyElement {
+        let Some(naming) = &self.naming else {
+            return div().into_any_element();
+        };
+        div()
+            .id("new-file-field")
+            .w_full()
+            .h(px(ROW))
+            .flex()
+            .items_center()
+            .gap(px(6.))
+            .pl(px(10. + 14. * depth as f32))
+            .pr(px(8.))
+            .child(div().w(px(8.)).flex_none().text_color(t.faint).child("+"))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .h(px(ROW - 2.))
+                    .flex()
+                    .items_center()
+                    .px(px(5.))
+                    .bg(t.bg)
+                    .border_1()
+                    .border_color(match naming.note {
+                        Ok(_) => t.accent,
+                        Err(_) => t.error,
+                    })
+                    .rounded(px(4.))
+                    .text_size(px(12.))
+                    .text_color(t.bright)
+                    .child(
+                        Input::new(&naming.input)
+                            .appearance(false)
+                            .px_0()
+                            .flex_1()
+                            .min_w_0(),
+                    ),
+            )
+            // A click in it stays in it, rather than taking the keys to the
+            // tree.
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_key_down(cx.listener(|v, ev: &KeyDownEvent, window, cx| {
+                if ev.keystroke.key == "escape" {
+                    cx.stop_propagation();
+                    v.cancel_naming(window, cx);
+                }
+            }))
+            .into_any_element()
+    }
+
+    /// The line under the new file's field: what Enter makes, or why it
+    /// won't.
+    fn name_note(&self, t: &Theme, depth: u16) -> gpui::AnyElement {
+        let Some(naming) = &self.naming else {
+            return div().into_any_element();
+        };
+        let (text, color) = match &naming.note {
+            _ if naming.making => ("Making it…".to_string(), t.muted),
+            Ok(path) if path.is_empty() => (Refused::Empty.says(), t.muted),
+            Ok(path) => (format!("Enter makes {path} · Esc cancels"), t.muted),
+            Err(why) => (why.clone(), t.error),
+        };
+        let text = Clipped::new(text);
+        div()
+            .id("new-file-note")
+            .tooltip(text.tooltip())
+            .w_full()
+            .h(px(ROW))
+            .flex()
+            .items_center()
+            .pl(px(24. + 14. * depth as f32))
+            .pr(px(8.))
+            .text_size(px(11.5))
+            .child(text.text().flex_1().text_color(color))
+            .into_any_element()
     }
 
     fn diff_rows(
@@ -1094,12 +1407,45 @@ impl ChangesView {
                     .child(label),
             );
         }
+        // A new file, in the shown file's folder unless that's typed over.
+        let new = div()
+            .id("new-file")
+            .tooltip(|window, cx| Tooltip::new("New file").build(window, cx))
+            .flex_none()
+            .w(px(20.))
+            .h(px(20.))
+            .flex()
+            .items_center()
+            .justify_center()
+            .rounded(px(4.))
+            .text_size(px(15.))
+            .font_weight(FontWeight::NORMAL)
+            .text_color(if self.naming.is_some() {
+                t.bright
+            } else {
+                t.muted
+            })
+            .when(self.naming.is_some(), |d| d.bg(t.hover))
+            .hover(|s| s.bg(t.hover).text_color(t.bright))
+            .child("+")
+            .on_click(cx.listener(|v, _, window, cx| {
+                cx.stop_propagation();
+                let start = new_file::header_start(v.selected.as_deref());
+                v.start_naming(String::new(), start, window, cx);
+            }));
         section_header(t, "tree-fold", "Files", self.tree_folded)
             .on_click(cx.listener(|v, _, _, cx| {
                 v.tree_folded = !v.tree_folded;
                 cx.notify();
             }))
-            .child(seg)
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(6.))
+                    .child(seg)
+                    .child(new),
+            )
     }
 
     /// The open files, under the tree.
@@ -1190,7 +1536,7 @@ impl ChangesView {
                     .on_mouse_down(
                         MouseButton::Right,
                         cx.listener(move |v, ev: &MouseDownEvent, _, cx| {
-                            v.menu = Some((path.clone(), ev.position));
+                            v.menu = Some((Menu::File(path.clone()), ev.position));
                             cx.notify();
                         }),
                     )
@@ -1199,18 +1545,32 @@ impl ChangesView {
             .collect()
     }
 
-    /// A file's menu: keep it open or close it, or open it in a tab of its
-    /// own.
+    /// A file's menu: keep it open or close it, open it in a tab of its
+    /// own, or a new file beside it. A folder's, or the tree's empty space's,
+    /// has the new file alone, in that folder.
     fn file_menu(&self, t: &Theme, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
-        let (file, at) = self.menu.clone()?;
-        let open = self.open.iter().find(|o| o.path == file);
+        let (on, at) = self.menu.clone()?;
         let item = |id, icon, label| context_item(t, id, icon, label, None);
+        let new_file = |folder: String| {
+            item("file-menu-new", icon::NEW_FILE, "New file…").on_click(cx.listener(
+                move |v, _, window, cx| v.start_naming(folder.clone(), String::new(), window, cx),
+            ))
+        };
+        let menu = context_menu(t).on_mouse_down_out(cx.listener(|v, _, _, cx| {
+            v.menu = None;
+            cx.notify();
+        }));
+        let file = match on {
+            Menu::Folder(folder) => {
+                let menu = menu.child(new_file(folder));
+                return Some(deferred(anchored().position(at).child(menu)).into_any_element());
+            }
+            Menu::File(file) => file,
+        };
+        let open = self.open.iter().find(|o| o.path == file);
+        let folder = new_file::folder_of(&file, false);
         let (keep, close, tab) = (file.clone(), file.clone(), file);
-        let menu = context_menu(t)
-            .on_mouse_down_out(cx.listener(|v, _, _, cx| {
-                v.menu = None;
-                cx.notify();
-            }))
+        let menu = menu
             .when(open.is_none_or(|o| o.preview), |m| {
                 m.child(
                     item("file-menu-keep", icon::KEEP_OPEN, "Keep open").on_click(cx.listener(
@@ -1239,7 +1599,8 @@ impl ChangesView {
                         cx.notify();
                     },
                 )),
-            );
+            )
+            .child(new_file(folder));
         Some(deferred(anchored().position(at).child(menu)).into_any_element())
     }
 }
@@ -1271,6 +1632,14 @@ impl Render for ChangesView {
             .flex_1()
             .min_h_0()
             .py(px(4.))
+            // Under the rows: the worktree's top, for a new file there.
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(|v, ev: &MouseDownEvent, _, cx| {
+                    v.menu = Some((Menu::Folder(String::new()), ev.position));
+                    cx.notify();
+                }),
+            )
             .child(
                 uniform_list(
                     "tree",

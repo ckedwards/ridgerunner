@@ -166,8 +166,8 @@ pub enum Request {
     ReadFile {
         path: String,
     },
-    /// Make a file that isn't there yet, with `text` in it: refused if
-    /// there's one, its folder having to be there.
+    /// Make a file that isn't there yet, with `text` in it, and the folders
+    /// on its way that aren't: refused if there's one.
     CreateFile {
         path: String,
         text: String,
@@ -797,10 +797,11 @@ pub enum Event {
         path: String,
         result: Result<u64, WriteRefused>,
     },
-    /// A [`Request::CreateFile`] done, or why not.
+    /// A [`Request::CreateFile`] done, with the digest of the file made, or
+    /// why not.
     FileCreated {
         path: String,
-        result: Result<(), String>,
+        result: Result<u64, String>,
     },
     /// The sessions of an [`Request::EndSessions`] have ended, and all
     /// they started.

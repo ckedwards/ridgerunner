@@ -218,15 +218,17 @@ pub fn read_bytes(path: &str, unless: Option<u64>) -> Result<proto::FileBytes> {
     })
 }
 
-/// Writes `text` over the file at `path`, unless its bytes no longer have
-/// digest `base`: an agent's change since the app read it is never written
-/// over. A file that already holds `text`, as after a save sent again on a
-/// new connection, is saved. Written beside it and renamed over it, keeping
-/// its permissions, so a crash leaves the old file or the new one; through
-/// a link, the file it links to.
-/// Makes a file that isn't there yet; one that is is left as it is.
-pub fn create_file(path: &str, text: &str) -> std::result::Result<(), String> {
+/// Makes a file that isn't there yet, with the folders on its way that
+/// aren't either, and gives the digest of what it holds; one that is there
+/// is left as it is.
+pub fn create_file(path: &str, text: &str) -> std::result::Result<u64, String> {
     use std::io::Write;
+    if let Some(folder) = Path::new(path)
+        .parent()
+        .filter(|f| !f.as_os_str().is_empty())
+    {
+        std::fs::create_dir_all(folder).map_err(|e| format!("{}: {e}", folder.display()))?;
+    }
     let mut file = std::fs::OpenOptions::new()
         .write(true)
         .create_new(true)
@@ -236,9 +238,16 @@ pub fn create_file(path: &str, text: &str) -> std::result::Result<(), String> {
             _ => format!("{path}: {e}"),
         })?;
     file.write_all(text.as_bytes())
-        .map_err(|e| format!("{path}: {e}"))
+        .map_err(|e| format!("{path}: {e}"))?;
+    Ok(proto::digest(text.as_bytes()))
 }
 
+/// Writes `text` over the file at `path`, unless its bytes no longer have
+/// digest `base`: an agent's change since the app read it is never written
+/// over. A file that already holds `text`, as after a save sent again on a
+/// new connection, is saved. Written beside it and renamed over it, keeping
+/// its permissions, so a crash leaves the old file or the new one; through
+/// a link, the file it links to.
 pub fn write_file(path: &str, text: &str, base: u64) -> std::result::Result<u64, WriteRefused> {
     let failed = |e: std::io::Error| WriteRefused::Failed(format!("{path}: {e}"));
     let target = std::fs::canonicalize(path).map_err(failed)?;
@@ -597,11 +606,27 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join(".ridgerunner.yaml");
         let path = path.to_str().unwrap();
-        assert_eq!(create_file(path, "commands: {}\n"), Ok(()));
+        assert_eq!(
+            create_file(path, "commands: {}\n"),
+            Ok(proto::digest(b"commands: {}\n"))
+        );
         assert_eq!(std::fs::read_to_string(path).unwrap(), "commands: {}\n");
         let again = create_file(path, "other").unwrap_err();
         assert!(again.ends_with("is there already"), "{again}");
         assert_eq!(std::fs::read_to_string(path).unwrap(), "commands: {}\n");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_new_file_makes_the_folders_on_its_way() {
+        let dir = std::env::temp_dir().join(format!("create-folders-{}", std::process::id()));
+        let path = dir.join("docs/drafts/plan.md");
+        let path = path.to_str().unwrap();
+        assert_eq!(create_file(path, ""), Ok(proto::digest(b"")));
+        assert_eq!(std::fs::read_to_string(path).unwrap(), "");
+        // A folder can't be made where a file is.
+        let under_a_file = dir.join("docs/drafts/plan.md/more.md");
+        assert!(create_file(under_a_file.to_str().unwrap(), "").is_err());
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

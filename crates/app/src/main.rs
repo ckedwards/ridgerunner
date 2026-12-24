@@ -20,6 +20,7 @@ mod look;
 mod markdown;
 mod memory;
 mod menu;
+mod new_file;
 mod page_tab;
 mod shortcuts;
 mod split;
