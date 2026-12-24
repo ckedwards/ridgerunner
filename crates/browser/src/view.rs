@@ -162,6 +162,13 @@ impl Engine {
                     );
                 }
             }
+            Delivery::Message(FromHost::Cookie { request, value }) => {
+                // Requests are numbered across pages: the one that asked takes it.
+                for page in self.pages.values().filter_map(|p| p.upgrade()) {
+                    let value = value.clone();
+                    page.update(cx, |p, _| p.cookie_came(request, value));
+                }
+            }
             Delivery::Message(message) => {
                 if let Some(page) = message.view().and_then(|v| page(self, v)) {
                     page.update(cx, |p, cx| p.deliver(message, cx));
@@ -186,7 +193,17 @@ pub enum PageEvent {
     Changed,
     /// It asked for a new window: a page for this URL.
     NewWindow(String),
+    /// It was sent to a sign-in that refuses this browser (Entra's), and was
+    /// stopped there: a cookie handoff could get it through.
+    SignIn(crate::sign_in::Handoff),
+    /// With the handoff on, the page it finished loading was a 404: maybe
+    /// one it may see only signed in, so a handoff may be worth offering.
+    NotFound,
 }
+
+/// Cookie requests, numbered across every page: the answer comes to no page
+/// in particular.
+static NEXT_COOKIE_REQUEST: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
 
 pub struct PageView {
     id: u64,
@@ -267,6 +284,18 @@ pub struct PageView {
     forced: Option<(u32, u32)>,
     /// Where a find is: the current match from 0, and the count once known.
     found: Option<(u64, Option<u64>)>,
+    /// Its navigations, for the page a sign-in was for.
+    sign_in: crate::sign_in::Tracker,
+    /// Whether to stop it at a sign-in that refuses this browser, and say so
+    /// (`PageEvent::SignIn`): the cookie handoff's setting.
+    stop_at_sign_in: bool,
+    /// Stopped at such a sign-in: until the next navigation begins it shows
+    /// the page it was for, and draws nothing of the sign-in's page, its
+    /// address or its title. A cell, as going back, forward or elsewhere
+    /// ends it too.
+    held: std::cell::Cell<bool>,
+    /// Cookies asked of the host and not answered yet, by request.
+    cookies: HashMap<u64, oneshot::Sender<Option<String>>>,
 }
 
 /// The smallest and largest size that can be forced, in CSS pixels.
@@ -363,6 +392,11 @@ const SCROLL_CHECK: Duration = Duration::from_millis(600);
 
 /// The script that answers where a page is scrolled.
 const SCROLLED: &str = "JSON.stringify([scrollX, scrollY])";
+
+/// The HTTP status of the page's own load, as a string: empty if Ladybird
+/// has no timing for it.
+const STATUS: &str =
+    r#"String(performance.getEntriesByType("navigation")[0]?.responseStatus ?? "")"#;
 
 /// What a page covered while it loads waits for before it's shown.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -502,6 +536,10 @@ impl PageView {
             cover_lift: None,
             forced: None,
             found: None,
+            sign_in: Default::default(),
+            stop_at_sign_in: false,
+            held: std::cell::Cell::new(false),
+            cookies: HashMap::new(),
         }
     }
 
@@ -860,14 +898,21 @@ impl PageView {
     }
 
     pub fn back(&self) {
+        self.held.set(false);
         self.send(Message::new(ToHost::Traverse, self.id).i32(-1));
     }
 
     pub fn forward(&self) {
+        self.held.set(false);
         self.send(Message::new(ToHost::Traverse, self.id).i32(1));
     }
 
     pub fn reload(&self) {
+        // Held at a sign-in, Ladybird's page is the sign-in: the page it was
+        // for is the one to load again.
+        if self.held.get() {
+            return self.load(&self.url);
+        }
         self.send(Message::new(ToHost::Reload, self.id));
     }
 
@@ -996,7 +1041,77 @@ impl PageView {
     }
 
     pub fn load(&self, url: &str) {
+        self.held.set(false);
         self.send(Message::new(ToHost::LoadUrl, self.id).str(url));
+    }
+
+    /// Whether the page stops at a sign-in that refuses this browser, and
+    /// says so with `PageEvent::SignIn`.
+    pub fn set_stop_at_sign_in(&mut self, stop: bool) {
+        self.stop_at_sign_in = stop;
+    }
+
+    /// Asks the page its status, to say `NotFound` if it's a 404 and the
+    /// page is still the one finished when it answers.
+    fn offer_on_not_found(&mut self, cx: &mut Context<Self>) {
+        let on_web =
+            url::Url::parse(&self.url).is_ok_and(|u| matches!(u.scheme(), "https" | "http"));
+        if !on_web {
+            return;
+        }
+        let finished = self.url.clone();
+        let status = self.evaluate(STATUS);
+        cx.spawn(async move |this, cx| {
+            if status.await.ok().and_then(Result::ok).as_deref() != Some("404") {
+                return;
+            }
+            let _ = this.update(cx, |p, cx| {
+                if p.url == finished && !p.held.get() {
+                    cx.emit(PageEvent::NotFound);
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// A handoff for the site on screen, started by hand.
+    pub fn handoff_by_hand(&self) -> Option<crate::sign_in::Handoff> {
+        self.sign_in.by_hand(&self.url)
+    }
+
+    /// Gives the jar every page uses these cookies: each one's URL and its
+    /// `Set-Cookie` line. They're set in order, before anything sent after.
+    pub fn set_cookies(&self, cookies: &[(String, String)]) {
+        let mut message = Message::new(ToHost::SetCookies, self.id).u32(cookies.len() as u32);
+        for (url, line) in cookies {
+            message = message.str(url).str(line);
+        }
+        self.send(message);
+    }
+
+    /// The value of the cookie `name` that a request to `url` carries, if the
+    /// jar has one. Dropped, unanswered, if the host ends first.
+    pub fn get_cookie(&mut self, url: &str, name: &str) -> oneshot::Receiver<Option<String>> {
+        let (tx, rx) = oneshot::channel();
+        if self.host.is_none() {
+            let _ = tx.send(None);
+            return rx;
+        }
+        let request = NEXT_COOKIE_REQUEST.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        self.cookies.insert(request, tx);
+        self.send(
+            Message::new(ToHost::GetCookie, self.id)
+                .u64(request)
+                .str(url)
+                .str(name),
+        );
+        rx
+    }
+
+    fn cookie_came(&mut self, request: u64, value: Option<String>) {
+        if let Some(tx) = self.cookies.remove(&request) {
+            let _ = tx.send(value);
+        }
     }
 
     fn send(&self, message: Message) {
@@ -1008,19 +1123,41 @@ impl PageView {
     fn gone(&mut self, cx: &mut Context<Self>) {
         self.host = None;
         self.evaluations.clear();
+        self.cookies.clear();
         self.error = Some("The browser's host process ended. Open the page again.".into());
         cx.notify();
     }
 
     fn deliver(&mut self, message: FromHost, cx: &mut Context<Self>) {
         match message {
+            FromHost::Title { .. } if self.held.get() => {}
             FromHost::Title { title, .. } => {
                 self.title = title.into();
                 cx.emit(PageEvent::Title);
                 cx.notify();
             }
+            FromHost::LoadStart { url, .. } => {
+                self.sign_in.load_start(&url);
+                if self.held.replace(false) {
+                    cx.notify();
+                }
+            }
+            FromHost::Url { .. } if self.held.get() => {}
             FromHost::Url { url, .. } => {
-                self.url = url.into();
+                let handoff = self.sign_in.committed(&url);
+                if let Some(handoff) = handoff.filter(|_| self.stop_at_sign_in) {
+                    // Entra has had the request and refused it: nothing more
+                    // of its page is wanted, and the page it was for is shown
+                    // while the handoff runs.
+                    self.send(Message::new(ToHost::Stop, self.id));
+                    self.held.set(true);
+                    self.url = handoff.wanted.clone().into();
+                    self.title = SharedString::default();
+                    cx.emit(PageEvent::SignIn(handoff));
+                    cx.emit(PageEvent::Title);
+                } else {
+                    self.url = url.into();
+                }
                 cx.emit(PageEvent::Changed);
                 cx.notify();
             }
@@ -1063,7 +1200,10 @@ impl PageView {
                 }
             }
             FromHost::LoadFinished { url, .. } => {
-                self.url = url.into();
+                // Held at a sign-in, the page finished is the sign-in's.
+                if !self.held.get() {
+                    self.url = url.into();
+                }
                 self.typed = false;
                 // Ladybird can take a zoom kept for the site in its place.
                 if self.zoom != 1. {
@@ -1071,6 +1211,9 @@ impl PageView {
                 }
                 if self.agent_may_use {
                     self.run_script(CONSOLE_HOOK);
+                }
+                if self.stop_at_sign_in && !self.held.get() {
+                    self.offer_on_not_found(cx);
                 }
                 // A new page starts at the top, or where it was left, as
                 // near as it now goes: a covered one is shown once there.
@@ -1609,8 +1752,9 @@ impl Render for PageView {
                 .child(error.clone())
                 .into_any_element();
         }
-        // Covered, its frames aren't drawn, and the window's background is.
-        let covered = self.covered();
+        // Covered, or held at a sign-in, its frames aren't drawn, and the
+        // window's background is.
+        let covered = self.covered() || self.held.get();
         let image = self.image.clone().filter(|_| !covered);
         let (bounds_cell, area_cell, asked, scale_cell, host, id) = (
             self.bounds.clone(),
@@ -1882,6 +2026,165 @@ mod tests {
         assert_eq!(mice(&tab, cx), [(MOUSE_UP, (-260., 140.), 1, 0)]);
         cx.simulate_mouse_move(at(20., 70.), None, none);
         assert_eq!(mice(&tab, cx), []);
+    }
+
+    /// Stopped at an Entra sign-in, a page shows the page it was for, draws
+    /// none of the sign-in, and says so once; the next navigation ends that.
+    #[gpui::test]
+    fn a_page_stopped_at_a_sign_in_holds_the_page_it_was_for(cx: &mut gpui::TestAppContext) {
+        let (tab, cx) = page(cx);
+        let page = tab.read_with(cx, |t, _| t.page.clone());
+        let view = page.read_with(cx, |p, _| p.id);
+        let signed_in = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let seen = signed_in.clone();
+        let _watch = cx.update(|_, cx| {
+            cx.subscribe(&page, move |_, event: &PageEvent, _| {
+                if let PageEvent::SignIn(h) = event {
+                    seen.borrow_mut().push(h.wanted.clone());
+                }
+            })
+        });
+        let wanted = "https://app.example.com/report";
+        let entra = "https://login.microsoftonline.com/common/oauth2/v2.0/authorize?client_id=x\
+                     &redirect_uri=https%3A%2F%2Fapp.example.com%2Fcallback";
+        page.update(cx, |p, cx| {
+            p.set_stop_at_sign_in(true);
+            let url = |url: &str| url.to_string();
+            p.deliver(
+                FromHost::LoadStart {
+                    view,
+                    url: url(wanted),
+                },
+                cx,
+            );
+            p.deliver(
+                FromHost::Url {
+                    view,
+                    url: url(entra),
+                },
+                cx,
+            );
+            p.deliver(
+                FromHost::Title {
+                    view,
+                    title: url("Sign in to your account"),
+                },
+                cx,
+            );
+            p.deliver(
+                FromHost::Url {
+                    view,
+                    url: url(entra),
+                },
+                cx,
+            );
+            p.deliver(
+                FromHost::LoadFinished {
+                    view,
+                    url: url(entra),
+                },
+                cx,
+            );
+        });
+        cx.run_until_parked();
+        assert_eq!(*signed_in.borrow(), [wanted.to_string()], "said once");
+        page.read_with(cx, |p, _| {
+            assert_eq!(p.url(), wanted);
+            assert_eq!(p.title(), "");
+            assert!(p.held.get());
+        });
+        // The cookies in, the page it was for loads.
+        page.update(cx, |p, cx| {
+            p.load(wanted);
+            p.deliver(
+                FromHost::LoadStart {
+                    view,
+                    url: wanted.into(),
+                },
+                cx,
+            );
+            p.deliver(
+                FromHost::Title {
+                    view,
+                    title: "Report".into(),
+                },
+                cx,
+            );
+        });
+        page.read_with(cx, |p, _| {
+            assert!(!p.held.get());
+            assert_eq!(p.title(), "Report");
+        });
+    }
+
+    /// With the handoff on, a page that loaded as a 404 says so, unless it
+    /// has moved on by the time the page answers.
+    #[gpui::test]
+    fn a_page_found_missing_says_so_with_the_handoff_on(cx: &mut gpui::TestAppContext) {
+        let (tab, cx) = page(cx);
+        let page = tab.read_with(cx, |t, _| t.page.clone());
+        let view = page.read_with(cx, |p, _| p.id);
+        // A host on a socket nothing answers, for the page to ask.
+        let (ours, _theirs) = std::os::unix::net::UnixStream::pair().unwrap();
+        let (tx, _rx) = futures::channel::mpsc::unbounded();
+        page.update(cx, |p, _| p.host = Host::connected(ours, tx, || {}).ok());
+        let missing = std::rc::Rc::new(std::cell::Cell::new(0));
+        let seen = missing.clone();
+        let _watch = cx.update(|_, cx| {
+            cx.subscribe(&page, move |_, event: &PageEvent, _| {
+                if matches!(event, PageEvent::NotFound) {
+                    seen.set(seen.get() + 1);
+                }
+            })
+        });
+        let finish = |status: &str, moved: bool, cx: &mut gpui::VisualTestContext| {
+            page.update(cx, |p, cx| {
+                p.set_stop_at_sign_in(true);
+                let request = p.next_evaluation;
+                let url = "https://github.com/contoso/api".to_string();
+                p.deliver(FromHost::LoadFinished { view, url }, cx);
+                if moved {
+                    p.url = "https://github.com/contoso".into();
+                }
+                p.deliver(
+                    FromHost::Evaluated {
+                        view,
+                        request,
+                        result: Ok(status.into()),
+                    },
+                    cx,
+                );
+            });
+            cx.run_until_parked();
+        };
+        finish("200", false, cx);
+        assert_eq!(missing.get(), 0);
+        finish("404", false, cx);
+        assert_eq!(missing.get(), 1);
+        finish("404", true, cx);
+        assert_eq!(missing.get(), 1, "not for a page since left");
+    }
+
+    /// With the handoff off, the sign-in is shown as any page is.
+    #[gpui::test]
+    fn a_sign_in_is_a_page_like_any_with_the_handoff_off(cx: &mut gpui::TestAppContext) {
+        let (tab, cx) = page(cx);
+        let page = tab.read_with(cx, |t, _| t.page.clone());
+        let view = page.read_with(cx, |p, _| p.id);
+        let entra = "https://login.microsoftonline.com/common/oauth2/v2.0/authorize?client_id=x";
+        page.update(cx, |p, cx| {
+            p.deliver(
+                FromHost::Url {
+                    view,
+                    url: entra.into(),
+                },
+                cx,
+            );
+        });
+        page.read_with(cx, |p, _| {
+            assert_eq!(p.url(), entra);
+            assert!(!p.held.get());
+        });
     }
 
     /// A button pressed outside the page and released over it isn't the

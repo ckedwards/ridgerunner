@@ -5,7 +5,10 @@
 //! history, zoom and size, is the page's (`PageView`): this only shows it
 //! and asks for changes.
 
+mod strip;
+
 use crate::field;
+use crate::handoff;
 use crate::shortcuts::{Id, Keys, Place as KeyPlace};
 use crate::theme::Theme;
 use browser::{PageEvent, PageView};
@@ -38,6 +41,12 @@ const SIZES: [(&str, (u32, u32)); 4] = [
 /// What the custom size's fields start at, when no size is forced.
 const CUSTOM: (u32, u32) = (1024, 768);
 
+/// A page tab asks for the cookie handoff's setting, from its strip's "Set
+/// it up".
+pub struct SetUpHandoff;
+
+impl gpui::EventEmitter<SetUpHandoff> for PageTab {}
+
 pub struct PageTab {
     page: Entity<PageView>,
     /// The agent's own page, which needs no handing over.
@@ -54,6 +63,14 @@ pub struct PageTab {
     /// Find in page: whether its box is open, and its field.
     finding: bool,
     find: Entity<InputState>,
+    /// A cookie handoff under way, or how one failed, shown in a strip
+    /// under the bar.
+    handoff: Option<strip::Handoff>,
+    /// The site of the last handoff, until a page of it loads.
+    handed: Option<String>,
+    generation: u64,
+    /// The browser a handoff would go through, as last found, for the menu.
+    handoff_name: Option<&'static str>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -96,9 +113,23 @@ impl PageTab {
             ),
             cx.subscribe_in(&custom.0, window, custom_enter),
             cx.subscribe_in(&custom.1, window, custom_enter),
-            cx.subscribe(&page, |this, _, event: &PageEvent, cx| {
-                if matches!(event, PageEvent::Changed | PageEvent::Title) {
+            cx.subscribe(&page, |this, _, event: &PageEvent, cx| match event {
+                PageEvent::Changed | PageEvent::Title => {
                     this.follow_page(cx);
+                    this.handoff_page_changed(cx);
+                }
+                PageEvent::SignIn(plan) => this.sign_in(plan.clone(), false, cx),
+                PageEvent::NotFound => this.offer_handoff(cx),
+                PageEvent::NewWindow(_) => {}
+            }),
+            // The agent's own page has a profile of its own, with no
+            // sign-ins: no handoff there.
+            cx.observe_global::<handoff::Enabled>(move |this, cx| {
+                let on = cx.global::<handoff::Enabled>().0 && !agents;
+                this.page.update(cx, |p, _| p.set_stop_at_sign_in(on));
+                if !on {
+                    this.end_handoff();
+                    cx.notify();
                 }
             }),
             cx.subscribe_in(
@@ -111,6 +142,8 @@ impl PageTab {
                 },
             ),
         ];
+        let on = cx.try_global::<handoff::Enabled>().is_some_and(|e| e.0) && !agents;
+        page.update(cx, |p, _| p.set_stop_at_sign_in(on));
         Self {
             page,
             agents,
@@ -121,6 +154,10 @@ impl PageTab {
             custom,
             finding: false,
             find,
+            handoff: None,
+            handed: None,
+            generation: 0,
+            handoff_name: None,
             _subscriptions: subscriptions,
         }
     }
@@ -163,7 +200,10 @@ impl PageTab {
         if url != self.shown {
             // A new page: the find, if open, is found in it.
             self.run_find(cx);
-            let typing = field::value(&self.address, cx) != self.shown;
+            // An address still waiting for the next frame isn't in the
+            // field yet: it's not being typed in, and the new one replaces it.
+            let typing =
+                self.pending_address.is_none() && field::value(&self.address, cx) != self.shown;
             self.shown = url.clone();
             if !typing {
                 self.pending_address = Some(url);
@@ -250,6 +290,17 @@ impl PageTab {
 
     fn toggle_menu(&mut self, menu: Menu, window: &mut Window, cx: &mut Context<Self>) {
         self.menu = (self.menu != Some(menu)).then_some(menu);
+        // The browser the menu's handoff names, found again.
+        if self.menu == Some(Menu::More) && self.handoff_on(cx) {
+            cx.spawn(async move |this, cx| {
+                let found = cx.background_spawn(async { handoff::helper() }).await;
+                let _ = this.update(cx, |this, cx| {
+                    this.handoff_name = found.map(|(_, name)| name);
+                    cx.notify();
+                });
+            })
+            .detach();
+        }
         // The custom size's fields start at the size forced, if any.
         if self.menu == Some(Menu::Size) {
             let (w, h) = self.page.read(cx).forced_size().unwrap_or(CUSTOM);
@@ -755,7 +806,37 @@ impl PageTab {
                     },
                 )),
             );
+        let menu = if self.handoff_on(cx) {
+            let label = SharedString::from(format!("Sign in through {}", self.handoff_browser()));
+            menu.child(
+                div()
+                    .id("page-handoff")
+                    .px(px(10.))
+                    .py(px(5.))
+                    .rounded(px(5.))
+                    .cursor_pointer()
+                    .text_color(t.text)
+                    .hover(|s| s.bg(t.hover).text_color(t.bright))
+                    .child(label)
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.menu = None;
+                        if let Some(plan) = this.page.read(cx).handoff_by_hand() {
+                            this.sign_in(plan, true, cx);
+                        }
+                        cx.notify();
+                    })),
+            )
+        } else {
+            menu
+        };
         Some(menu.into_any_element())
+    }
+}
+
+impl PageTab {
+    /// Whether the cookie handoff is on for this page.
+    fn handoff_on(&self, cx: &App) -> bool {
+        !self.agents && cx.try_global::<handoff::Enabled>().is_some_and(|e| e.0)
     }
 }
 
@@ -780,6 +861,7 @@ impl Render for PageTab {
             .flex_col()
             .capture_key_down(cx.listener(Self::capture_key))
             .child(self.render_bar(&t, window, cx))
+            .children(self.render_strip(&t, cx))
             .child(
                 div()
                     .relative()

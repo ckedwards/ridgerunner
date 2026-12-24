@@ -14,7 +14,7 @@ set -u
 
 TYPES="build ci docs feat fix perf refactor test revert"
 # The crates, and dev-infra for scripts/ and the hooks. Add a crate's name here when it's created.
-SCOPES="app daemon proto term browser dev-infra"
+SCOPES="app daemon proto term browser extension dev-infra"
 MAX_HEADER=100
 MIN_BODY=20
 

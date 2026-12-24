@@ -6,8 +6,9 @@
 //! holds the twelve themes in a grid, dark beside light, each drawn as a
 //! small window in its own colors. The app follows the system's light or
 //! dark until a theme is clicked, and again after Reset. Shortcuts lists
-//! every keyboard shortcut, whose keys change from a click. The tabs are the
-//! same size, so switching doesn't move the dialog.
+//! every keyboard shortcut, whose keys change from a click. Advanced holds
+//! the cookie handoff, with the extension's state in each browser. The tabs
+//! are the same size, so switching doesn't move the dialog.
 
 mod shortcuts;
 
@@ -26,6 +27,12 @@ const GH: usize = 4;
 const CLOSE_QUIETLY: usize = 5;
 const AGENT: usize = 6;
 const AGENT_RUNS: usize = 7;
+/// Advanced's one setting.
+const HANDOFF: usize = 8;
+
+/// How often Advanced looks at the browsers again while it's shown, so a
+/// browser turns connected once its extension is added.
+const BROWSERS_EVERY: std::time::Duration = std::time::Duration::from_secs(2);
 
 /// General's rows, in order, for the keys.
 const GENERAL: [usize; 8] = [
@@ -49,6 +56,7 @@ enum Tab {
     General,
     Themes,
     Shortcuts,
+    Advanced,
 }
 
 /// What the keys are on: a setting's row, a theme's cell, or Reset.
@@ -74,6 +82,8 @@ pub(super) struct Settings {
     shortcut_scroll: ScrollHandle,
     /// A shortcut's new keys being recorded.
     recording: Option<shortcuts::Recording>,
+    /// Looking at the browsers again, while Advanced is shown.
+    _browsers: Option<gpui::Task<()>>,
 }
 
 /// A cell's pair and whether it's the dark one.
@@ -100,7 +110,80 @@ impl Root {
             keys: false,
             shortcut_scroll: ScrollHandle::new(),
             recording: None,
+            _browsers: None,
         });
+        cx.notify();
+    }
+
+    /// Settings, at Advanced: from a page's handoff strip.
+    pub(super) fn open_advanced_settings(&mut self, cx: &mut Context<Self>) {
+        self.open_settings(cx);
+        self.settings_tab(Tab::Advanced, cx);
+    }
+
+    /// Looks at the browsers now, and again every little while until
+    /// Advanced isn't shown.
+    fn watch_browsers(&mut self, cx: &mut Context<Self>) -> gpui::Task<()> {
+        cx.spawn(async move |this, cx| {
+            loop {
+                let found = cx
+                    .background_spawn(async { crate::handoff::browsers() })
+                    .await;
+                if this
+                    .update(cx, |this, cx| {
+                        if this.handoff_browsers != found {
+                            this.handoff_browsers = found;
+                            cx.notify();
+                        }
+                    })
+                    .is_err()
+                {
+                    return;
+                }
+                cx.background_executor().timer(BROWSERS_EVERY).await;
+            }
+        })
+    }
+
+    /// Turns the cookie handoff on or off: the pages told at once, the
+    /// extension's files and the browsers' manifests in the background.
+    pub(super) fn set_cookie_handoff(&mut self, on: bool, cx: &mut Context<Self>) {
+        self.cookie_handoff = on;
+        self.handoff_error = None;
+        cx.set_global(crate::handoff::Enabled(on));
+        cx.spawn(async move |this, cx| {
+            let result = cx
+                .background_spawn(async move {
+                    if on {
+                        crate::handoff::turn_on()
+                    } else {
+                        crate::handoff::turn_off();
+                        Ok(())
+                    }
+                })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                this.handoff_error = result.err();
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// The steps to add the extension to `browser`, in a page tab of the run
+    /// shown.
+    fn open_handoff_steps(&mut self, browser: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(folder) = crate::handoff::extension_folder() else {
+            return;
+        };
+        let url = format!("file://{}/setup.html?browser={browser}", folder.display());
+        let Some(ws) = self.workspaces.get_mut(self.active) else {
+            return;
+        };
+        ws.open_page(url, cx);
+        self.settings = None;
+        self.refocus = true;
+        self.focus_active(window, cx);
         cx.notify();
     }
 
@@ -110,8 +193,10 @@ impl Root {
         };
         settings.tab = tab;
         settings.recording = None;
+        settings._browsers = None;
         settings.pick = match tab {
             Tab::General => Pick::Setting(GENERAL[0]),
+            Tab::Advanced => Pick::Setting(HANDOFF),
             Tab::Themes => {
                 let at = cell_of(&Theme::get(cx));
                 settings.scroll.scroll_to_item(at / 2);
@@ -122,6 +207,12 @@ impl Root {
                 Pick::Shortcut(0)
             }
         };
+        if tab == Tab::Advanced {
+            let watch = self.watch_browsers(cx);
+            if let Some(settings) = &mut self.settings {
+                settings._browsers = Some(watch);
+            }
+        }
         cx.notify();
     }
 
@@ -192,6 +283,7 @@ impl Root {
             CLOSE_QUIETLY => self.close_quietly = !self.close_quietly,
             AGENT => self.default_agent = Some(AgentKind::ALL[index % AgentKind::ALL.len()]),
             AGENT_RUNS => self.agent_runs = AGENT_RUNS_ALL[index % AGENT_RUNS_ALL.len()],
+            HANDOFF => self.set_cookie_handoff(!self.cookie_handoff, cx),
             _ => {}
         }
         if let Some(settings) = &mut self.settings {
@@ -252,7 +344,8 @@ impl Root {
                 let other = match tab {
                     Tab::General => Tab::Themes,
                     Tab::Themes => Tab::Shortcuts,
-                    Tab::Shortcuts => Tab::General,
+                    Tab::Shortcuts => Tab::Advanced,
+                    Tab::Advanced => Tab::General,
                 };
                 self.settings_tab(other, cx);
             }
@@ -292,7 +385,12 @@ impl Root {
                         _ => {}
                     }
                 }
-                (Tab::General, _)
+                (Tab::Advanced, Pick::Setting(setting)) => {
+                    if matches!(key, "left" | "right" | "space" | "enter") {
+                        self.step_setting(setting, 1, cx);
+                    }
+                }
+                (Tab::General | Tab::Advanced, _)
                 | (Tab::Themes, Pick::Setting(_) | Pick::Shortcut(_))
                 | (Tab::Shortcuts, _) => {}
             },
@@ -354,13 +452,15 @@ impl Root {
             .border_color(t.border)
             .child(tab_button(Tab::General, "General", cx))
             .child(tab_button(Tab::Themes, "Themes", cx))
-            .child(tab_button(Tab::Shortcuts, "Shortcuts", cx));
+            .child(tab_button(Tab::Shortcuts, "Shortcuts", cx))
+            .child(tab_button(Tab::Advanced, "Advanced", cx));
         let page = match settings.tab {
             Tab::General => self.general_page(&t, settings.pick, cx),
             Tab::Themes => self.themes_page(&t, settings, cx),
             Tab::Shortcuts => self.shortcuts_page(&t, settings, cx),
+            Tab::Advanced => self.advanced_page(&t, settings.pick, cx),
         };
-        // One height for both tabs, so switching doesn't move the dialog: as
+        // One height for every tab, so switching doesn't move the dialog: as
         // much of the window as the rest of it leaves, up to the whole grid.
         let height = (window.viewport_size().height - px(250.))
             .min(px(640.))
@@ -370,6 +470,7 @@ impl Root {
             Tab::General => "↑↓ moves · ←→ or Space changes · Tab switches tabs · Esc closes",
             Tab::Themes => "Arrows move · Space or Enter uses one · Tab switches tabs · Esc closes",
             Tab::Shortcuts => shortcuts::hint(settings.recording.as_ref()),
+            Tab::Advanced => "Space changes · Tab switches tabs · Esc closes",
         };
         let card = dialog_card(&t, 680.)
             .text_size(px(13.))
@@ -557,6 +658,109 @@ impl Root {
                 let seg = self.segment(&t, AGENT_RUNS, &choices, runs_at, cx);
                 row(AGENT_RUNS, "Runs by the agent", cx).child(seg)
             })
+    }
+
+    fn advanced_page(&self, t: &Theme, pick: Pick, cx: &mut Context<Self>) -> Div {
+        let t = *t;
+        let on = self.cookie_handoff;
+        let note = |text: String| div().text_size(px(12.)).text_color(t.faint).child(text);
+        let check = div()
+            .id("setting-handoff-check")
+            .flex()
+            .items_center()
+            .gap(px(8.))
+            .cursor_pointer()
+            .on_click(cx.listener(|this, _, _, cx| this.set_setting(HANDOFF, 0, cx)))
+            .child(
+                div()
+                    .size(px(10.))
+                    .flex_none()
+                    .rounded(px(2.))
+                    .border_1()
+                    .border_color(if on { t.accent } else { t.muted })
+                    .when(on, |d| d.bg(t.accent)),
+            )
+            .child(
+                div()
+                    .text_color(t.text)
+                    .child("Sign in through your own browser"),
+            );
+        let handoff = self
+            .setting_row(&t, pick, HANDOFF, "Cookie handoff", cx)
+            .items_start()
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(4.))
+                    .min_w_0()
+                    .child(check)
+                    .child(note(
+                        "For sites whose sign-in refuses this browser, such as an organization's \
+                         \"device not compliant\". Ridgerunner asks the Ridgerunner extension in \
+                         your browser for the site's session."
+                            .into(),
+                    ))
+                    .children(
+                        self.handoff_error
+                            .clone()
+                            .map(|e| div().text_size(px(12.)).text_color(t.error).child(e)),
+                    ),
+            );
+        let mut browsers = div().flex().flex_col().gap(px(6.)).min_w_0();
+        if !on {
+            browsers = browsers.child(note("Turn it on to add the extension to a browser.".into()));
+        } else if self.handoff_browsers.is_empty() {
+            browsers = browsers.child(note(
+                "No Chrome, Edge, Brave, Chromium or Firefox found.".into(),
+            ));
+        }
+        for b in self.handoff_browsers.iter().filter(|_| on) {
+            let name = b.name;
+            let (dot, state) = if b.connected {
+                (t.done, "Extension connected")
+            } else {
+                (t.faint, "Extension not added")
+            };
+            browsers = browsers.child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(10.))
+                    .child(div().w(px(80.)).flex_none().text_color(t.text).child(name))
+                    .child(div().size(px(8.)).flex_none().rounded_full().bg(dot))
+                    .child(div().text_color(t.muted).child(state))
+                    .when(!b.connected, |d| {
+                        d.child(
+                            button(&t, name, "How to add it", false).on_click(cx.listener(
+                                move |this, _, window, cx| {
+                                    this.open_handoff_steps(name, window, cx)
+                                },
+                            )),
+                        )
+                    }),
+            );
+        }
+        let browsers = div()
+            .flex()
+            .items_start()
+            .gap(px(12.))
+            .px(px(10.))
+            .py(px(6.))
+            .child(
+                div()
+                    .w(px(160.))
+                    .flex_none()
+                    .text_color(t.muted)
+                    .child("Browsers"),
+            )
+            .child(browsers);
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(12.))
+            .child(handoff)
+            .child(browsers)
     }
 
     fn themes_page(&self, t: &Theme, settings: &Settings, cx: &mut Context<Self>) -> Div {

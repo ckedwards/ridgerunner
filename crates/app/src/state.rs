@@ -63,6 +63,11 @@ pub struct State {
     /// with its keys in GPUI's spelling; the rest are on their defaults.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub shortcuts: BTreeMap<String, Vec<String>>,
+    /// Sign the pane in to a site that refuses it with the user's own
+    /// browser's session, through the Ridgerunner extension. Off unless
+    /// turned on.
+    #[serde(default)]
+    pub cookie_handoff: bool,
 }
 
 fn new_app_id() -> String {
@@ -99,6 +104,7 @@ impl Default for State {
             agent: AgentPane::Sidebar,
             default_agent: None,
             shortcuts: BTreeMap::new(),
+            cookie_handoff: false,
         }
     }
 }
@@ -389,6 +395,13 @@ pub fn browser_profile() -> Option<PathBuf> {
         .filter(|p| p.is_absolute())
         .or_else(|| home.map(|h| h.join(".local/share")))?;
     Some(data.join("ridgerunner/browser"))
+}
+
+/// Where the Ridgerunner extension's files and its helper are put while the
+/// cookie handoff is on, so the browsers' manifests and an unpacked
+/// extension keep their paths across an update: beside the browser profile.
+pub fn extension_dir() -> Option<PathBuf> {
+    Some(browser_profile()?.with_file_name("extension"))
 }
 
 /// Where the app keeps what it keeps.

@@ -123,6 +123,15 @@ pub struct Root {
     agent_runs: state::AgentRuns,
     /// Sounds for runs off screen that need you or finish.
     sounds: bool,
+    /// The cookie handoff, an advanced setting; the pages read it as
+    /// `handoff::Enabled`.
+    cookie_handoff: bool,
+    /// The browsers and the extension's state in each, for Settings'
+    /// Advanced tab, and why turning the handoff on failed, if it did.
+    handoff_browsers: Vec<crate::handoff::BrowserState>,
+    handoff_error: Option<String>,
+    /// The page tabs' requests for the handoff's setting.
+    page_tab_events: std::collections::HashMap<gpui::EntityId, gpui::Subscription>,
     /// Which pair of themes.
     theme_pair: theme::Pair,
     /// Which of the pair: the system's, or one chosen.
@@ -406,6 +415,7 @@ impl Root {
             }
         })
         .detach();
+        cx.set_global(crate::handoff::Enabled(state.cookie_handoff));
         let mut root = Self {
             workspaces: Vec::new(),
             active: 0,
@@ -426,6 +436,10 @@ impl Root {
             close_quietly: state.close_quietly,
             agent_runs: state.agent_runs,
             sounds: state.sounds,
+            cookie_handoff: state.cookie_handoff,
+            handoff_browsers: Vec::new(),
+            handoff_error: None,
+            page_tab_events: std::collections::HashMap::new(),
             theme_pair: state.theme,
             appearance: state.appearance,
             scrollback: state.scrollback,
@@ -480,6 +494,11 @@ impl Root {
         term::set_scrollback_lines(root.scrollback as usize);
         crate::shortcuts::apply(Keys::from_saved(&state.shortcuts), cx);
         root.apply_theme(window, cx);
+        // The extension and its helper put in place again, as an update
+        // brings new ones, and the helper told this is the app to answer.
+        if root.cookie_handoff {
+            root.set_cookie_handoff(true, cx);
+        }
         let colors = Theme::get(cx).terminal;
         // The active workspace, among those that open.
         let mut active = None;
@@ -712,6 +731,7 @@ impl Root {
             close_quietly: self.close_quietly,
             agent_runs: self.agent_runs,
             sounds: self.sounds,
+            cookie_handoff: self.cookie_handoff,
             theme: self.theme_pair,
             appearance: self.appearance,
             scrollback: self.scrollback,
@@ -822,7 +842,10 @@ impl Root {
             }
             let subscription = cx.subscribe(&page, move |root, _, event: &PageEvent, cx| {
                 match event {
-                    PageEvent::Title | PageEvent::Changed => {}
+                    PageEvent::Title
+                    | PageEvent::Changed
+                    | PageEvent::SignIn(_)
+                    | PageEvent::NotFound => {}
                     // A link that asks for a new window: another tab in the run.
                     PageEvent::NewWindow(url) => root.open_page(ws, run, url.clone(), cx),
                 }
@@ -868,10 +891,19 @@ impl Root {
             .collect();
         self.page_tabs
             .retain(|id, _| views.iter().any(|(v, _)| v.entity_id() == *id));
+        self.page_tab_events
+            .retain(|id, _| views.iter().any(|(v, _)| v.entity_id() == *id));
         for (view, agents) in views {
-            self.page_tabs.entry(view.entity_id()).or_insert_with(|| {
-                cx.new(|cx| crate::page_tab::PageTab::new(view.clone(), agents, window, cx))
+            let id = view.entity_id();
+            if self.page_tabs.contains_key(&id) {
+                continue;
+            }
+            let tab = cx.new(|cx| crate::page_tab::PageTab::new(view.clone(), agents, window, cx));
+            let events = cx.subscribe(&tab, |root, _, _: &crate::page_tab::SetUpHandoff, cx| {
+                root.open_advanced_settings(cx)
             });
+            self.page_tabs.insert(id, tab);
+            self.page_tab_events.insert(id, events);
         }
     }
 

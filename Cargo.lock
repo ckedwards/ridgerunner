@@ -870,11 +870,14 @@ dependencies = [
 name = "browser"
 version = "0.0.0"
 dependencies = [
+ "base64 0.22.1",
+ "flate2",
  "futures",
  "gpui",
  "image",
  "libc",
  "serde_json",
+ "url",
 ]
 
 [[package]]
@@ -1937,6 +1940,14 @@ dependencies = [
  "rayon-core",
  "smallvec",
  "zune-inflate",
+]
+
+[[package]]
+name = "extension"
+version = "0.0.0"
+dependencies = [
+ "libc",
+ "serde_json",
 ]
 
 [[package]]
@@ -6633,6 +6644,7 @@ version = "0.0.0"
 dependencies = [
  "ammonia",
  "browser",
+ "extension",
  "futures",
  "gpui",
  "gpui-kit",
@@ -6647,6 +6659,7 @@ dependencies = [
  "serde_json",
  "similar",
  "term",
+ "url",
  "uuid",
 ]
 

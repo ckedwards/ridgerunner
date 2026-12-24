@@ -13,3 +13,8 @@
 #   paths = ['''^crates/daemon/tests/fixtures/fake-key\.pem$''']
 [extend]
 useDefault = true
+
+[[allowlists]]
+description = "The Ridgerunner extension's manifest key: an RSA public key that fixes its Chrome extension ID, not a secret (its private half is kept outside the repository)"
+targetRules = ["generic-api-key"]
+paths = ['''^extensions/browser/manifest\.json$''']

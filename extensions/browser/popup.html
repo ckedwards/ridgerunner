@@ -1,0 +1,24 @@
+<!doctype html>
+<html>
+  <head>
+    <meta charset="utf-8" />
+    <link rel="stylesheet" href="page.css" />
+    <style>body { width: 320px; padding: 12px 14px; }</style>
+  </head>
+  <body>
+    <header><img src="icons/icon-32.png" alt="" />Ridgerunner <span id="state" class="state">…</span></header>
+    <section id="job" hidden>
+      <div class="note"><b>This tab is Ridgerunner’s.</b> It’s signing in to <span id="job-sites"></span>
+        for Ridgerunner’s browser pane, and closes once you’re through.</div>
+      <div class="actions"><button id="cancel">Cancel</button><button id="send" class="go">Send now</button></div>
+      <p class="muted">Send now hands the session over as it is, for when you’re signed in and the tab stays open.</p>
+    </section>
+    <section id="idle" hidden>
+      <p class="muted">Ridgerunner asks this browser for a site’s session when its browser pane can’t sign in.</p>
+      <div>Sites it may read:</div>
+      <ul id="sites"></ul>
+    </section>
+    <script src="sites.js"></script>
+    <script src="popup.js"></script>
+  </body>
+</html>

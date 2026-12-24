@@ -58,7 +58,7 @@ The log had the link replaced at 15 s, not 3, and back on the same server once i
 Opened by a test hack; the keys and clicks are untried.
 
 - [ ] **Ctrl+,** and the gear open the dialog; ↑↓ move, ←→ and Space change, Tab switches
-      between General and Themes, Esc closes.
+      through General, Themes, Shortcuts and Advanced, Esc closes.
 - [ ] **The themes' grid:** clicking a cell uses that theme at once and rings it, whatever the
       system's setting, and Reset to system appears; Reset goes back to Dark or Light, as
       the desktop's set, hides, and leaves no theme ringed or marked. A hack clicked; real clicks are
@@ -1288,3 +1288,52 @@ are untried, and nothing was tried on an SSH host or in a container.
 - [ ] **Kept across a quit:** a scratchpad with text comes back with it after a restart.
 - [ ] **Closing one with text asks first,** "Its text is in no file, and is lost."; an empty
       one closes without asking. Closing its run lists it among the unsaved edits.
+
+## The cookie handoff
+
+Tried on Linux in headless Chromium, with a local site that sends the pane to an Entra sign-in:
+the pane was stopped, the strip showed each stage, a sign-in in the extension's tab sent its
+cookie, and the page wanted opened signed in. Nothing below was clicked, and Firefox, macOS and
+the real sites are untried.
+
+- [ ] **Settings → Advanced:** the box turns it on and off; on, each browser found is listed,
+      connected or "Extension not added", and turns connected within a few seconds of adding
+      the extension. Turning it on writes `ridgerunner.json` into each browser's
+      NativeMessagingHosts folder, and off takes them away.
+- [ ] **How to add it** opens the steps in a page tab, with the right folder and, for Edge and
+      Brave, their own extensions page. Following them in Chrome gives the ID the page names.
+- [ ] **Firefox on a Mac:** the temporary add-on loads from the steps, connects, and a handoff
+      for an organization's GitHub and its SharePoint, behind Conditional Access, signs the
+      pane in.
+- [ ] **Site access:** the permission prompt's wording in Chrome and Firefox, and the sign-in
+      going on in the same tab after Allow.
+- [ ] **The tab group** named Ridgerunner, in Chrome and in Firefox 139 or later, and the
+      button's count of its tabs.
+- [ ] **Show Firefox** brings the browser and its tab to the front, on macOS too.
+- [ ] **Cancel** in the strip closes the browser's tab; closing the tab by hand gives the
+      strip's "closed" failure.
+- [ ] **No extension connected:** the strip's Open in your browser and Set it up, which opens
+      Settings at Advanced.
+- [ ] **Still sent to sign in** after a handoff gives its failure, not a second handoff.
+- [ ] **The ⋯ menu's "Sign in through …"** names the browser that would be used, and hands
+      off the page on screen.
+- [ ] **GitHub's account switcher** keeps the pane's personal account after a handoff of an
+      organization's.
+- [ ] **Which browser,** with two connected: the system's default when it's one of them.
+- [ ] **The popup** on the extension's tab: what it's signing in to, Cancel and Send now.
+- [ ] **Only Ridgerunner is answered on a Mac:** a handoff from the app works, and the
+      helper's log (`~/Library/Logs/Ridgerunner/extension-host.log`) says "refused an ask" for
+      another program asking, such as `extensions/checks/ask.py` run by hand. Tried on Linux only.
+- [ ] **After an update** with the handoff on, the next launch puts the new helper and
+      extension in place, and a handoff works without turning the setting off and on.
+- [ ] **While a handoff runs,** the bar and the tab show the page wanted, the area behind the
+      strip is empty, and Reload loads the page wanted again.
+- [ ] **A GitHub enterprise signed out in the browser:** a pull request the pane is sent to
+      Entra for opens the enterprise's own `…/sso` in the browser's tab, not a 404, and the
+      pane is signed in once you're through. Tried with a made-up request only.
+- [ ] **`cookie-handoff.yaml`:** a `starts:` entry for the enterprise's pages makes the ⋯
+      menu's handoff open its `…/sso`; a mistake in the file fails the handoff with the
+      file's name and what's wrong.
+- [ ] **A 404 offers a handoff:** an enterprise's private repository the pane isn't signed in
+      to shows the strip's "This page wasn't found", whose Sign in through … hands off; it
+      goes on Dismiss or once the page moves on, and isn't shown with the setting off.

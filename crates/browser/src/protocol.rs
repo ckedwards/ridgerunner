@@ -51,6 +51,13 @@ pub(crate) enum ToHost {
     /// Added for Ridgerunner: mute or unmute the page, through Ladybird's
     /// own per-tab mute, which the page can't tell.
     Mute = 30,
+    /// Added for Ridgerunner: cookies for the jar every page uses, for a
+    /// cookie handoff: a `u32` count, then each one's URL and `Set-Cookie`
+    /// line. To no view in particular.
+    SetCookies = 31,
+    /// Added for Ridgerunner: one cookie's value, by a request id, URL and
+    /// name, answered by `FromHost::Cookie`. To no view in particular.
+    GetCookie = 32,
 }
 
 /// A message to the host, written field by field.
@@ -252,6 +259,17 @@ pub(crate) enum FromHost {
         request: u64,
         image: Option<SnapshotImage>,
     },
+    /// A top-level navigation began, for the address it was asked for,
+    /// before any redirect.
+    LoadStart {
+        view: u64,
+        url: String,
+    },
+    /// A cookie asked for (`ToHost::GetCookie`): its value, if the jar has it.
+    Cookie {
+        request: u64,
+        value: Option<String>,
+    },
 }
 
 impl FromHost {
@@ -259,7 +277,7 @@ impl FromHost {
     pub(crate) fn view(&self) -> Option<u64> {
         use FromHost::*;
         match self {
-            Ready | ClipboardWrite { .. } | ClipboardRead { .. } => None,
+            Ready | ClipboardWrite { .. } | ClipboardRead { .. } | Cookie { .. } => None,
             Store { view, .. }
             | Retire { view, .. }
             | Audible { view, .. }
@@ -283,6 +301,7 @@ impl FromHost {
             | ThemeColor { view, .. }
             | Evaluated { view, .. }
             | Found { view, .. }
+            | LoadStart { view, .. }
             | Snapshot { view, .. } => Some(*view),
         }
     }
@@ -500,6 +519,19 @@ pub(crate) fn parse(kind: u8, fields: &[u8]) -> Option<FromHost> {
             view,
             audible: f.u8()? != 0,
         },
+        128 => FromHost::LoadStart {
+            view,
+            url: f.str()?,
+        },
+        129 => {
+            let request = f.u64()?;
+            let has = f.u8()? != 0;
+            let value = f.str()?;
+            FromHost::Cookie {
+                request,
+                value: has.then_some(value),
+            }
+        }
         113 => FromHost::LinkHovered {
             view,
             url: f.str()?,
@@ -625,6 +657,36 @@ mod tests {
         assert_eq!(parse(127, &fields[..8]), None, "cut short");
         let mute = Message::new(ToHost::Mute, 9).u8(1).finish();
         assert_eq!((mute[4], mute[13]), (30, 1));
+    }
+
+    #[test]
+    fn a_cookie_answers_by_its_request_with_no_view() {
+        let answer = |has: u8, text: &[u8]| {
+            let mut fields = 0u64.to_le_bytes().to_vec();
+            fields.extend_from_slice(&3u64.to_le_bytes());
+            fields.push(has);
+            fields.extend_from_slice(&(text.len() as u32).to_le_bytes());
+            fields.extend_from_slice(text);
+            parse(129, &fields)
+        };
+        let cookie = |value| FromHost::Cookie { request: 3, value };
+        assert_eq!(answer(1, b"1%3Aa"), Some(cookie(Some("1%3Aa".into()))));
+        assert_eq!(answer(0, b""), Some(cookie(None)));
+        assert_eq!(cookie(None).view(), None);
+    }
+
+    #[test]
+    fn a_load_start_names_its_page() {
+        let mut fields = 4u64.to_le_bytes().to_vec();
+        fields.extend_from_slice(&(3u32).to_le_bytes());
+        fields.extend_from_slice(b"a:b");
+        assert_eq!(
+            parse(128, &fields),
+            Some(FromHost::LoadStart {
+                view: 4,
+                url: "a:b".into()
+            })
+        );
     }
 
     #[test]

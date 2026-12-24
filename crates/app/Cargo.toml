@@ -13,6 +13,7 @@ path = "src/main.rs"
 proto = { path = "../proto" }
 term = { path = "../term" }
 browser = { path = "../browser" }
+extension = { path = "../extension" }
 gpui = "0.3.0"
 gpui_platform = { version = "0.3.0", features = ["wayland", "x11"] }
 futures = "0.3"
@@ -31,6 +32,8 @@ uuid = { version = "1", features = ["v4"] }
 pulldown-cmark = { version = "0.13.6", default-features = false, features = ["html"] }
 ammonia = "4.2.6"
 serde-saphyr = { version = "3", default-features = false, features = ["deserialize"] }
+# Whether a page is on the site a cookie handoff was for.
+url = "2"
 
 [dev-dependencies]
 gpui = { version = "0.3.0", features = ["test-support"] }

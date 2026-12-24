@@ -3,8 +3,8 @@
 # away from target/, so building the repository doesn't change the app you
 # work in. Run it again to update; restart the app to use the new build.
 #
-#   ~/.local/opt/ridgerunner/   ridge, ridged for each platform and the
-#                               Ladybird install
+#   ~/.local/opt/ridgerunner/   ridge, ridged for each platform, the
+#                               Ladybird install and the browser extension
 #   ~/.local/bin/ridge          runs it: `ridge`, or `ridge ~/code/app`
 #   ~/.local/share/applications/ridgerunner.desktop, and the icon
 #
@@ -29,7 +29,7 @@ version=$(git describe --always --dirty)
 run() { if command -v mise >/dev/null; then mise exec -- "$@"; else "$@"; fi; }
 
 echo "Building $version…"
-run cargo build --release -p ridgerunner
+run cargo build --release -p ridgerunner -p extension
 ladybird=$(python3 crates/browser/engine/ladybird/build.py --print-install-dir | tail -n 1)
 [ -f "$ladybird/.complete" ] || { echo "install-from-source.sh: no Ladybird install at $ladybird" >&2; exit 1; }
 
@@ -41,6 +41,12 @@ put() {
     mv -f "$2.new" "$2"
 }
 put target/release/ridge "$dest/ridge"
+mkdir -p "$dest/extension"
+rm -rf "$dest/extension/web.new"
+cp -R extensions/browser "$dest/extension/web.new"
+rm -rf "$dest/extension/web"
+mv "$dest/extension/web.new" "$dest/extension/web"
+put target/release/ridgerunner-extension-host "$dest/extension/ridgerunner-extension-host"
 # ridged was one file before it had a build for each platform
 [ -f "$dest/ridged" ] && rm -f "$dest/ridged"
 scripts/ridged.sh "$dest/ridged"
@@ -63,6 +69,7 @@ cat >"$bin/ridge.new" <<EOF
 # Ridgerunner $version, installed by scripts/install-from-source.sh from $(pwd).
 export RIDGED_DIR="$dest/ridged"
 export LADYBIRD_DIR="$dest/$name"
+export RIDGERUNNER_EXTENSION_DIR="$dest/extension"
 exec "$dest/ridge" "\$@"
 EOF
 chmod +x "$bin/ridge.new"

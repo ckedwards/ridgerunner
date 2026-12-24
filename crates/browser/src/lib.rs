@@ -10,6 +10,7 @@ mod host;
 mod keys;
 mod passkey;
 mod protocol;
+pub mod sign_in;
 mod view;
 pub mod webdriver;
 

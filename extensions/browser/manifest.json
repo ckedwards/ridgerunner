@@ -1,0 +1,33 @@
+{
+  "manifest_version": 3,
+  "name": "Ridgerunner",
+  "version": "0.1.0",
+  "description": "Ridgerunner's link to this browser: signs its browser pane in with this browser's session for a site you allow.",
+  "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEA0CH8c9XW0qEu6JXGuAsaDNFjshUn9k539N6mddyOiu9J1HtoGCAaAVnlDs30gto4uVCpTVrfw6JhiJYJeI8eLjNBoZSKyBM6ed7ETVUo0eAl/qySYIm34TWhNO/bbln71AGTG8W+JqEUNtTd2EDYzrMsWDh4fAkMj1b9v89vYK8S+nkQoM3lzvlgCFiTSoNyWAXpg/6HNWXo7rAxiqLOOa4qqkj+uHVDTvhtfMYy8a7GXVdyULm19X9AePkODC7BDJQcbmhduCQq7QANN/1aXEhSwzTHJSnUgUgrFI8/TYYNL1YQnxKoCaXGKOh6HZ6wYqLZ3C1k0HVpidaupr20twIDAQAB",
+  "browser_specific_settings": {
+    "gecko": {
+      "id": "extension@ridgerunner.local",
+      "strict_min_version": "128.0"
+    }
+  },
+  "icons": {
+    "16": "icons/icon-16.png",
+    "32": "icons/icon-32.png",
+    "48": "icons/icon-48.png",
+    "128": "icons/icon-128.png"
+  },
+  "permissions": ["cookies", "nativeMessaging", "tabGroups"],
+  "optional_host_permissions": ["*://*/*"],
+  "background": {
+    "service_worker": "background.js",
+    "scripts": ["sites.js", "background.js"]
+  },
+  "action": {
+    "default_title": "Ridgerunner",
+    "default_popup": "popup.html",
+    "default_icon": {
+      "16": "icons/icon-16.png",
+      "32": "icons/icon-32.png"
+    }
+  }
+}

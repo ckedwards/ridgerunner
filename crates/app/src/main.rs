@@ -15,6 +15,7 @@ mod commands;
 mod field;
 mod file;
 mod fixes;
+mod handoff;
 mod host;
 mod link;
 mod look;

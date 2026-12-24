@@ -1,0 +1,61 @@
+<!doctype html>
+<html>
+  <head>
+    <meta charset="utf-8" />
+    <title>Add the Ridgerunner extension</title>
+    <link rel="stylesheet" href="page.css" />
+    <style>
+      body { padding: 32px; font-size: 14px; }
+      main { max-width: 640px; }
+      h1 { font-size: 20px; color: var(--bright); margin: 18px 0 6px; }
+      h2 { font-size: 15px; color: var(--bright); margin: 22px 0 6px; }
+      ol { padding-left: 20px; line-height: 1.8; }
+      code { background: var(--raised); border: 1px solid var(--border); border-radius: 4px; padding: 1px 5px; color: var(--bright); }
+      section[hidden] { display: none; }
+    </style>
+  </head>
+  <body>
+    <main>
+      <header><img src="icons/icon-32.png" alt="" />Ridgerunner</header>
+      <h1>Add the extension to <span id="browser">your browser</span></h1>
+      <p>Ridgerunner's cookie handoff uses this browser's session for a site its pane can't sign in to.
+        The extension reads only the sites you allow, when the pane asks. You add it once.</p>
+
+      <section id="chromium">
+        <ol>
+          <li>Open <code id="page">chrome://extensions</code> in a new tab.</li>
+          <li>Turn on <b>Developer mode</b>, at the top right.</li>
+          <li>Click <b>Load unpacked</b> and choose this folder:<br /><code class="folder"></code></li>
+          <li>Pin its button from the puzzle-piece menu, to see when Ridgerunner uses a tab.</li>
+        </ol>
+        <p class="muted">Its ID should read <code>obdlgalnlhhdbpfffphpdagodnobofnp</code>.</p>
+      </section>
+
+      <section id="firefox" hidden>
+        <ol>
+          <li>Open <code>about:debugging#/runtime/this-firefox</code> in a new tab.</li>
+          <li>Click <b>Load Temporary Add-on…</b> and choose <code>manifest.json</code> in this folder:<br /><code class="folder"></code></li>
+          <li>Pin its button from the puzzle-piece menu, to see when Ridgerunner uses a tab.</li>
+        </ol>
+        <p class="muted">A temporary add-on lasts until Firefox quits: add it again after a restart, until the
+          extension is signed for Firefox.</p>
+      </section>
+
+      <h2>Then</h2>
+      <p>Settings → Advanced in Ridgerunner shows the browser as <b>Extension connected</b> within a few seconds.
+        If it doesn't, click the extension's button once: its popup tries to reach Ridgerunner again.</p>
+    </main>
+    <script>
+      "use strict";
+      const browser = new URLSearchParams(location.search).get("browser") ?? "";
+      const firefox = browser === "Firefox";
+      const pages = { Edge: "edge://extensions", Brave: "brave://extensions" };
+      if (browser) document.getElementById("browser").textContent = browser;
+      document.getElementById("chromium").hidden = firefox;
+      document.getElementById("firefox").hidden = !firefox;
+      document.getElementById("page").textContent = pages[browser] ?? "chrome://extensions";
+      const folder = decodeURIComponent(new URL(".", location.href).pathname).replace(/\/$/, "");
+      for (const el of document.querySelectorAll(".folder")) el.textContent = folder;
+    </script>
+  </body>
+</html>

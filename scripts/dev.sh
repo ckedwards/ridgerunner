@@ -15,6 +15,11 @@
 # rather than a LADYBIRD_DIR it was started with: the installed app sets one
 # in its terminals, and its host would lack what this checkout added.
 #
+# With the cookie handoff on, turning it on or starting it registers this
+# checkout's extension helper with the browsers, in place of any other's, as
+# the browsers keep one per user, and the helper answers only this app:
+# restart the other app, or turn the handoff on again in it, to give it back.
+#
 # The first two are set as XDG_STATE_HOME and XDG_DATA_HOME, which its
 # terminals inherit too. gh keeps its extensions, such as gh stack, in its
 # folder under XDG_DATA_HOME, so data/gh links to the user's own. Delete
@@ -29,7 +34,7 @@ dev=$PWD/target/dev
 run() { if command -v mise >/dev/null; then mise exec -- "$@"; else "$@"; fi; }
 
 scripts/ridged.sh target/dev/built
-run cargo build --release -p ridgerunner
+run cargo build --release -p ridgerunner -p extension
 ladybird=$(python3 crates/browser/engine/ladybird/build.py --print-install-dir | tail -n 1)
 [ -f "$ladybird/.complete" ] || { echo "dev.sh: no Ladybird install at $ladybird" >&2; exit 1; }
 
@@ -50,5 +55,7 @@ done
 
 # A relative folder is from where this was run, not the checkout.
 cd "$OLDPWD"
+# The installed app's RIDGERUNNER_EXTENSION_DIR, in its terminals, is left
+# out, so this checkout's extension and helper are the ones placed.
 XDG_STATE_HOME="$dev/state" XDG_DATA_HOME="$dev/data" RIDGED_DIR="$dev/ridged" \
-    LADYBIRD_DIR="$ladybird" exec "$dev/../release/ridge" "$@"
+    LADYBIRD_DIR="$ladybird" exec env -u RIDGERUNNER_EXTENSION_DIR "$dev/../release/ridge" "$@"
