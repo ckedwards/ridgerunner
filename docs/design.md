@@ -564,12 +564,19 @@ An update that changes `ridged` starts a server of the new build, and the app's 
 still in the old one, which the new app can't attach to. They aren't started a second time:
 the user restarts them at a stopping place.
 
-- **A run still in the old server** shows each of its sessions there as it is, read only: the
-  agent's pane and each shell tab show the old screen, kept up to date, with no bar or mark of
-  their own. The agent's pane header shows its state, as for any run, and the run's state
-  follows the old agent's, with its sound when it's done or needs you.
+- **A run still in the old server** shows each of its sessions there as it is: the agent's pane
+  and each shell tab show the old screen, kept up to date, with no bar or mark of their own.
+  The agent's pane header shows its state, as for any run, and the run's state follows the old
+  agent's, with its sound when it's done or needs you.
+- **They take input until restarted,** when the old server's build can: keys, pastes, mouse
+  reports, focus and resizes go through to the old session as to one of the new server's, so
+  the user can bring it to a stopping place first. The new server passes them on to the old
+  one (`Write` and `Resize` on `ridged-<build>.ctl`), and while the user types, looks at the
+  old session often, so what they type echoes at once; left alone, it looks once a second.
+  A server of a build from before this takes no input, as it doesn't know those asks: its
+  sessions stay read only, so the first update onto this build still leaves them so.
 - **A bar across the window** is the one place that says so: it counts the runs still in
-  another version, with Restart all.
+  another version, with Restart all, and says they're read only when any of them is.
 - **Restart all** ends each old session and starts it in the new server, as after a restart:
   the agent resumes its conversation, and a shell starts afresh.
 - **Closing a run** ends its sessions in the old server too.
@@ -1923,6 +1930,7 @@ one 908-byte version from January 2021, a library only, with no command and no r
 | 2026-12-23 | A run started by an agent's `start_run` tells its agent who started it and why: the user's decision, after finding a run another agent had started with nothing in its prompt saying so. How, proposed by the agent: the app opens the new agent's first message with a line naming the calling run (its name, its branch when that differs, its pull request) and saying an agent started it, not the user, and `start_run` takes a required `why`, a sentence that goes in that line. Left out: anything in the run strip saying who started a run |
 | 2026-12-21 | `ridged mcp`'s instructions carry when an agent starts a run: a run for each line of work, the test of its own branch and pull request, "here" not placing it, a default-branch run starting runs for everything, the stack exception and `git -C`. So it reaches every agent on every device without dotfiles, in place of living only in the user's own CLAUDE.md. The user's decision |
 | 2026-12-23 | A run's agent moved to the background by Claude Code is still heard: `ridged` also takes reports from the session the agent's transcript says its conversation continued in (a `continued-in` record), first by that conversation and then by its process, and adopts its conversation, following the chain if it's moved again; reports naming a conversation that went on in another are dropped. The agent's settings carry the session's `RIDGE_SESSION` and `RIDGED`, as Claude Code runs the moved session in a daemon with another `claude`'s environment, often another run's. Starting the agent follows the chain to the newest conversation, and if that one is still running in the background, stops it (`claude stop`) and resumes it in the pane. A fix for a run stuck on working after its agent was moved to the background, asked for by the user; stopping the background session on a start is the user's choice, over opening it in the pane with `claude attach`, a copy with `--fork-session`, or Claude Code's refusal. Not by Claude Code's `CLAUDE_CODE_SESSION_KIND=bg`: the spare has it too, and it doesn't say whose conversation a session carries |
+| 2026-12-24 | After an update, a session left in the old server takes input until it's restarted: typing, pastes, mouse, focus and resizes go through, passed on by the new server with two asks added to what servers of different builds say to each other, `Write` and `Resize`. A server says it takes them in its answers to `Look`; one of a build from before, which doesn't know them, leaves its sessions read only, and the window bar then says "read only". While the user types, the new server looks at the old session every 10 ms, for 2 s after the last key, so the echo is prompt. The user's decision: "the point of having the option is that it gives you a chance before restart" |
 
 ## References
 

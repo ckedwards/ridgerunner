@@ -3,15 +3,20 @@
 //!
 //! After an update, the app's sessions are still in the old build's server,
 //! which the new app can't speak to. The new build's server asks the old one
-//! how a session is, to show it, and to end it, when the user restarts it.
+//! how a session is, to show it; passes on what the user types into it and
+//! its new size, if the old one takes them; and ends it, when the user
+//! restarts it.
 //!
 //! Unlike the app's protocol, which changes freely with each build, these
 //! messages stay as they are in every build: a server asks them of one of
 //! any other build, older or newer. Fields and asks are only ever added, and
 //! a field one side doesn't know is left out.
 //!
-//! A connection carries one ask, a line of JSON, and its answer: a line of
-//! JSON, then the `bytes` bytes of terminal output it announces.
+//! A connection carries one ask, a line of JSON, then the `bytes` bytes of
+//! input it announces, if any; and its answer: a line of JSON, then the
+//! `bytes` bytes of terminal output it announces.
+//!
+//! A server that doesn't know an ask closes the connection unanswered.
 
 use serde::{Deserialize, Serialize};
 use std::{
@@ -34,6 +39,33 @@ pub enum Ask {
     },
     /// Ends session `session` of app `owner`, unless an app is attached.
     End { owner: String, session: String },
+    /// Types the `bytes` bytes that follow into session `session` of app
+    /// `owner`, unless an app is attached: keys, pastes and mouse reports,
+    /// as its own app would send them. Added after `Look` and `End`: a
+    /// server that takes it says so in its answers to `Look`.
+    Write {
+        owner: String,
+        session: String,
+        bytes: u64,
+    },
+    /// Resizes session `session` of app `owner`, unless an app is attached.
+    /// Added with `Write`.
+    Resize {
+        owner: String,
+        session: String,
+        cols: u16,
+        rows: u16,
+    },
+}
+
+impl Ask {
+    /// How many bytes of input follow the ask.
+    fn bytes(&self) -> u64 {
+        match self {
+            Self::Write { bytes, .. } => *bytes,
+            _ => 0,
+        }
+    }
 }
 
 /// The answer, before the output it announces.
@@ -55,6 +87,10 @@ pub struct Answer {
     /// How many bytes of output follow.
     #[serde(default)]
     pub bytes: u64,
+    /// In an answer to `Look`: the server takes `Write` and `Resize` for the
+    /// session. Builds from before them leave it out.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub input: bool,
 }
 
 /// An answer's status, read leniently: a word this build doesn't know is
@@ -99,6 +135,9 @@ impl Answer {
 /// The most output an answer carries: more than a session keeps.
 const MAX_BYTES: u64 = 8 * 1024 * 1024;
 
+/// The most input a `Write` carries: a longer paste goes in several.
+pub const MAX_INPUT: usize = 1024 * 1024;
+
 /// How long an ask may take, ending a session included.
 const TIMEOUT: Duration = Duration::from_secs(10);
 
@@ -133,14 +172,31 @@ pub fn others(dir: &Path, own: &str) -> Vec<PathBuf> {
 }
 
 /// Asks the server at `socket`; `None` if it isn't there or answers
-/// nothing that reads.
+/// nothing that reads, as to an ask it doesn't know.
 pub fn ask(socket: &Path, ask: &Ask) -> Option<(Answer, Vec<u8>)> {
+    ask_with(socket, ask, &[])
+}
+
+/// Types `input` into a session, as [`Ask::Write`]; `None` as for [`ask`].
+pub fn write(socket: &Path, owner: &str, session: &str, input: &[u8]) -> Option<Answer> {
+    let ask = Ask::Write {
+        owner: owner.into(),
+        session: session.into(),
+        bytes: input.len() as u64,
+    };
+    ask_with(socket, &ask, input).map(|(answer, _)| answer)
+}
+
+/// Asks, with the input the ask announces after it.
+fn ask_with(socket: &Path, ask: &Ask, input: &[u8]) -> Option<(Answer, Vec<u8>)> {
+    debug_assert_eq!(ask.bytes(), input.len() as u64);
     let mut stream = UnixStream::connect(socket).ok()?;
     stream.set_read_timeout(Some(TIMEOUT)).ok()?;
     stream.set_write_timeout(Some(TIMEOUT)).ok()?;
-    let mut line = serde_json::to_vec(ask).ok()?;
-    line.push(b'\n');
-    stream.write_all(&line).ok()?;
+    let mut message = serde_json::to_vec(ask).ok()?;
+    message.push(b'\n');
+    message.extend_from_slice(input);
+    stream.write_all(&message).ok()?;
     let mut reader = BufReader::new(stream);
     let mut header = String::new();
     reader.read_line(&mut header).ok()?;
@@ -153,15 +209,21 @@ pub fn ask(socket: &Path, ask: &Ask) -> Option<(Answer, Vec<u8>)> {
     Some((answer, bytes))
 }
 
-/// The ask on a connection to this server; `None` for one that doesn't
-/// read, as from a later build's ask this one doesn't know.
-pub fn read_ask(stream: &UnixStream) -> Option<Ask> {
+/// The ask on a connection to this server, with the input it announces;
+/// `None` for one that doesn't read, as from a later build's ask this one
+/// doesn't know.
+pub fn read_ask(stream: &UnixStream) -> Option<(Ask, Vec<u8>)> {
     stream.set_read_timeout(Some(TIMEOUT)).ok()?;
+    let mut reader = BufReader::new(stream);
     let mut line = String::new();
-    BufReader::new(stream.take(64 * 1024))
-        .read_line(&mut line)
-        .ok()?;
-    serde_json::from_str(line.trim_end()).ok()
+    (&mut reader).take(64 * 1024).read_line(&mut line).ok()?;
+    let ask: Ask = serde_json::from_str(line.trim_end()).ok()?;
+    if ask.bytes() > MAX_INPUT as u64 {
+        return None;
+    }
+    let mut input = vec![0; ask.bytes() as usize];
+    reader.read_exact(&mut input).ok()?;
+    Some((ask, input))
 }
 
 /// Answers on a connection to this server, with `output` after.
@@ -213,6 +275,150 @@ mod tests {
         // A word a later build added reads as missing.
         let answer: Answer = serde_json::from_str(r#"{"status":"moved"}"#).unwrap();
         assert_eq!(Status::of(&answer), Status::Missing);
+        // An answer from before `Write` takes no input.
+        assert!(!answer.input);
+        let answer: Answer = serde_json::from_str(r#"{"status":"detached","input":true}"#).unwrap();
+        assert!(answer.input);
+        assert_eq!(
+            serde_json::to_string(&Answer::status(Status::Detached)).unwrap(),
+            r#"{"status":"detached","to":0,"reset":false,"bytes":0}"#
+        );
+    }
+
+    #[test]
+    fn writes_and_resizes_keep_their_words() {
+        let write = Ask::Write {
+            owner: "app".into(),
+            session: "s".into(),
+            bytes: 2,
+        };
+        assert_eq!(
+            serde_json::to_string(&write).unwrap(),
+            r#"{"ask":"write","owner":"app","session":"s","bytes":2}"#
+        );
+        let resize = Ask::Resize {
+            owner: "app".into(),
+            session: "s".into(),
+            cols: 100,
+            rows: 30,
+        };
+        assert_eq!(
+            serde_json::to_string(&resize).unwrap(),
+            r#"{"ask":"resize","owner":"app","session":"s","cols":100,"rows":30}"#
+        );
+    }
+
+    /// A socket in a folder of its own, removed after.
+    struct Listening(PathBuf, std::os::unix::net::UnixListener);
+
+    impl Listening {
+        fn new(name: &str) -> Self {
+            let dir = std::env::temp_dir().join(format!("ridged-{name}-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(&dir).unwrap();
+            let socket = socket(&dir, "old");
+            let listener = std::os::unix::net::UnixListener::bind(&socket).unwrap();
+            Self(dir, listener)
+        }
+
+        fn socket(&self) -> PathBuf {
+            socket(&self.0, "old")
+        }
+    }
+
+    impl Drop for Listening {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[test]
+    fn a_write_carries_its_input_and_the_next_ask_follows() {
+        let listening = Listening::new("builds-write");
+        let socket = listening.socket();
+        let answering = std::thread::spawn(move || {
+            let mut heard = Vec::new();
+            for stream in listening.1.incoming().take(2) {
+                let stream = stream.unwrap();
+                heard.push(read_ask(&stream).unwrap());
+                write_answer(&stream, Answer::status(Status::Detached), b"").unwrap();
+            }
+            heard
+        });
+        // Over the 64 KiB the ask's line may take.
+        let paste: Vec<u8> = (0..100_000u32).map(|i| (i % 251) as u8).collect();
+        let answer = write(&socket, "app", "s", &paste).unwrap();
+        assert_eq!(Status::of(&answer), Status::Detached);
+        let resize = Ask::Resize {
+            owner: "app".into(),
+            session: "s".into(),
+            cols: 100,
+            rows: 30,
+        };
+        ask(&socket, &resize).unwrap();
+        let heard = answering.join().unwrap();
+        assert_eq!(
+            heard[0],
+            (
+                Ask::Write {
+                    owner: "app".into(),
+                    session: "s".into(),
+                    bytes: paste.len() as u64,
+                },
+                paste
+            )
+        );
+        assert_eq!(heard[1], (resize, Vec::new()));
+    }
+
+    /// The asks a build from before `Write` knew, read as it read them.
+    #[derive(Deserialize)]
+    #[serde(tag = "ask", rename_all = "snake_case")]
+    #[allow(dead_code)] // only read, to see whether it reads
+    enum OldAsk {
+        Look {
+            owner: String,
+            session: String,
+            from: u64,
+        },
+        End {
+            owner: String,
+            session: String,
+        },
+    }
+
+    #[test]
+    fn a_server_from_before_writes_leaves_them_unanswered() {
+        let listening = Listening::new("builds-old");
+        let socket = listening.socket();
+        std::thread::spawn(move || {
+            for stream in listening.1.incoming() {
+                let stream = stream.unwrap();
+                let mut line = String::new();
+                BufReader::new((&stream).take(64 * 1024))
+                    .read_line(&mut line)
+                    .unwrap();
+                if serde_json::from_str::<OldAsk>(line.trim_end()).is_ok() {
+                    // As it answered, with no word of input.
+                    write_answer(&stream, Answer::status(Status::Detached), b"").unwrap();
+                }
+            }
+        });
+        let look = Ask::Look {
+            owner: "app".into(),
+            session: "s".into(),
+            from: 0,
+        };
+        let (answer, _) = ask(&socket, &look).unwrap();
+        assert!(!answer.input, "an old server took input");
+        assert_eq!(write(&socket, "app", "s", b"ls\r"), None);
+        let resize = Ask::Resize {
+            owner: "app".into(),
+            session: "s".into(),
+            cols: 100,
+            rows: 30,
+        };
+        assert_eq!(ask(&socket, &resize), None);
     }
 
     #[test]
