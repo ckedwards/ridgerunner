@@ -238,7 +238,8 @@ pub enum Request {
         session: String,
         /// The process that ran the hook: `ridged hook`'s parent, as the
         /// hook's command `exec`s it. Only the session's own process, its
-        /// agent, counts: an agent it starts inherits `RIDGE_SESSION` too.
+        /// agent, counts, or the one Claude Code continued its conversation
+        /// in: an agent it starts inherits `RIDGE_SESSION` too.
         from: u32,
         /// None when the hook only names the conversation, as Copilot's
         /// `sessionStart` does.
@@ -246,6 +247,9 @@ pub enum Request {
         /// The agent's conversation, as its hook input names it, for
         /// resuming it after a restart.
         conversation: Option<String>,
+        /// Where Claude Code keeps that conversation, as its hook input
+        /// names it: the file that says which session it continued in.
+        transcript: Option<String>,
     },
     /// From `ridged hook cwd`: the agent in that session changed its folder
     /// to `cwd`, in its main conversation.

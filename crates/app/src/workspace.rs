@@ -69,24 +69,50 @@ impl AgentKind {
 /// `ridged hook`, so its parent is the agent that ran the hook: `ridged`
 /// takes a report only from the session's own agent, not from one it
 /// started, which has `RIDGE_SESSION` too.
+///
+/// The settings also give the agent the session's `RIDGE_SESSION` and
+/// `RIDGED`, as `sh` finds them when it starts. Claude Code runs a session
+/// it moves to the background in a daemon of its own, which has the
+/// environment of whichever `claude` started it, perhaps another run's;
+/// the settings go with the session, so its hooks and browser tools still
+/// reach this run.
+///
 /// Starts the agent in conversation `id`: resumed if it has one under that
 /// id, as after a restart, else new. Claude Code keeps each conversation in
 /// its config folder as `projects/<folder>/<id>.jsonl`, written once the
 /// first prompt is sent; `--resume` before then fails, and `--session-id`
 /// after it. The choice is made by `sh`, whatever the user's shell.
 ///
+/// A conversation Claude Code moved to the background goes on in another,
+/// named by a `continued-in` record at the end of its transcript, and
+/// `--resume` doesn't follow it: the command does, to the last of them. If
+/// that one is still running in the background, it's stopped first, so it
+/// goes on here, in the run's own process.
+///
 /// A new conversation begins with `prompt` when there is one, as the agent's
 /// `start_run` gives it: after `--`, so a prompt that starts with `-` isn't
 /// read as an option. A resume carries on the conversation it began.
 pub fn agent_command(id: &str, prompt: Option<&str>) -> String {
+    // Each value made safe inside a JSON string: no control characters,
+    // and a backslash or quote escaped.
+    let env = r#"q() { printf '%s' "$1" | tr -d '\000-\037' | sed 's/[\\"]/\\&/g'; }; s=$(q "$RIDGE_SESSION"); r=$(q "$RIDGED")"#;
+    let hooks = hooks();
+    let rest = hooks.strip_prefix('{').expect("settings are an object");
     let settings = format!(
-        "--mcp-config {} --settings {}",
+        r#"--mcp-config {} --settings "{{\"env\":{{\"RIDGE_SESSION\":\"$s\",\"RIDGED\":\"$r\"}},"{}"#,
         quote(MCP_CONFIG),
-        quote(&hooks())
+        quote(rest)
     );
+    // The conversation it continued in, while there's one with a
+    // transcript; no further than a few, should a chain ever loop.
+    let follow = r#"d="${CLAUDE_CONFIG_DIR:-$HOME/.claude}"; i=0; while [ $i -lt 16 ]; do for f in "$d"/projects/*/"$id".jsonl; do break; done; n=$(tail -c 65536 "$f" 2>/dev/null | grep -F '"type":"continued-in"' | tail -n 1 | sed -n 's/.*"continuedInSessionId":"\([0-9A-Za-z-]*\)".*/\1/p'); [ -n "$n" ] || break; for g in "$d"/projects/*/"$n".jsonl; do break; done; [ -e "$g" ] || break; id=$n; i=$((i + 1)); done"#;
+    // Still running in the background, it's stopped, to resume here: with
+    // the app's flags, Claude Code won't open it, as it can't carry them
+    // there. `claude stop` takes its short id.
+    let stop = r#"b=$(claude agents --json 2>/dev/null | tr -d ' \t\n' | grep -o '{[^}]*}' | grep -F '"kind":"background"' | grep -F "\"sessionId\":\"$id\"" | sed -n 's/.*"id":"\([0-9A-Za-z-]*\)".*/\1/p' | head -n 1); if [ -n "$b" ]; then claude stop "$b" >/dev/null 2>&1; fi"#;
     let first = prompt.map_or(String::new(), |p| format!(" -- {}", quote(p)));
     let script = format!(
-        r#"if [ -e "${{CLAUDE_CONFIG_DIR:-$HOME/.claude}}"/projects/*/{id}.jsonl ]; then exec claude --resume {id} {settings}; else exec claude --session-id {id} {settings}{first}; fi"#
+        r#"{env}; id={id}; {follow}; if [ -e "$f" ]; then {stop}; exec claude --resume "$id" {settings}; else exec claude --session-id "$id" {settings}{first}; fi"#
     );
     format!("sh -c {}", quote(&script))
 }
@@ -2030,13 +2056,27 @@ mod tests {
         assert!(json.contains(r#""CwdChanged":[{"hooks":[{"type":"command","command":"exec \"${RIDGED:-true}\" hook cwd","timeout":5}]}]"#));
     }
 
+    /// A session's name, with what JSON must escape.
+    const SESSION: &str = "/srv/my \"api\"\\x#3/agent";
+
     /// The command through a shell, as a session's login shell runs it,
     /// with a `claude` that prints its arguments.
     fn run_agent(shell: &str, config: &std::path::Path, prompt: Option<&str>) -> String {
         let bin = config.join("bin");
         std::fs::create_dir_all(&bin).unwrap();
         let fake = bin.join("claude");
-        std::fs::write(&fake, "#!/bin/sh\nprintf '%s\\n' \"$@\"\n").unwrap();
+        // It lists the background sessions in `agents.json`, if any, and
+        // notes each it stops in `stopped`.
+        let script = format!(
+            "#!/bin/sh\n\
+             case \"$1\" in\n\
+             agents) cat '{0}/agents.json' 2>/dev/null ;;\n\
+             stop) echo \"$2\" >> '{0}/stopped' ;;\n\
+             *) printf '%s\\n' \"$@\" ;;\n\
+             esac\n",
+            config.display()
+        );
+        std::fs::write(&fake, script).unwrap();
         use std::os::unix::fs::PermissionsExt;
         std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
         let out = std::process::Command::new(shell)
@@ -2044,6 +2084,8 @@ mod tests {
             .arg(agent_command("1234-abcd", prompt))
             .env("PATH", format!("{}:/usr/bin:/bin", bin.display()))
             .env("CLAUDE_CONFIG_DIR", config)
+            .env("RIDGE_SESSION", SESSION)
+            .env("RIDGED", "/opt/r d/ridged")
             .output()
             .unwrap();
         String::from_utf8(out.stdout).unwrap()
@@ -2081,9 +2123,16 @@ mod tests {
                 mcp["mcpServers"]["ridgerunner"]["args"][1],
                 r#"exec "${RIDGED:-ridged}" mcp"#
             );
-            assert!(
-                new.contains(r#"exec \"${RIDGED:-true}\" hook done"#),
-                "{shell}: {new}"
+            // The hooks, with the session's own values for them, so a
+            // session moved to the background still reports to it.
+            let settings: serde_json::Value =
+                serde_json::from_str(new.lines().nth(5).unwrap()).unwrap();
+            assert_eq!(settings["env"]["RIDGE_SESSION"], SESSION, "{shell}");
+            assert_eq!(settings["env"]["RIDGED"], "/opt/r d/ridged", "{shell}");
+            assert_eq!(
+                settings["hooks"]["Stop"][0]["hooks"][0]["command"],
+                r#"exec "${RIDGED:-true}" hook done"#,
+                "{shell}"
             );
             let folder = config.join("projects/-srv-api");
             std::fs::create_dir_all(&folder).unwrap();
@@ -2096,6 +2145,75 @@ mod tests {
             // A resume carries on the conversation the prompt began.
             let resumed = run_agent(shell, &config, Some(prompt));
             assert!(!resumed.contains("second line"), "{shell}: {resumed}");
+            // Moved to the background, it goes on in another conversation,
+            // and that in another: the last is resumed.
+            let continued = |id: &str, next: &str| {
+                format!(
+                    "{{\"type\":\"user\"}}\n{{\"type\":\"continued-in\",\"sessionId\":\"{id}\",\"continuedInSessionId\":\"{next}\"}}\n"
+                )
+            };
+            std::fs::write(
+                folder.join("1234-abcd.jsonl"),
+                continued("1234-abcd", "5678-ef"),
+            )
+            .unwrap();
+            std::fs::write(
+                folder.join("5678-ef.jsonl"),
+                continued("5678-ef", "9abc-de"),
+            )
+            .unwrap();
+            std::fs::write(folder.join("9abc-de.jsonl"), "{}").unwrap();
+            let resumed = run_agent(shell, &config, None);
+            assert!(
+                resumed.starts_with("--resume\n9abc-de\n"),
+                "{shell}: {resumed}"
+            );
+            // Not to one with no transcript, nor round a loop.
+            std::fs::write(
+                folder.join("9abc-de.jsonl"),
+                continued("9abc-de", "0000-00"),
+            )
+            .unwrap();
+            let resumed = run_agent(shell, &config, None);
+            assert!(
+                resumed.starts_with("--resume\n9abc-de\n"),
+                "{shell}: {resumed}"
+            );
+            std::fs::write(
+                folder.join("9abc-de.jsonl"),
+                continued("9abc-de", "1234-abcd"),
+            )
+            .unwrap();
+            let resumed = run_agent(shell, &config, None);
+            assert!(resumed.starts_with("--resume\n"), "{shell}: {resumed}");
+            std::fs::write(folder.join("1234-abcd.jsonl"), "{}").unwrap();
+            std::fs::remove_file(folder.join("5678-ef.jsonl")).unwrap();
+            std::fs::remove_file(folder.join("9abc-de.jsonl")).unwrap();
+            // Still running in the background, it's stopped first, by its
+            // short id; another session isn't, nor one in a terminal.
+            let agents = r#"[
+  { "pid": 7, "cwd": "/srv/api", "kind": "interactive", "sessionId": "1234-abcd", "name": "a b" },
+  { "pid": 8, "id": "5678", "kind": "background", "sessionId": "5678-ef", "state": "done" },
+  { "pid": 9, "id": "1234", "cwd": "/srv/api", "kind": "background", "startedAt": 1,
+    "sessionId": "1234-abcd", "name": "Page audio", "status": "idle", "state": "working" }
+]"#;
+            std::fs::write(config.join("agents.json"), agents).unwrap();
+            let _ = std::fs::remove_file(config.join("stopped"));
+            let resumed = run_agent(shell, &config, None);
+            assert!(
+                resumed.starts_with("--resume\n1234-abcd\n"),
+                "{shell}: {resumed}"
+            );
+            let stopped = std::fs::read_to_string(config.join("stopped")).unwrap();
+            assert_eq!(stopped, "1234\n", "{shell}");
+            std::fs::remove_file(config.join("agents.json")).unwrap();
+            std::fs::remove_file(config.join("stopped")).unwrap();
+            // Nor anything when it's new.
+            std::fs::write(config.join("agents.json"), agents).unwrap();
+            std::fs::remove_file(folder.join("1234-abcd.jsonl")).unwrap();
+            run_agent(shell, &config, None);
+            assert!(!config.join("stopped").exists(), "{shell}");
+            std::fs::remove_file(config.join("agents.json")).unwrap();
         }
         std::fs::remove_dir_all(&config).unwrap();
     }

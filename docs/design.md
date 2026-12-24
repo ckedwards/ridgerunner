@@ -141,6 +141,20 @@ checkpoints, and notes.
   ran it, and `ridged` takes a report only when that is the session's own process, the agent
   its command became. Others are dropped quietly: they change neither the run's state nor the
   conversation it resumes.
+- **Or the session Claude Code moved it to.** Claude Code can move the agent's session to the
+  background (with ← or `/background`): the conversation goes on in another, with an id of
+  its own, in a process of Claude Code's daemon rather than under the agent, and the agent's
+  transcript ends with a `continued-in` record naming it. The pane's `claude` stays, showing
+  Claude Code's list of background sessions or, after Enter or Esc, the session itself, and
+  reports nothing more; or, as it did after `/background` in testing, it exits, and the run's
+  agent shows as ended. `ridged` hears the session the agent's transcript says it continued in,
+  known by its conversation the first time and by its process after; its conversation becomes
+  the run's, and so does the next if it's moved again. Reports naming a conversation that went
+  on in another are dropped, and so are those of the spare Claude Code starts beside it and of
+  agents the continued session starts: their conversations are their own. While the pane shows
+  the list, the run shows what the continued session is doing. The daemon has the environment
+  of whichever `claude` started it, perhaps another run's, so the agent's settings carry the
+  session's own `RIDGE_SESSION` and `RIDGED` there.
 
 ### Getting your attention
 
@@ -531,7 +545,11 @@ machine or the daemon restarts, the app reopens everything as it was:
   (`--session-id <uuid>`) and keeps it, and a restore runs `claude --resume <uuid>`. Both flags
   are in Claude Code 2.1.337. `sh` picks between them by whether the conversation's transcript
   exists, as `--resume` fails before the first prompt and `--session-id` after it. Each hook
-  reports the conversation in use, so after `/clear` the app keeps the new one.
+  reports the conversation in use, so after `/clear` the app keeps the new one. `--resume`
+  doesn't follow a conversation moved to the background into the one it went on in, so `sh`
+  does, by the `continued-in` records, to the last; and if that one is still running in the
+  background, which Claude Code won't open with the app's flags, `sh` stops it first
+  (`claude stop`, found by `claude agents --json`), so it goes on in the pane.
 - **Shells** start fresh in the run's folder, not the one they had moved to. The old scrollback can show above them, if
   libghostty's snapshots can save and restore it.
 - **Commands that were running,** such as a dev server or a test run, can't be resumed: they show
@@ -1904,6 +1922,7 @@ one 908-byte version from January 2021, a library only, with no command and no r
 | 2026-12-23 | Moving the tab shown left and right, Ctrl+Alt+PageUp and Ctrl+Alt+PageDown, are two shortcuts in the table, so the Shortcuts tab shows them and they can be changed. Asked for by the user |
 | 2026-12-23 | A run started by an agent's `start_run` tells its agent who started it and why: the user's decision, after finding a run another agent had started with nothing in its prompt saying so. How, proposed by the agent: the app opens the new agent's first message with a line naming the calling run (its name, its branch when that differs, its pull request) and saying an agent started it, not the user, and `start_run` takes a required `why`, a sentence that goes in that line. Left out: anything in the run strip saying who started a run |
 | 2026-12-21 | `ridged mcp`'s instructions carry when an agent starts a run: a run for each line of work, the test of its own branch and pull request, "here" not placing it, a default-branch run starting runs for everything, the stack exception and `git -C`. So it reaches every agent on every device without dotfiles, in place of living only in the user's own CLAUDE.md. The user's decision |
+| 2026-12-23 | A run's agent moved to the background by Claude Code is still heard: `ridged` also takes reports from the session the agent's transcript says its conversation continued in (a `continued-in` record), first by that conversation and then by its process, and adopts its conversation, following the chain if it's moved again; reports naming a conversation that went on in another are dropped. The agent's settings carry the session's `RIDGE_SESSION` and `RIDGED`, as Claude Code runs the moved session in a daemon with another `claude`'s environment, often another run's. Starting the agent follows the chain to the newest conversation, and if that one is still running in the background, stops it (`claude stop`) and resumes it in the pane. A fix for a run stuck on working after its agent was moved to the background, asked for by the user; stopping the background session on a start is the user's choice, over opening it in the pane with `claude attach`, a copy with `--fork-session`, or Claude Code's refusal. Not by Claude Code's `CLAUDE_CODE_SESSION_KIND=bg`: the spare has it too, and it doesn't say whose conversation a session carries |
 
 ## References
 

@@ -10,7 +10,8 @@
 //! - `ridged hook <state>` is what an agent's hooks run, in a session: it
 //!   tells the server the agent's state, from the session named in
 //!   `RIDGE_SESSION`. It never fails the hook. The server takes it only from
-//!   the session's own agent, as in [`Session::reported_by`].
+//!   the session's own agent, or the session Claude Code continued its
+//!   conversation in, as in [`Session::hears`].
 //! - `ridged mcp` is the agent's browser tools, an MCP server over stdio that
 //!   relays each call to the app attached to its session (`mcp.rs`).
 //!
@@ -213,6 +214,7 @@ fn hook_request(word: &str, input: &str, session: String, from: u32) -> Option<R
         from,
         state,
         conversation,
+        transcript: transcript(input),
     })
 }
 
@@ -240,6 +242,43 @@ fn conversation(input: &str) -> Option<String> {
     let id: String = rest.chars().take_while(|c| *c != '"').collect();
     let valid = !id.is_empty() && id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-');
     valid.then_some(id)
+}
+
+/// Where Claude Code keeps the conversation, as its hook input names it in
+/// `transcript_path`.
+fn transcript(input: &str) -> Option<String> {
+    let v: serde_json::Value = serde_json::from_str(input).ok()?;
+    let path = v.get("transcript_path")?.as_str()?;
+    (!path.is_empty()).then(|| path.to_string())
+}
+
+/// The session Claude Code continued the conversation in, from the
+/// `continued-in` record it ends the conversation's transcript with when
+/// it moves the session to the background; the last such, if it was
+/// moved more than once. Only the transcript's end is read, as the record
+/// is written last, and a transcript grows to megabytes.
+fn continued_in(transcript: &Path) -> Option<String> {
+    use std::io::{Seek, SeekFrom};
+    const END: u64 = 64 * 1024;
+    let mut file = std::fs::File::open(transcript).ok()?;
+    let length = file.metadata().ok()?.len();
+    file.seek(SeekFrom::Start(length.saturating_sub(END)))
+        .ok()?;
+    let mut end = Vec::new();
+    file.take(END).read_to_end(&mut end).ok()?;
+    let end = String::from_utf8_lossy(&end);
+    end.lines().rev().find_map(|line| {
+        if !line.contains(r#""continued-in""#) {
+            return None;
+        }
+        let v: serde_json::Value = serde_json::from_str(line).ok()?;
+        if v.get("type")?.as_str()? != "continued-in" {
+            return None;
+        }
+        let id = v.get("continuedInSessionId")?.as_str()?;
+        let valid = !id.is_empty() && id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-');
+        valid.then(|| id.to_string())
+    })
 }
 
 /// A tool about to run means work, except the tools that wait on the user:
@@ -383,6 +422,59 @@ impl Session {
     fn reported_by(&self, from: u32) -> bool {
         self.pid == Some(from) && self.left.lock().unwrap().is_none()
     }
+
+    /// Whether a report from process `from`, naming `conversation`, is
+    /// heard: from the session's own agent, as in [`Session::reported_by`],
+    /// or from the session Claude Code continued the agent's conversation
+    /// in when it moved it to the background. That one runs in Claude
+    /// Code's daemon, not under the agent, so it's found by its
+    /// conversation: the first time it's heard from, its conversation is
+    /// the one the agent's transcript says it continued in. From then on
+    /// it's known by its process, as the agent is, and its conversation is
+    /// the run's. Never the session's other agents, such as the spare
+    /// Claude Code starts beside it: their conversations are their own.
+    ///
+    /// A report naming a conversation that went on in another isn't heard,
+    /// even from the agent: it speaks for what's been left behind, such as
+    /// the `claude` that's left showing Claude Code's list of background
+    /// sessions.
+    fn hears(&self, state: &mut SessionState, from: u32, conversation: Option<&str>) -> bool {
+        if conversation.is_some_and(|c| state.superseded.contains(c)) {
+            return false;
+        }
+        if self.reported_by(from) {
+            return true;
+        }
+        if self.left.lock().unwrap().is_some() {
+            return false;
+        }
+        if state.continued == Some(from) {
+            return true;
+        }
+        let (Some(id), Some(transcript)) = (conversation, &state.transcript) else {
+            return false;
+        };
+        if continued_in(Path::new(transcript)).as_deref() != Some(id) {
+            return false;
+        }
+        if let Some(old) = state.conversation.take() {
+            state.superseded.insert(old);
+        }
+        state.continued = Some(from);
+        true
+    }
+
+    /// Whether a report from process `from` with no conversation, such as
+    /// a change of folder, is heard: from the agent, or the session it was
+    /// continued in, once heard.
+    fn hears_process(&self, from: u32) -> bool {
+        if self.reported_by(from) {
+            return true;
+        }
+        // The state's lock is taken before `left`'s, as in `hears`.
+        let mut state = self.state.lock().unwrap();
+        self.hears(&mut state, from, None)
+    }
 }
 
 #[derive(Default)]
@@ -396,6 +488,13 @@ struct SessionState {
     agent: Option<(AgentState, Instant)>,
     /// The agent's conversation, as last reported.
     conversation: Option<String>,
+    /// Where Claude Code keeps that conversation, as last reported.
+    transcript: Option<String>,
+    /// The process of the session Claude Code continued the agent's
+    /// conversation in, once heard: as [`Session::hears`].
+    continued: Option<u32>,
+    /// Conversations that went on in another, as [`Session::hears`].
+    superseded: HashSet<String>,
     /// The client the output goes to, if one is attached.
     attached: Option<(u64, Sender<Event>)>,
     /// The folder it started in, for the repository its agent works in.
@@ -1030,10 +1129,17 @@ fn handle(
             from,
             state,
             conversation,
+            transcript,
         } => {
             let found = server.sessions.lock().unwrap().get(&session).cloned();
-            if let Some(s) = found.filter(|s| s.reported_by(from)) {
-                let mut s = s.state.lock().unwrap();
+            if let Some(found) = found {
+                let mut s = found.state.lock().unwrap();
+                if !found.hears(&mut s, from, conversation.as_deref()) {
+                    return;
+                }
+                if transcript.is_some() {
+                    s.transcript = transcript;
+                }
                 if let Some(state) = state {
                     state.report(&mut s.agent, Instant::now());
                 }
@@ -1052,7 +1158,7 @@ fn handle(
         }
         Request::AgentCwd { session, from, cwd } => {
             let found = server.sessions.lock().unwrap().get(&session).cloned();
-            let Some(s) = found.filter(|s| s.reported_by(from)) else {
+            let Some(s) = found.filter(|s| s.hears_process(from)) else {
                 return;
             };
             let (started, attached) = {
@@ -1630,6 +1736,9 @@ fn pty_open(
             owner,
             agent: None,
             conversation: None,
+            transcript: None,
+            continued: None,
+            superseded: HashSet::new(),
             attached: Some((client, tx.clone())),
             cwd,
         }),
@@ -4536,6 +4645,200 @@ mod tests {
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
+    /// Claude Code moves the agent's session to the background: it goes on
+    /// in another conversation, in a process of Claude Code's daemon, not
+    /// under the agent, and the agent's transcript ends saying which. That
+    /// session is heard, and its conversation becomes the run's, as is the
+    /// next it's moved to. The spare Claude Code starts beside it isn't, nor
+    /// is an agent the continued session starts, nor the agent left behind
+    /// speaking for the old conversation.
+    #[test]
+    fn the_session_its_conversation_continued_in_reports() {
+        let dir = temp_dir().join(format!("ridged-test-continued-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let socket = dir.join("ridged.sock");
+        let listener = UnixListener::bind(&socket).unwrap();
+        let server = test_server();
+        {
+            let server = server.clone();
+            std::thread::spawn(move || {
+                for stream in listener.incoming().flatten() {
+                    let server = server.clone();
+                    std::thread::spawn(move || client(&server, stream));
+                }
+            });
+        }
+        // Each conversation's hook input, naming its transcript.
+        for id in ["mine", "next", "third", "spare", "theirs"] {
+            let transcript = dir.join(format!("{id}.jsonl"));
+            std::fs::write(&transcript, "{\"type\":\"user\"}\n").unwrap();
+            let input = serde_json::json!({ "session_id": id, "transcript_path": transcript });
+            std::fs::write(dir.join(format!("{id}.json")), input.to_string()).unwrap();
+        }
+        let moved = |from: &str, to: &str| {
+            format!(
+                r#"printf '%s\n' '{{"type":"continued-in","sessionId":"{from}","continuedInSessionId":"{to}"}}' >> {from}.jsonl"#
+            )
+        };
+        let hook = r#"hook='exec "$HOOK" --exact tests::hook_process -q >/dev/null'"#;
+        let report = |word: &str, input: &str| {
+            format!("RIDGED_TEST_HOOK_WORD={word} sh -c \"$hook\" < {input}\n")
+        };
+        // An agent the continued session starts: one of its own, and one
+        // resuming the run's conversation.
+        let nested = format!(
+            "{hook}\n{}{}{}",
+            report("start", "theirs.json"),
+            report("needs-you", "next.json"),
+            report("done", "/dev/null"),
+        );
+        std::fs::write(dir.join("nested.sh"), nested).unwrap();
+        let spare = format!("{hook}\n{}", report("working", "spare.json"));
+        std::fs::write(dir.join("spare.sh"), spare).unwrap();
+        // Moved to the background again, it goes on in a third.
+        let third = format!(
+            "{hook}\n{}{}",
+            report("working", "third.json"),
+            report("done", "third.json")
+        );
+        std::fs::write(dir.join("third.sh"), third).unwrap();
+        let continued = format!(
+            "{hook}\n{}sh nested.sh\n{}{}\nsh third.sh\n{}",
+            report("working", "next.json"),
+            report("done", "next.json"),
+            moved("next", "third"),
+            report("working", "next.json"),
+        );
+        std::fs::write(dir.join("continued.sh"), continued).unwrap();
+        // The agent, then Claude Code's daemon running the spare and the
+        // continued session: not the agent's children in truth, but they
+        // aren't the session's own process either way.
+        let agent = format!(
+            "{hook}\n{}{}\nsh spare.sh\nsh continued.sh\n{}exec sleep 30\n",
+            report("start", "mine.json"),
+            moved("mine", "next"),
+            report("done", "mine.json"),
+        );
+        std::fs::write(dir.join("agent.sh"), agent).unwrap();
+
+        let (mut app, events) = connected(&server);
+        let folder = dir.to_string_lossy().into_owned();
+        let env = vec![
+            (
+                "HOOK".into(),
+                std::env::current_exe().unwrap().to_string_lossy().into(),
+            ),
+            (
+                "RIDGED_TEST_HOOK_SOCKET".into(),
+                socket.to_string_lossy().into(),
+            ),
+        ];
+        let open = Request::PtyOpen {
+            session: "agent".into(),
+            cwd: vec![folder.clone()],
+            command: Some("sh agent.sh".into()),
+            env,
+            term: "xterm-256color".into(),
+            cols: 80,
+            rows: 24,
+            attach_only: false,
+            owner: String::new(),
+            take_over: false,
+        };
+        write_frame(&mut app, &open).unwrap();
+        let mut heard = Vec::new();
+        let deadline = Instant::now() + Duration::from_secs(30);
+        // Until a moment passes with no report.
+        let mut until = deadline;
+        while let Some(left) = until.checked_duration_since(Instant::now()) {
+            let Ok(event) = events.recv_timeout(left) else {
+                break;
+            };
+            if let Event::AgentState {
+                state,
+                conversation,
+                ..
+            } = event
+            {
+                until = (Instant::now() + Duration::from_secs(2)).min(deadline);
+                heard.push((state, conversation));
+            }
+        }
+        let id = |id: &str| Some(id.to_string());
+        assert_eq!(
+            heard,
+            [
+                (None, id("mine")),
+                (Some(AgentState::Working), id("next")),
+                (Some(AgentState::Done), id("next")),
+                (Some(AgentState::Working), id("third")),
+                (Some(AgentState::Done), id("third")),
+            ]
+        );
+        // An app attaching later is told the same.
+        let (mut later, events) = connected(&server);
+        let attach = Request::PtyOpen {
+            session: "agent".into(),
+            cwd: vec![folder],
+            command: None,
+            env: Vec::new(),
+            term: "xterm-256color".into(),
+            cols: 80,
+            rows: 24,
+            attach_only: true,
+            owner: String::new(),
+            take_over: false,
+        };
+        write_frame(&mut later, &attach).unwrap();
+        loop {
+            if let Event::PtyOpened {
+                agent,
+                conversation,
+                ..
+            } = events.recv_timeout(Duration::from_secs(10)).unwrap()
+            {
+                assert_eq!(agent.map(|(state, _)| state), Some(AgentState::Done));
+                assert_eq!(conversation, id("third"));
+                break;
+            }
+        }
+        end_sessions(&server, &["agent".into()]);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_transcript_says_where_its_conversation_continued() {
+        let path = temp_dir().join(format!("ridged-test-transcript-{}", std::process::id()));
+        let record = |to: &str| {
+            format!(r#"{{"type":"continued-in","sessionId":"a","continuedInSessionId":"{to}"}}"#)
+        };
+        std::fs::write(&path, "{\"type\":\"user\"}\n").unwrap();
+        assert_eq!(continued_in(&path), None);
+        // The last, after a long transcript, and with records after it.
+        let long = format!(
+            "{{\"type\":\"user\",\"text\":\"{}\"}}\n",
+            "x".repeat(200_000)
+        );
+        let lines = [
+            &long,
+            &record("b"),
+            "\n",
+            &record("c-1"),
+            "\n{\"type\":\"x\"}\n",
+        ];
+        std::fs::write(&path, lines.concat()).unwrap();
+        assert_eq!(continued_in(&path).as_deref(), Some("c-1"));
+        // Not an id that isn't one, nor a record merely quoted.
+        std::fs::write(&path, record("$(x)")).unwrap();
+        assert_eq!(continued_in(&path), None);
+        let quoted = r#"{"type":"user","text":"\"continued-in\" \"continuedInSessionId\":\"z\""}"#;
+        std::fs::write(&path, quoted).unwrap();
+        assert_eq!(continued_in(&path), None);
+        std::fs::remove_file(&path).unwrap();
+        assert_eq!(continued_in(&path), None);
+    }
+
     #[test]
     fn hooks_say_what_the_agent_is_doing_and_who_ran_them() {
         let request = hook_request("start", r#"{"sessionId":"c-1"}"#, "s".into(), 42);
@@ -4544,12 +4847,24 @@ mod tests {
             from,
             state,
             conversation,
+            transcript,
         }) = request
         else {
             panic!("{request:?}")
         };
         assert_eq!((session.as_str(), from), ("s", 42));
         assert_eq!((state, conversation.as_deref()), (None, Some("c-1")));
+        assert_eq!(transcript, None);
+        // Claude Code's names where it keeps the conversation.
+        let input = r#"{"session_id":"c-2","transcript_path":"/h/.claude/projects/-r/c-2.jsonl"}"#;
+        let request = hook_request("done", input, "s".into(), 42);
+        let Some(Request::AgentState { transcript, .. }) = request else {
+            panic!("{request:?}")
+        };
+        assert_eq!(
+            transcript.as_deref(),
+            Some("/h/.claude/projects/-r/c-2.jsonl")
+        );
         // Nothing to say: no request at all.
         assert!(hook_request("start", "{}", "s".into(), 42).is_none());
         assert!(hook_request("notify", r#"{"notification_type":"x"}"#, "s".into(), 42).is_none());

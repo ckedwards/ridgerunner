@@ -993,6 +993,25 @@ whose agent ran `copilot -p "say hi"`, a Copilot run, and `copilot` typed in a s
 - [ ] **The run's own agents still report,** Claude Code's and Copilot's: working, needs you
       on a permission prompt, and done.
 
+## An agent moved to the background still reports
+
+Tested: in `ridged`'s tests, a fake agent's continued session is heard, twice moved, and the
+spare's, a nested agent's and the old conversation's reports aren't; in the app's tests, the
+agent command follows `continued-in` and stops a live background session. By hand, with this
+build's `ridged` and the app's command, against Claude Code 2.1.337: ← while the agent works,
+then working → done from the background session and the conversation moving; Esc, Enter and
+ctrl+c twice; a restart stopping it and resuming the newest; a nested `claude -p` with the
+app's hooks dropped.
+
+- [ ] **Moved while working:** in the installed app, after updating it, give a Claude run a
+      task with a few steps and press ← while it works. The pane shows Claude Code's list of
+      background sessions; the run stays working until the task ends, then shows done, with
+      its notification.
+- [ ] **Back to it:** Esc returns to the session; a prompt typed there sets the run working,
+      then done.
+- [ ] **Restart here** after that resumes the session it was moved to, with the whole
+      conversation, and Claude Code's list no longer shows it running in the background.
+
 ## Edges a drag passes over
 
 Tested with simulated events in a test window, and in the app with events sent to its window:
