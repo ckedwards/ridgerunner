@@ -494,6 +494,11 @@ impl Root {
         term::set_scrollback_lines(root.scrollback as usize);
         crate::shortcuts::apply(Keys::from_saved(&state.shortcuts), cx);
         root.apply_theme(window, cx);
+        // The extension and its helper put in place again, as an update
+        // brings new ones, and the helper told this is the app to answer.
+        if root.cookie_handoff {
+            root.set_cookie_handoff(true, cx);
+        }
         let colors = Theme::get(cx).terminal;
         // The active workspace, among those that open.
         let mut active = None;

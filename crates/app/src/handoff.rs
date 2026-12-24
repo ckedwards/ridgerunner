@@ -50,12 +50,15 @@ fn home() -> Result<PathBuf, String> {
         .ok_or_else(|| "No home folder".into())
 }
 
-/// Turns it on: the files put in place and the helper registered with each
-/// browser found. Blocks on the file system.
+/// Turns it on: the files put in place, the helper told this app is the one
+/// it answers, and the helper registered with each browser found. Blocks on
+/// the file system.
 pub fn turn_on() -> Result<(), String> {
     let (web, helper) = shipped()?;
     let dir = crate::state::extension_dir().ok_or("No folder for the extension")?;
     let helper = install::place(&web, &helper, &dir)?;
+    let app = std::env::current_exe().map_err(|e| e.to_string())?;
+    install::allow(&dir, &app)?;
     let failed = install::register(&home()?, &helper);
     match failed.first() {
         None => Ok(()),

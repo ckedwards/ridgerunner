@@ -18,6 +18,9 @@ pub const FIREFOX_ID: &str = "extension@ridgerunner.local";
 pub const CHROMIUM_ID: &str = "obdlgalnlhhdbpfffphpdagodnobofnp";
 /// The helper's program name.
 pub const HELPER: &str = "ridgerunner-extension-host";
+/// The file beside the helper naming the one program it answers: the
+/// Ridgerunner app that placed it.
+pub const APP: &str = "app";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Kind {
@@ -296,6 +299,25 @@ pub fn place(web: &Path, helper: &Path, into: &Path) -> Result<PathBuf, String> 
     Ok(program)
 }
 
+/// Names `app` as the program the helper in `into` answers, in place of any
+/// other.
+pub fn allow(into: &Path, app: &Path) -> Result<(), String> {
+    let err = |p: &Path, e: std::io::Error| format!("{}: {e}", p.display());
+    let app = app.canonicalize().map_err(|e| err(app, e))?;
+    let file = into.join(APP);
+    let staged = into.join(format!("{APP}.new"));
+    let text = format!("{}\n", app.display());
+    std::fs::write(&staged, text).map_err(|e| err(&staged, e))?;
+    std::fs::rename(&staged, &file).map_err(|e| err(&file, e))
+}
+
+/// The program the helper `helper` answers, as `allow` named it.
+pub fn allowed(helper: &Path) -> Option<PathBuf> {
+    let text = std::fs::read_to_string(helper.with_file_name(APP)).ok()?;
+    let line = text.lines().next()?.trim();
+    (!line.is_empty()).then(|| PathBuf::from(line))
+}
+
 fn copy_dir(from: &Path, to: &Path) -> Result<(), String> {
     std::fs::create_dir_all(to).map_err(|e| format!("{}: {e}", to.display()))?;
     let entries = std::fs::read_dir(from).map_err(|e| format!("{}: {e}", from.display()))?;
@@ -323,6 +345,24 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         dir
+    }
+
+    #[test]
+    fn the_helper_answers_the_app_that_placed_it() {
+        let dir = std::env::temp_dir().join(format!("rr-allow-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let helper = dir.join(HELPER);
+        assert_eq!(allowed(&helper), None, "nothing named yet");
+        let me = std::env::current_exe().unwrap();
+        allow(&dir, &me).unwrap();
+        assert_eq!(allowed(&helper), Some(me.canonicalize().unwrap()));
+        allow(&dir, Path::new("/bin/sh")).unwrap();
+        assert_eq!(
+            allowed(&helper),
+            Some(Path::new("/bin/sh").canonicalize().unwrap())
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

@@ -13,7 +13,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, mpsc};
 use std::time::{Duration, Instant};
 
-use extension::{framing, link};
+use extension::{framing, install, link};
 use serde_json::{Value, json};
 
 fn main() {
@@ -74,6 +74,8 @@ enum Event {
     Ask(u64, Value, UnixStream),
     Control(u64, Value),
     AskClosed(u64),
+    /// An ask from a program the helper doesn't answer, for the log.
+    Refused(String),
 }
 
 fn run(caller: &[String]) -> i32 {
@@ -199,6 +201,7 @@ fn run(caller: &[String]) -> i32 {
                     send(&json!({"type": "cancel", "id": id}), &mut log);
                 }
             }
+            Event::Refused(why) => log.line(&format!("refused an ask: {why}")),
         }
     }
     // The browser closed the port: what's still asked can't be answered.
@@ -212,6 +215,22 @@ fn run(caller: &[String]) -> i32 {
         let _ = std::fs::remove_file(path);
     }
     0
+}
+
+/// Whether the helper answers the program at the other end of `stream`: only
+/// the Ridgerunner app that placed it, by its executable (`install::allow`).
+fn answers(stream: &UnixStream) -> Result<(), String> {
+    let me = std::env::current_exe().map_err(|e| e.to_string())?;
+    let Some(app) = install::allowed(&me) else {
+        return Err("the browser's helper names no Ridgerunner to answer: turn the handoff off and on again".into());
+    };
+    if extension::peer::runs(stream, &app) {
+        return Ok(());
+    }
+    Err(format!(
+        "the browser's helper answers only {}: if that's Ridgerunner, restart it after an update",
+        app.display()
+    ))
 }
 
 fn listen(tx: mpsc::Sender<Event>) -> Result<PathBuf, String> {
@@ -239,6 +258,14 @@ fn listen(tx: mpsc::Sender<Event>) -> Result<PathBuf, String> {
                 match m["type"].as_str() {
                     Some("status") => drop(tx.send(Event::Status(stream))),
                     Some("ask") => {
+                        if let Err(e) = answers(&stream) {
+                            let _ = framing::write(
+                                &mut stream,
+                                &json!({"type": "failed", "reason": "other", "error": e}),
+                            );
+                            let _ = tx.send(Event::Refused(e));
+                            return;
+                        }
                         let id = next.fetch_add(1, Ordering::Relaxed);
                         let Ok(writer) = stream.try_clone() else {
                             return;

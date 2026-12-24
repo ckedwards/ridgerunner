@@ -147,7 +147,7 @@ impl Root {
 
     /// Turns the cookie handoff on or off: the pages told at once, the
     /// extension's files and the browsers' manifests in the background.
-    fn set_cookie_handoff(&mut self, on: bool, cx: &mut Context<Self>) {
+    pub(super) fn set_cookie_handoff(&mut self, on: bool, cx: &mut Context<Self>) {
         self.cookie_handoff = on;
         self.handoff_error = None;
         cx.set_global(crate::handoff::Enabled(on));

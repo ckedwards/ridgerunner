@@ -15,9 +15,10 @@
 # rather than a LADYBIRD_DIR it was started with: the installed app sets one
 # in its terminals, and its host would lack what this checkout added.
 #
-# Turning the cookie handoff on in it registers this checkout's extension
-# helper with the browsers, in place of any other's, as the browsers keep one
-# per user: turn it on again in the other app to give it back.
+# With the cookie handoff on, turning it on or starting it registers this
+# checkout's extension helper with the browsers, in place of any other's, as
+# the browsers keep one per user, and the helper answers only this app:
+# restart the other app, or turn the handoff on again in it, to give it back.
 #
 # The first two are set as XDG_STATE_HOME and XDG_DATA_HOME, which its
 # terminals inherit too. gh keeps its extensions, such as gh stack, in its

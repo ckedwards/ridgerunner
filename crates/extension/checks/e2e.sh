@@ -14,10 +14,14 @@ work=$root/target/extension-e2e
 debug_port=9334
 
 cargo build -q -p extension --manifest-path "$root/Cargo.toml"
-helper=$root/target/debug/ridgerunner-extension-host
 
 rm -rf "$work"
-mkdir -p "$work/profile/NativeMessagingHosts" "$work/sockets"
+mkdir -p "$work/profile/NativeMessagingHosts" "$work/sockets" "$work/helper"
+# The helper answers only the program named beside it: here the Python that
+# runs ask.py, standing in for the app.
+helper=$work/helper/ridgerunner-extension-host
+cp "$root/target/debug/ridgerunner-extension-host" "$helper"
+realpath "$(command -v python3)" >"$work/helper/app"
 cp -R "$root/crates/extension/web" "$work/ext"
 # A test can't click the browser's permission prompt: the copy is allowed
 # github.com from the start, and the site-access page is checked on another.
@@ -91,6 +95,11 @@ expect "the app was told" "access" "$(head -n 1 "$work/access.out")"
 kill "$ask_pid" 2>/dev/null || true
 sleep 1
 expect "closing the connection closes the tab" "badge none" "$(tabs | grep -v '^tab about:blank' | grep -v '^groups' || true)"
+
+# Any other program is refused, and told why.
+echo /bin/sh >"$work/helper/app"
+expect "another program is refused" "failed other:" "$(ask https://github.com/private | cut -d' ' -f1,2 | tr -d '|')"
+realpath "$(command -v python3)" >"$work/helper/app"
 
 if grep -q 'value-of\|TOKEN-' "$work/helper.log"; then
     echo "FAIL the helper's log holds a cookie's value"; failures=$((failures + 1))
