@@ -8,6 +8,7 @@
 use crate::clipped::{self, Clipped};
 use crate::file::{FileView, PageEngine};
 use crate::host::Host;
+use crate::menu::{context_item, context_menu, icon};
 use crate::split::{self, OpenEdge, Sizes, TreeEdge};
 use crate::state;
 use crate::theme::Theme;
@@ -1200,57 +1201,42 @@ impl ChangesView {
     fn file_menu(&self, t: &Theme, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
         let (file, at) = self.menu.clone()?;
         let open = self.open.iter().find(|o| o.path == file);
-        let item = |id: &'static str, label: &'static str| {
-            div()
-                .id(id)
-                .px(px(10.))
-                .py(px(5.))
-                .rounded(px(5.))
-                .cursor_pointer()
-                .text_color(t.text)
-                .hover(|s| s.bg(t.hover).text_color(t.bright))
-                .child(label)
-        };
+        let item = |id, icon, label| context_item(t, id, icon, label, None);
         let (keep, close, tab) = (file.clone(), file.clone(), file);
-        let menu = div()
-            .min_w(px(170.))
-            .p(px(4.))
-            .flex()
-            .flex_col()
-            .bg(t.raised)
-            .border_1()
-            .border_color(t.border)
-            .rounded(px(8.))
-            .shadow_lg()
-            .text_size(px(12.5))
-            .occlude()
+        let menu = context_menu(t)
             .on_mouse_down_out(cx.listener(|v, _, _, cx| {
                 v.menu = None;
                 cx.notify();
             }))
             .when(open.is_none_or(|o| o.preview), |m| {
-                m.child(item("file-menu-keep", "Keep open").on_click(cx.listener(
-                    move |v, _, _, cx| {
-                        v.menu = None;
-                        v.show_file(keep.clone(), true, cx);
-                    },
-                )))
+                m.child(
+                    item("file-menu-keep", icon::KEEP_OPEN, "Keep open").on_click(cx.listener(
+                        move |v, _, _, cx| {
+                            v.menu = None;
+                            v.show_file(keep.clone(), true, cx);
+                        },
+                    )),
+                )
             })
             .when(open.is_some(), |m| {
-                m.child(item("file-menu-close", "Close").on_click(cx.listener(
+                m.child(
+                    item("file-menu-close", icon::CLOSE, "Close").on_click(cx.listener(
+                        move |v, _, _, cx| {
+                            v.menu = None;
+                            v.close_file(&close, false, cx);
+                        },
+                    )),
+                )
+            })
+            .child(
+                item("file-menu-tab", icon::IN_TAB, "Open in a tab").on_click(cx.listener(
                     move |v, _, _, cx| {
                         v.menu = None;
-                        v.close_file(&close, false, cx);
+                        cx.emit(FilesEvent::OpenInTab(tab.clone()));
+                        cx.notify();
                     },
-                )))
-            })
-            .child(item("file-menu-tab", "Open in a tab").on_click(cx.listener(
-                move |v, _, _, cx| {
-                    v.menu = None;
-                    cx.emit(FilesEvent::OpenInTab(tab.clone()));
-                    cx.notify();
-                },
-            )));
+                )),
+            );
         Some(deferred(anchored().position(at).child(menu)).into_any_element())
     }
 }

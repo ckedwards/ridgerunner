@@ -25,6 +25,24 @@ impl AssetSource for Assets {
             "icons/monitor-smartphone.svg" => Ok(Some(Cow::Borrowed(include_bytes!(
                 "../assets/icons/monitor-smartphone.svg"
             )))),
+            "icons/square-check.svg" => Ok(Some(Cow::Borrowed(include_bytes!(
+                "../assets/icons/square-check.svg"
+            )))),
+            "icons/arrow-left-to-line.svg" => Ok(Some(Cow::Borrowed(include_bytes!(
+                "../assets/icons/arrow-left-to-line.svg"
+            )))),
+            "icons/arrow-right-to-line.svg" => Ok(Some(Cow::Borrowed(include_bytes!(
+                "../assets/icons/arrow-right-to-line.svg"
+            )))),
+            "icons/pencil.svg" => Ok(Some(Cow::Borrowed(include_bytes!(
+                "../assets/icons/pencil.svg"
+            )))),
+            "icons/pin.svg" => Ok(Some(Cow::Borrowed(include_bytes!(
+                "../assets/icons/pin.svg"
+            )))),
+            "icons/app-window.svg" => Ok(Some(Cow::Borrowed(include_bytes!(
+                "../assets/icons/app-window.svg"
+            )))),
             "icons/claude.svg" => Ok(Some(Cow::Borrowed(include_bytes!(
                 "../assets/icons/claude.svg"
             )))),
