@@ -1462,7 +1462,7 @@ impl Root {
         let this = cx.entity().downgrade();
         let window_handle = window.window_handle();
         host.update(cx, |host, _| {
-            host.create_file(path, cmds::SAMPLE_FILE.into(), move |result, cx| {
+            host.create_file(path, cmds::SAMPLE_FILE.into(), false, move |result, cx| {
                 let _ = window_handle.update(cx, |_, window, cx| {
                     let _ = this.update(cx, |this, cx| {
                         if let Err(e) = &result

@@ -13,6 +13,7 @@ only the ones its own components use. The others the app draws are here, served 
   page, from the same Lucide release under the same license.
 - `file-plus.svg`: the files tab's New file…, from the same Lucide release under the same
   license.
+- `save.svg`: a file tab's Save as…, from the same Lucide release under the same license.
 - `claude.svg`: Claude's mark, for Claude Code, from Simple Icons 16.41.0, under CC0 1.0.
   Drawn in its brand color, `#D97757`.
 - `github-copilot.svg`: GitHub Copilot's mark, Primer Octicons' `copilot-24` as Simple Icons

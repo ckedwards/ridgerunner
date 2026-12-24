@@ -1478,6 +1478,17 @@ Editing is required for 1.0. The viewer came first and editing is layered on it.
   after its name, and so does the files tab while one of its files has. Ctrl+S saves
   (Cmd+S on macOS); Ctrl+Shift+Enter and Ctrl+Alt+Enter are the find bar's replace and
   replace all. A file that isn't UTF-8 opens to view only, as saving it would change its bytes.
+- **Save As:** Ctrl+Shift+S (Cmd+Shift+S on macOS) in a file, or "Save as…" in a file tab's
+  menu, opens a dialog of a folder on the workspace's host and a name. The folder is listed
+  through `ridged`, as the add-workspace dialog's browser lists one, so it's alike on this
+  machine, an SSH host and in a container, where the system's save dialog can't see. It starts
+  in the file's folder with its name written in. The crumbs and ".." go anywhere on the host, a
+  folder clicked goes in, and the folder's files show dimmed, so a clash shows; a click on one
+  takes its name. A name may hold folders, made if they aren't there, or be a full path. A name
+  that's there turns Save into Replace, with a note saying so, and Replace writes over it as a
+  save does, keeping its permissions. The file's tab, or its place in the files tab, becomes the
+  new file, its unsaved edits and undo with it, and the old file stays as last saved; one in the
+  files tab saved outside the worktree moves to a tab of its own.
 - **Markdown:** a `.md` file opens rendered, as a page in the browser, with "Source" to see and
   edit its text. The page shows the buffer, unsaved edits included, and takes each change in
   place, so it keeps its scroll position.
@@ -2098,6 +2109,7 @@ one 908-byte version from January 2021, a library only, with no command and no r
 | 2026-12-23 | Sync stack's done card has no review button: the files tab's Branch mode showed the whole branch, not what the sync did. The agent ends with a line for each file it resolved, which the card lists. Reverses: Review the changes opening the files tab in Branch mode. The user's pick from mockups; rejected: `git range-diff` in the output, a Sync mode in the files tab, a tab of each conflict's sides and result, and opening the resolved files |
 | 2026-12-23 | GitHub's auto-merge for the run's pull request is turned on and off from the app. The user's decision |
 | 2026-12-24 | A new file is made from the files tab, empty, in the run's worktree on its host, and opens like any other: from a "+" in the tree's header, with the shown file's folder written in and selected, and from New file… in a folder's or a file's right-click menu, typed in place in the tree, in that folder. A path makes the folders it needs; a name leaving the worktree or naming one that's there is refused under the field. `ridged`'s `CreateFile` makes the folders. Asked for by the user, who picked both ways from mockups over the "+" alone or the right-click alone |
+| 2026-12-24 | Save As is a dialog of the app's own, a folder on the workspace's host listed through `ridged`, as the add-workspace browser lists one, and a name, so it works on SSH hosts and in containers; it starts in the file's folder, its files show dimmed, and a name that's there turns Save into Replace. Ctrl+Shift+S (Cmd+Shift+S on macOS) and "Save as…" in a file tab's menu open it; the tab becomes the new file with its edits. Asked for by the user, who picked it from mockups over one path field with completion and a name field in the files tab's tree |
 
 ## References
 

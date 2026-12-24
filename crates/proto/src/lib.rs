@@ -167,10 +167,12 @@ pub enum Request {
         path: String,
     },
     /// Make a file that isn't there yet, with `text` in it, and the folders
-    /// on its way that aren't: refused if there's one.
+    /// on its way that aren't: refused if there's one, unless `replace`,
+    /// when it's written over, as Save As's Replace asks.
     CreateFile {
         path: String,
         text: String,
+        replace: bool,
     },
     /// A file's bytes, to show it as an image: none if they still have
     /// digest `unless`, the image the app already shows.

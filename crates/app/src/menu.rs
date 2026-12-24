@@ -15,12 +15,14 @@ pub mod icon {
     pub const MUTE: &str = "icons/volume-x.svg";
     pub const UNMUTE: &str = "icons/volume-2.svg";
     pub const NEW_FILE: &str = "icons/file-plus.svg";
+    pub const SAVE_AS: &str = "icons/save.svg";
     pub(super) const OFF: &str = "icons/square.svg";
     pub(super) const ON: &str = "icons/square-check.svg";
 
     #[cfg(test)]
-    pub(super) const ALL: [&str; 11] = [
-        CLOSE, RENAME, TO_FRONT, TO_BACK, KEEP_OPEN, IN_TAB, MUTE, UNMUTE, NEW_FILE, OFF, ON,
+    pub(super) const ALL: [&str; 12] = [
+        CLOSE, RENAME, TO_FRONT, TO_BACK, KEEP_OPEN, IN_TAB, MUTE, UNMUTE, NEW_FILE, SAVE_AS, OFF,
+        ON,
     ];
 }
 

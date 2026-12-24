@@ -1064,8 +1064,12 @@ fn handle(
                 let _ = tx.send(Event::PullRequest { path, result });
             });
         }
-        Request::CreateFile { path, text } => {
-            let result = changes::create_file(&path, &text);
+        Request::CreateFile {
+            path,
+            text,
+            replace,
+        } => {
+            let result = changes::create_file(&path, &text, replace);
             let _ = tx.send(Event::FileCreated { path, result });
         }
         Request::WriteFile { path, text, base } => {

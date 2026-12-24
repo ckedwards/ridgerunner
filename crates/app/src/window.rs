@@ -27,13 +27,14 @@ mod commands;
 mod handed_page;
 mod new_run;
 mod run_tools;
+mod save_as;
 mod settings;
 mod stack;
 mod start_run;
 mod status_bar;
 mod tab_bar;
 
-use crate::file::{FileView, OpenLink};
+use crate::file::{FileView, OpenLink, SaveAsWanted};
 use crate::menu::{context_item, context_menu, context_toggle, icon};
 use crate::{
     attention::{self, Sound},
@@ -105,6 +106,8 @@ pub struct Root {
     /// callback, which has no window to focus with.
     refocus: bool,
     add_workspace: Option<AddWorkspace>,
+    /// Save As, for a file view.
+    save_as: Option<save_as::SaveAs>,
     /// Every host reached, shared by the workspaces on it.
     hosts: Vec<Entity<Host>>,
     daemon: Arc<Daemon>,
@@ -413,6 +416,7 @@ impl Root {
             focus: cx.focus_handle(),
             new_run: None,
             refocus: false,
+            save_as: None,
             add_workspace: None,
             hosts: Vec::new(),
             daemon,
@@ -806,7 +810,10 @@ impl Root {
                 cx.subscribe_in(&file, window, move |root, _, OpenLink(url), window, cx| {
                     root.follow_link(ws, run, url, window, cx)
                 });
-            self.listening.insert(id, vec![subscription]);
+            let save_as = cx.subscribe(&file, move |root, view, _: &SaveAsWanted, cx| {
+                root.open_save_as(ws, run, view, cx)
+            });
+            self.listening.insert(id, vec![subscription, save_as]);
         }
         for (id, ws, run, page) in pages {
             if self.listening.contains_key(&id) {
@@ -1641,6 +1648,23 @@ impl Root {
         Some(deferred(anchored().position(at).child(menu)).into_any_element())
     }
 
+    /// Save As for the active run's file tab at `index`, its view made if
+    /// it hasn't been shown since a restore.
+    fn save_tab_as(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+        self.tab_menu = None;
+        let engine = self.engine.clone();
+        let Some(ws) = self.workspaces.get_mut(self.active) else {
+            return;
+        };
+        let ws_id = ws.id;
+        let Some(run) = ws.run().map(|r| r.id) else {
+            return;
+        };
+        if let Some(view) = ws.file_view(index, &engine, window, cx) {
+            self.open_save_as(ws_id, run, view, cx);
+        }
+    }
+
     fn close_tab(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
         let dirty = (self.workspace().and_then(|ws| ws.run()))
             .and_then(|run| run.tabs.get(index))
@@ -2419,6 +2443,12 @@ impl Root {
             cx.stop_propagation();
             return;
         }
+        if self.save_as.is_some() {
+            if self.save_as_key(&ev.keystroke.key, window, cx) {
+                cx.stop_propagation();
+            }
+            return;
+        }
         // The rest go to the dialog's field.
         if self.add_workspace.is_some() {
             let (key, m) = (ev.keystroke.key.as_str(), ev.keystroke.modifiers);
@@ -3146,6 +3176,7 @@ impl Render for Root {
             })
             .children(self.close_dialog(&t, cx))
             .children(self.discard_dialog(&t, cx))
+            .children(self.save_as_dialog(&t, cx))
             .children(self.settings_dialog(&t, window, cx))
             .children(self.tab_menu(&t, cx))
             .children(self.strip_menu(&t, cx))
@@ -3165,6 +3196,7 @@ impl Root {
         // A dialog's field is made, and has the keys, once there's a window.
         self.show_add_workspace_fields(window, cx);
         self.show_new_run_field(window, cx);
+        self.show_save_as_field(window, cx);
         self.fit_agents(cx);
         // The run on screen starts what `ridged` lost, and opens its file.
         if !self.overview {
@@ -4347,6 +4379,10 @@ impl Root {
             .and_then(|tab| tab.sound(cx))
             .map(|(muted, _)| muted);
         let close_keys = cx.global::<Keys>().label(Id::CloseTab);
+        let save_as_keys = cx.global::<Keys>().label(Id::SaveAs);
+        let file = (self.workspace().and_then(|ws| ws.run()))
+            .and_then(|run| run.tabs.get(index))
+            .is_some_and(|tab| matches!(tab, Tab::File { .. }));
         let menu = context_menu(t)
             .on_mouse_down_out(cx.listener(|this, _, _, cx| {
                 this.tab_menu = None;
@@ -4357,6 +4393,20 @@ impl Root {
                     cx.listener(move |this, _, window, cx| this.start_rename(index, window, cx)),
                 ),
             )
+            .when(file, |m| {
+                m.child(
+                    context_item(
+                        t,
+                        "tab-menu-save-as",
+                        icon::SAVE_AS,
+                        "Save as…",
+                        Some(save_as_keys),
+                    )
+                    .on_click(
+                        cx.listener(move |this, _, window, cx| this.save_tab_as(index, window, cx)),
+                    ),
+                )
+            })
             .children(muted.map(|muted| {
                 let (glyph, label) = match muted {
                     true => (icon::UNMUTE, "Unmute page"),

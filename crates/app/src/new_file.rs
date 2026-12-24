@@ -1,6 +1,6 @@
-//! A new file's name, typed in the files tab's tree: judged before anything
-//! is made on the host, so a name that would leave the worktree, or name a
-//! file that's there, is refused under the field as it's typed.
+//! A new file's name, typed in the files tab's tree or Save As: judged
+//! before anything is made on the host, so a name that would leave the
+//! worktree, or name a file that's there, is refused as it's typed.
 
 /// Why what was typed doesn't make a new file.
 #[derive(Debug, PartialEq, Eq, Clone)]
@@ -14,6 +14,9 @@ pub enum Refused {
     Outside,
     /// A file or folder is there with that name.
     There(String),
+    /// It starts from `~`, which Save As can't place: its folders are the
+    /// host's, as listed.
+    Home,
 }
 
 impl Refused {
@@ -24,6 +27,7 @@ impl Refused {
             Refused::Folder => "That names a folder: end it with a file's name".into(),
             Refused::Outside => "That's outside the run's worktree: a new file goes in it".into(),
             Refused::There(path) => format!("{path} is there already"),
+            Refused::Home => "Go to the folder in the list, or type a path from /".into(),
         }
     }
 }
@@ -79,6 +83,49 @@ pub fn header_start(shown: Option<&str>) -> String {
     match shown.and_then(|f| f.rsplit_once('/')) {
         Some((folder, _)) => format!("{folder}/"),
         None => String::new(),
+    }
+}
+
+/// The full path Save As writes, for `typed` in the folder listed, a full
+/// path on the host. A name may hold folders, made if they aren't there,
+/// `..` to go up, or be a full path of its own; `..` stops at the root.
+pub fn save_target(folder: &str, typed: &str) -> Result<String, Refused> {
+    let typed = typed.trim();
+    if typed.is_empty() {
+        return Err(Refused::Empty);
+    }
+    if typed.starts_with('~') {
+        return Err(Refused::Home);
+    }
+    if typed.ends_with('/') {
+        return Err(Refused::Folder);
+    }
+    if matches!(typed.rsplit('/').next(), Some("." | "..")) {
+        return Err(Refused::Empty);
+    }
+    let start = if typed.starts_with('/') { "" } else { folder };
+    let mut parts: Vec<&str> = Vec::new();
+    for part in start.split('/').chain(typed.split('/')) {
+        match part {
+            "" | "." => {}
+            ".." => {
+                parts.pop();
+            }
+            part => parts.push(part),
+        }
+    }
+    Ok(format!("/{}", parts.join("/")))
+}
+
+/// A file tab's path for the file at `full`: from the run's `worktree` when
+/// it's in it, as the files tab names it, or else the full path.
+pub fn tab_path(worktree: &str, full: &str) -> String {
+    match full
+        .strip_prefix(worktree)
+        .and_then(|rest| rest.strip_prefix('/'))
+    {
+        Some(rest) if !rest.is_empty() => rest.to_string(),
+        _ => full.to_string(),
     }
 }
 
@@ -148,6 +195,58 @@ mod tests {
         assert_eq!(header_start(Some("src/app/view.rs")), "src/app/");
         assert_eq!(header_start(Some("README.md")), "");
         assert_eq!(header_start(None), "");
+    }
+
+    #[test]
+    fn save_as_writes_in_the_folder_listed() {
+        assert_eq!(
+            save_target("/srv/shop", "todo.md").as_deref(),
+            Ok("/srv/shop/todo.md")
+        );
+        assert_eq!(
+            save_target("/srv/shop", " docs/drafts/todo.md ").as_deref(),
+            Ok("/srv/shop/docs/drafts/todo.md")
+        );
+        assert_eq!(
+            save_target("/srv/shop", "../todo.md").as_deref(),
+            Ok("/srv/todo.md")
+        );
+        assert_eq!(save_target("/", "todo.md").as_deref(), Ok("/todo.md"));
+    }
+
+    #[test]
+    fn save_as_takes_a_full_path_and_stops_at_the_root() {
+        assert_eq!(
+            save_target("/srv/shop", "/tmp/todo.md").as_deref(),
+            Ok("/tmp/todo.md")
+        );
+        assert_eq!(
+            save_target("/srv", "../../../todo.md").as_deref(),
+            Ok("/todo.md")
+        );
+    }
+
+    #[test]
+    fn save_as_refuses_what_names_no_file() {
+        assert_eq!(save_target("/srv", ""), Err(Refused::Empty));
+        assert_eq!(save_target("/srv", "docs/"), Err(Refused::Folder));
+        assert_eq!(save_target("/srv", ".."), Err(Refused::Empty));
+        assert_eq!(save_target("/srv", "docs/."), Err(Refused::Empty));
+        assert_eq!(save_target("/srv", "~/todo.md"), Err(Refused::Home));
+    }
+
+    #[test]
+    fn a_tab_names_a_file_in_the_worktree_from_it() {
+        assert_eq!(
+            tab_path("/srv/shop", "/srv/shop/docs/todo.md"),
+            "docs/todo.md"
+        );
+        assert_eq!(
+            tab_path("/srv/shop", "/srv/shop-old/todo.md"),
+            "/srv/shop-old/todo.md"
+        );
+        assert_eq!(tab_path("/srv/shop", "/tmp/todo.md"), "/tmp/todo.md");
+        assert_eq!(tab_path("/srv/shop", "/srv/shop"), "/srv/shop");
     }
 
     #[test]
