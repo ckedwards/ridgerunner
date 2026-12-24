@@ -20,6 +20,34 @@ was wrong, if anything.
       trigger stood in for the key.
 - [ ] **Clicking "N need you ›"** does the same.
 
+## The status bar
+
+Seen in the dev build on Linux on 2026-12-23: the bar, a startup notice tagged "Ridgerunner"
+and cut short with its ×, "This computer" at the right end, and, with the dev `ridged` paused
+(`kill -STOP`), "This computer isn't answering · 5 s" then "Reconnecting to this computer…".
+The log had the link replaced at 15 s, not 3, and back on the same server once it went on
+(`kill -CONT`). Clicks and the overview are untried.
+
+- [ ] **The seconds count up** every second on the bar while the host isn't answering, with
+      the window shown, and clear by themselves when it answers again.
+- [ ] **This Mac:** on macOS the bar, its tooltip and the overview say "This Mac".
+- [ ] **A dead ssh** (`pkill -f "ssh devbox"`) shows "Reconnecting to devbox…" at once, not
+      after 3 or 15 s.
+- [ ] **The notice's tooltip** shows only when the notice is cut short.
+- [ ] **The list:** a click on the notice, or on "1 of N", opens every notice in full, newest
+      first, each with where it's from and when on its top line; × on one removes it; Close
+      all empties it; a click outside, a click on the notice again, or Esc closes it. With a
+      dozen notices it scrolls.
+- [ ] **× on the bar** dismisses the newest; the one before it shows next.
+- [ ] **Where it's from:** a close that keeps a branch says "run <its name>"; a container that
+      wasn't removed says "container <its name>".
+- [ ] **A run in a container:** the bar shows "<host> · <container>", and the container's
+      trouble by its name when it has some.
+- [ ] **The overview:** no link on its bar; the Connections card under the runs, a row per
+      machine with what's there and its state, amber in trouble, with the same hover; the
+      runs' rows name a machine as the bar does, not "local"; the content centered.
+- [ ] **Nothing moves** as a notice or the link's trouble comes and goes.
+
 ## The overview
 
 - [ ] **The Working list holds its order** with several agents working: a run moves only when

@@ -321,7 +321,11 @@ impl Root {
             ws.pending.retain(|p| p.id != closing.id);
             let (host, checkout) = (ws.host.clone(), ws.path.clone());
             match removing.worktree {
-                true => self.clear_away(&host, &checkout, Some(closing.path), vec![], done, cx),
+                true => {
+                    let from = Source::folder(&closing.path);
+                    let path = Some(closing.path);
+                    self.clear_away(&host, &checkout, path, vec![], from, done, cx)
+                }
                 false => {
                     if let Some(done) = done {
                         cx.defer(|cx| done(Ok("Closed the run.".into()), cx));

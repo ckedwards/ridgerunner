@@ -71,7 +71,9 @@ checkpoints, and notes.
 │   A new.rs   │  diff, or the file itself) · terminal │ collapsible     │
 │ ▾ Open       │  · browser · a file in its own tab    │                 │
 │   README.md  │                                       │                 │
-└──────────────┴───────────────────────────────────────┴─────────────────┘
+├──────────────┴───────────────────────────────────────┴─────────────────┤
+│ run feat/x  Kept the branch feat/x: 2 commits… 1 of 2 ×       This Mac │
+└────────────────────────────────────────────────────────────────────────┘
 ```
 
 - **Workspace tabs** in the title bar, one per workspace, as macOS draws a window's native
@@ -84,7 +86,13 @@ checkpoints, and notes.
 - **The overview** is the first tab: every run in every workspace, by its workspace and name,
   sorted into needs you, done, working and idle. Each group is ordered by when its runs entered that state, then by
   workspace and run strip, so a run stays put while it's in the state and moves only when its
-  state changes. Its time counts from then too, not from the agent's last report.
+  state changes. Its time counts from then too, not from the agent's last report. Under the
+  runs, which have a "Runs" heading, a card of its own: Connections, a row for every machine a
+  workspace or run is on, with what's there and how its link is ("answering", "48 ms", or "isn't
+  answering · 4 s" in amber), and the same hover as the status bar's. Its content is centered
+  across the pane.
+- **The status bar** along the window's foot: notices on its left, the link to the
+  workspace's host at its right end. See [The status bar](#the-status-bar).
 - **The run strip** under the workspace tabs: each run's state and name. A workspace with one
   run has no strip. A run is named once, with the branch it started on, the checkout's as it
   was for a run in the checkout, and keeps that name as its branch changes, as it walks its
@@ -145,6 +153,39 @@ When a run that isn't on screen needs you, or finishes:
 - **Sounds, as in Herdr:** one for a run that needs you, a softer one for a run that finishes,
   none for the run on screen. A setting turns them off. The sounds are the app's own, plucked
   notes made in code rather than shipped as files.
+
+### The status bar
+
+A thin bar along the window's foot, always there, so nothing above it moves as what it says
+comes and goes. It holds the window's notices and the link to the workspace's host, and nothing
+else.
+
+- **Notices, on its left:** what went wrong out of sight, as a close that kept a branch or
+  couldn't remove a worktree, `gh stack`'s errors, the agent moving with unsaved edits left
+  behind, or a state file set aside at startup. The newest shows, cut short to fit, with the
+  whole of it in a tooltip when it's cut, "1 of 3" when there are more, and × to dismiss it, the
+  one before it showing next. A notice stays until dismissed: it never folds into a count.
+- **Where it's from:** each notice says, in a tag before its text: its run ("run feat/x"), even
+  once the run is closed, as a close's results are; its container ("container shop-dev"); or
+  "Ridgerunner", for the app's own at startup.
+- **The list:** a click on the notice, or on "1 of 3", opens every notice above the bar, newest
+  first, each in full with where it's from and when on its top line, its own ×, and Close all.
+  It scrolls when long. A click outside it or Esc closes it.
+- **The link, at its right end,** so the notices don't move as its words change length. The
+  machine by its name, or "This Mac" ("This computer" off macOS) for the one the app runs on;
+  never "local", the app's own name for it. A run in a container shows both, "devbox ·
+  shop-dev", and the container's trouble when it has some, by its name as any host's. Its
+  tooltip says how it is: connected, with the round trip for a remote host; or what goes
+  through Ridgerunner's background service there and how long it hasn't answered.
+- **Slow isn't gone:** after 3 s without an answer to its pings, "devbox isn't answering ·
+  4 s", in amber, the seconds counting up, and nothing torn down; an answer clears it. The link
+  is replaced when it breaks, "Reconnecting to devbox…", or after 15 s of silence; see
+  [The daemon](#the-daemon-ridged). One never reached says "Can't connect to devbox, trying
+  again".
+- **Not on the overview:** the overview shows runs on every machine, so it has no one host; its
+  Connections card says how each link is.
+- **Not here:** a shell left behind, which keeps its bar on its terminal tab, and runs still in
+  another build's `ridged`, which keep theirs across the window, each with its button.
 
 ### Themes
 
@@ -344,9 +385,10 @@ A run closes from the "×" on its place in the run strip, or, with one run and s
   Esc cancels. ↑ and ↓ move through the list and Space ticks.
 - **A whole workspace** lists each run's worktree and branches the same way, a branch once,
   under the run that has it checked out.
-- **The notice:** a close that does what the user chose says nothing. The window's notice
-  speaks only of what wasn't done: a branch kept, with why, and a container or worktree that
-  couldn't be removed, with git's or the engine's error.
+- **The notice:** a close that does what the user chose says nothing. Its notices on the
+  status bar speak only of what wasn't done: a branch kept, with why, and a container or
+  worktree that couldn't be removed, with git's or the engine's error. Each says it's from the
+  run closed, or from its container.
 - **Don't ask again:** a box in the same dialog, and the setting "Closing a run" in
   Settings. With it, a close where everything listed is safe (every
   worktree clean, every branch merged, and no unsaved edits) closes and deletes it all
@@ -523,8 +565,14 @@ One small static binary runs wherever a workspace lives. The app never touches a
 - **Attaching again:** a terminal session keeps its recent output and sends it on attach, to
   draw the screen again from. The app's terminal is fed it without answering the queries in it:
   answered again, the answers would reach the program as typing.
-- **Notices a dead link itself:** the app pings every second, and replaces a link that hasn't
-  answered for 3 s; ssh's keepalives take about 10.
+- **Tells slow from gone:** the link's own stdio says at once when `ridged` or `ssh` ends, and
+  ssh's keepalives (`ServerAliveInterval=5`, `ServerAliveCountMax=2`) break a dead network in
+  about 10 s, so the link is replaced then. The app also pings every second: after 3 s without
+  an answer the status bar says the host isn't answering, and nothing more, as `ridged` is alive
+  but busy, and replacing the link would send it every watch and session again. Only after 15 s
+  of silence is the link replaced all the same, a last resort for a `ridged` that's stuck: past
+  ssh's keepalives, which break a dead link first, with their own error, and catching what they
+  can't, as a local `ridged` that hangs.
 - **Deploys itself:** on first connect the app copies the matching binary to the host. The
   command that connects picks the build by `uname -sm` there, so choosing costs no round trip,
   and says which build is missing when it isn't there. Each build is named by a hash of its
@@ -830,8 +878,8 @@ own agent.
   which isn't a worktree, and `delete_branch` for a run whose branch isn't known, as one not up
   since a restart.
 - **Its own run:** the answer comes first, then the run closes a moment later, as the agent's
-  session ends with it; only what isn't done then shows in the window's notice, as for the
-  close dialog. Another run's answer waits until its worktree and branch are gone, and gives
+  session ends with it; only what isn't done then shows in the status bar's notices, as for
+  the close dialog. Another run's answer waits until its worktree and branch are gone, and gives
   a deleted branch's commit and the `git branch` command that makes it again, for the agent
   to tell the user if need be, though the notice says nothing of it.
 
@@ -1714,6 +1762,8 @@ one 908-byte version from January 2021, a library only, with no command and no r
 | 2026-12-20 | An added file, untracked ones among them, is always shown as itself in the editor, in Changes as in All files, with no "Diff" switch, as a deleted one is always its diff: an added file's diff is all additions, and the file itself has syntax highlighting. The gutter marks its lines added. In place of an added file being its diff in Changes, as a modified one is |
 | 2026-12-20 | Releases are built for Linux x86_64, Linux aarch64 and macOS arm64; Windows stays maybe later. The user's decision |
 | 2026-12-20 | No signing for now: the macOS release is `Ridgerunner.app` signed ad hoc, in a tarball, installed with `curl` from Terminal, as a managed Mac may block an unsigned app downloaded in a browser. Developer ID signing and notarization may come later. The user's decision |
+| 2026-12-20 | The app tells a slow link from a gone one. After 3 s without an answer to its pings, the status bar says the host isn't answering, with the seconds counting up, and nothing is torn down; an answer clears it. The link is replaced when it breaks, as its stdio ends or errs, or as a last resort after 15 s of silence: past ssh's keepalives, about 10 s, which break a dead network first with their own error, and catching a `ridged` that hangs. In place of replacing a link that hadn't answered for 3 s, which only ever caught a busy `ridged` and made it busier, each reconnect sending every watch and session again |
+| 2026-12-20 | The link is said in plain words: the machine by its name, or "This Mac" ("This computer" off macOS) for the one the app runs on, never "local": "This Mac isn't answering · 4 s", "Reconnecting to devbox…", with a tooltip saying that terminals, agents and files go through Ridgerunner's background service there, and how long it hasn't answered. In place of "Can't reach local, trying again: no answer for 3 s" |
 | 2026-12-21 | Opening the run's chip panel looks up its pull request at once, beside the once-a-minute look, so the panel's checks and review are current; asked for by the user |
 | 2026-12-21 | `ridged` answers a git or gh read once at a time for each connection: the same read asked again while it's being answered runs once more after it, however often it was asked meanwhile, rather than a thread a request. In place of each request getting a thread of its own, which piled up until `ridged` ran out of files. The user's decision |
 | 2026-12-21 | Every row of tabs scrolls and reorders as a run's tab row does: the workspace tabs and the run strip scroll sideways, with the thin scrollbar, keep the one shown in view, keep their fixed items in place (the overview's tab first, the "+") and move by dragging. The order of workspaces and runs is kept across a restart, as a run's tabs' is. The run strip couldn't be scrolled, and neither it nor the workspace tabs could be reordered |
@@ -1746,6 +1796,8 @@ one 908-byte version from January 2021, a library only, with no command and no r
 | 2026-12-22 | A run follows its agent only into a worktree on one of the run's own branches: its branch, or, for a run in a stack, any branch of that stack, by `gh stack`'s list or by the history, when one branch holds the other and both have commits off the trunk. A move into a worktree on any other branch is ignored and the run stays where it is; back into the worktree it began in still moves it. The user's decision: a run only ever works on its own branch or its stack's, and a worktree on any other branch, such as an unrelated fix, is another line of work. Made after the Commands stack's agent ran a `cd` into test/mockups's worktree, a branch in no part of that stack, and the run sat on test/mockups for two hours. Narrows: the run following its agent into any of the workspace's own worktrees |
 | 2026-12-22 | A right click on a run in the run strip opens a menu to close it, bring it to the front or move it to the back; the moves it can't make are left out. The user's decision |
 | 2026-12-23 | A branch nothing was ever committed to is shown in the close dialog as having no commits of its own, not as merged, and starts ticked as nothing is lost. The user found 'merged into master' misleading for a branch never pushed. The user's decision |
+| 2026-12-23 | A status bar along the window's foot, always there, so nothing moves as what it says comes and goes, in place of the link's trouble and the notice as lines under the workspace tabs. Notices on its left: the newest, cut short with the whole of it in a tooltip, "1 of N" and ×; a click opens the list of all of them, each in full with its own ×, and Close all. A notice never folds into a count. Each says where it's from: its run, even once closed; its container; or Ridgerunner, for the app's own at startup; not "system", which is the desktop's notifications. The link to the workspace's host at its right end, so the notices don't move as its words change length; a run's container by its name, as any host. Picked from mockups over the bar taking a message's color and notices folding into a count. A shell left behind and runs in another build's `ridged` keep their own bars |
+| 2026-12-23 | The overview shows no link on the status bar. Under its runs, which get a "Runs" heading, a Connections card lists every machine a workspace or run is on, with what's there and how its link is, and its content is centered across the pane. Picked from mockups over one line of machines as chips, above or under the runs, and over the bar showing a host only while in trouble, or every host always |
 
 ## References
 
