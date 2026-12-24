@@ -1222,6 +1222,16 @@ One toggle, three comparisons:
   it. A file closes from its × or a middle click. A right click on a file offers to keep it, to
   close it, or to open it in a tab of its own, the one way a file gets a tab. There is no second
   row of tabs for open files: the window has enough rows.
+- **A new file:** the "+" at the end of the tree's header, after Changes and All files, opens a
+  field at the top of the tree for a path from the worktree's root, with the shown file's folder
+  written in and selected, so typing replaces it and → types after it. New file… in a folder's
+  right-click menu, a file's (its folder) or the tree's empty space's (the root) opens the field
+  first in that folder, for a path from there. A path such as `docs/notes.md` makes the folders
+  it needs. The line under the field says what Enter makes, or refuses a name that leaves the
+  worktree, names a folder, or names a file or folder the tree knows is there; `ridged` makes a
+  file only where there's none, so one the tree hasn't listed is refused too. Enter makes the
+  empty file on the workspace's host and opens it, kept, with the cursor in it; Esc drops the
+  field.
 - **On the workspace's host,** even for a run in a container: the worktree is the same folder,
   and git on the host reaches it as quickly.
 
@@ -2087,6 +2097,7 @@ one 908-byte version from January 2021, a library only, with no command and no r
 | 2026-12-21 | Fix CI and Address review comments are built-ins, each asking whether the run's agent, the default, or a separate one takes it; review comments aren't shown in the app, only counted and linked to GitHub's page. The user's picks |
 | 2026-12-23 | Sync stack's done card has no review button: the files tab's Branch mode showed the whole branch, not what the sync did. The agent ends with a line for each file it resolved, which the card lists. Reverses: Review the changes opening the files tab in Branch mode. The user's pick from mockups; rejected: `git range-diff` in the output, a Sync mode in the files tab, a tab of each conflict's sides and result, and opening the resolved files |
 | 2026-12-23 | GitHub's auto-merge for the run's pull request is turned on and off from the app. The user's decision |
+| 2026-12-24 | A new file is made from the files tab, empty, in the run's worktree on its host, and opens like any other: from a "+" in the tree's header, with the shown file's folder written in and selected, and from New file… in a folder's or a file's right-click menu, typed in place in the tree, in that folder. A path makes the folders it needs; a name leaving the worktree or naming one that's there is refused under the field. `ridged`'s `CreateFile` makes the folders. Asked for by the user, who picked both ways from mockups over the "+" alone or the right-click alone |
 
 ## References
 
