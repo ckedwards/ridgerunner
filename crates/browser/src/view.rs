@@ -196,6 +196,9 @@ pub enum PageEvent {
     /// It was sent to a sign-in that refuses this browser (Entra's), and was
     /// stopped there: a cookie handoff could get it through.
     SignIn(crate::sign_in::Handoff),
+    /// With the handoff on, the page it finished loading was a 404: maybe
+    /// one it may see only signed in, so a handoff may be worth offering.
+    NotFound,
 }
 
 /// Cookie requests, numbered across every page: the answer comes to no page
@@ -389,6 +392,11 @@ const SCROLL_CHECK: Duration = Duration::from_millis(600);
 
 /// The script that answers where a page is scrolled.
 const SCROLLED: &str = "JSON.stringify([scrollX, scrollY])";
+
+/// The HTTP status of the page's own load, as a string: empty if Ladybird
+/// has no timing for it.
+const STATUS: &str =
+    r#"String(performance.getEntriesByType("navigation")[0]?.responseStatus ?? "")"#;
 
 /// What a page covered while it loads waits for before it's shown.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -1043,6 +1051,29 @@ impl PageView {
         self.stop_at_sign_in = stop;
     }
 
+    /// Asks the page its status, to say `NotFound` if it's a 404 and the
+    /// page is still the one finished when it answers.
+    fn offer_on_not_found(&mut self, cx: &mut Context<Self>) {
+        let on_web =
+            url::Url::parse(&self.url).is_ok_and(|u| matches!(u.scheme(), "https" | "http"));
+        if !on_web {
+            return;
+        }
+        let finished = self.url.clone();
+        let status = self.evaluate(STATUS);
+        cx.spawn(async move |this, cx| {
+            if status.await.ok().and_then(Result::ok).as_deref() != Some("404") {
+                return;
+            }
+            let _ = this.update(cx, |p, cx| {
+                if p.url == finished && !p.held.get() {
+                    cx.emit(PageEvent::NotFound);
+                }
+            });
+        })
+        .detach();
+    }
+
     /// A handoff for the site on screen, started by hand.
     pub fn handoff_by_hand(&self) -> Option<crate::sign_in::Handoff> {
         self.sign_in.by_hand(&self.url)
@@ -1180,6 +1211,9 @@ impl PageView {
                 }
                 if self.agent_may_use {
                     self.run_script(CONSOLE_HOOK);
+                }
+                if self.stop_at_sign_in && !self.held.get() {
+                    self.offer_on_not_found(cx);
                 }
                 // A new page starts at the top, or where it was left, as
                 // near as it now goes: a covered one is shown once there.
@@ -2081,6 +2115,54 @@ mod tests {
             assert!(!p.held.get());
             assert_eq!(p.title(), "Report");
         });
+    }
+
+    /// With the handoff on, a page that loaded as a 404 says so, unless it
+    /// has moved on by the time the page answers.
+    #[gpui::test]
+    fn a_page_found_missing_says_so_with_the_handoff_on(cx: &mut gpui::TestAppContext) {
+        let (tab, cx) = page(cx);
+        let page = tab.read_with(cx, |t, _| t.page.clone());
+        let view = page.read_with(cx, |p, _| p.id);
+        // A host on a socket nothing answers, for the page to ask.
+        let (ours, _theirs) = std::os::unix::net::UnixStream::pair().unwrap();
+        let (tx, _rx) = futures::channel::mpsc::unbounded();
+        page.update(cx, |p, _| p.host = Host::connected(ours, tx, || {}).ok());
+        let missing = std::rc::Rc::new(std::cell::Cell::new(0));
+        let seen = missing.clone();
+        let _watch = cx.update(|_, cx| {
+            cx.subscribe(&page, move |_, event: &PageEvent, _| {
+                if matches!(event, PageEvent::NotFound) {
+                    seen.set(seen.get() + 1);
+                }
+            })
+        });
+        let finish = |status: &str, moved: bool, cx: &mut gpui::VisualTestContext| {
+            page.update(cx, |p, cx| {
+                p.set_stop_at_sign_in(true);
+                let request = p.next_evaluation;
+                let url = "https://github.com/contoso/api".to_string();
+                p.deliver(FromHost::LoadFinished { view, url }, cx);
+                if moved {
+                    p.url = "https://github.com/contoso".into();
+                }
+                p.deliver(
+                    FromHost::Evaluated {
+                        view,
+                        request,
+                        result: Ok(status.into()),
+                    },
+                    cx,
+                );
+            });
+            cx.run_until_parked();
+        };
+        finish("200", false, cx);
+        assert_eq!(missing.get(), 0);
+        finish("404", false, cx);
+        assert_eq!(missing.get(), 1);
+        finish("404", true, cx);
+        assert_eq!(missing.get(), 1, "not for a page since left");
     }
 
     /// With the handoff off, the sign-in is shown as any page is.
