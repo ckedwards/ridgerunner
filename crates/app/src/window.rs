@@ -4342,8 +4342,9 @@ impl Root {
     }
 
     /// Moves the active workspace's run `id` to the start of the run strip,
-    /// or to its end if `back`, sliding there as a dragged run does. The run
-    /// shown stays shown.
+    /// or to its end if `back`, sliding there as a dragged run does, the
+    /// strip scrolling along when that's out of sight so it ends in view.
+    /// The run shown stays shown.
     fn move_run_to_end(
         &mut self,
         id: u32,
@@ -4360,7 +4361,7 @@ impl Root {
         };
         let (front, end) = crate::workspace::end_moves(from, ws.runs.len());
         if let Some(to) = if back { end } else { front } {
-            self.bar_nudge(Bar::Runs, from, to, window, cx);
+            self.bar_send(Bar::Runs, from, to, window, cx);
         }
         cx.notify();
     }

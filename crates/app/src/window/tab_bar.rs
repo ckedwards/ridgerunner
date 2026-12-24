@@ -5,6 +5,8 @@
 //! by dragging, as in Chrome: it follows the mouse along its row only, the
 //! others sliding out of its way as it passes their middles, and settles into
 //! its place when let go. Held near an end, it scrolls the row that way.
+//! Sent to an end of the row from its menu, a tab slides there with the row
+//! scrolling along, so it ends in view.
 //!
 //! The drag is the app's own, not GPUI's, whose preview follows the mouse in
 //! both directions and doesn't animate: the mouse going down on a tab, then
@@ -31,6 +33,10 @@ pub(super) enum Bar {
 const DRAG_THRESHOLD: f32 = 4.;
 /// How long a tab takes to slide to its new place, as in Chrome.
 const SLIDE: Duration = Duration::from_millis(150);
+/// How much longer than a slide the row takes to scroll with a tab sent to
+/// an end, for each pixel it scrolls, in seconds, and the longest it takes.
+const GLIDE_PER_PX: f32 = 0.000_15;
+const GLIDE_MAX: Duration = Duration::from_millis(350);
 /// How near an end of the row a dragged tab scrolls it, in pixels.
 const DRAG_EDGE: f32 = 48.;
 /// The fastest a dragged tab scrolls the row, in pixels a frame.
@@ -66,6 +72,12 @@ pub(super) struct TabBar {
     /// A tab let go, by its new place, drawn over the others until it has
     /// settled.
     settling: Option<usize>,
+    /// The row scrolling with a tab sent to an end of it.
+    glide: Option<Glide>,
+    /// Set as a tab is sent to an end: the next [`TabBar::keep_in_view`]
+    /// takes the tab shown where it is, rather than scrolling back to it,
+    /// as the one sent is the one to keep in view.
+    adopt: Cell<bool>,
 }
 
 /// The mouse held down on a tab.
@@ -107,25 +119,67 @@ impl Span {
     }
 }
 
-/// A tab sliding from one offset from its place in the row to another,
-/// easing out as it nears it.
+/// A tab sliding from one offset from its place in the row to another over
+/// `time`, easing out as it nears it; or the row scrolling, for a [`Glide`].
 #[derive(Clone, Copy, PartialEq, Debug)]
 struct Slide {
     from: f32,
     to: f32,
     start: Instant,
+    time: Duration,
 }
 
 impl Slide {
     fn at(&self, now: Instant) -> f32 {
-        let t = (now.saturating_duration_since(self.start).as_secs_f32() / SLIDE.as_secs_f32())
+        let t = (now.saturating_duration_since(self.start).as_secs_f32() / self.time.as_secs_f32())
             .clamp(0., 1.);
         self.from + (self.to - self.from) * ease_out(t)
     }
 
     fn done(&self, now: Instant) -> bool {
-        now.saturating_duration_since(self.start) >= SLIDE
+        now.saturating_duration_since(self.start) >= self.time
     }
+}
+
+/// The row scrolling with a tab sent to an end of it: its offset sliding,
+/// as the tabs do and in step with them.
+#[derive(Clone, Copy, PartialEq, Debug)]
+struct Glide {
+    offset: Slide,
+    /// The offset last set: another means the row was scrolled meanwhile,
+    /// by the wheel or its scrollbar, and the glide gives way.
+    set: f32,
+}
+
+/// Where a row `width` wide, scrolled to `offset` (0 or less) of `max`,
+/// scrolls to bring a tab moved to `span` into view: none when it's in view
+/// already; to the row's start or end when it's `first` or `last`, as a tab
+/// sent to an end of the row; else as little as it takes.
+pub(super) fn follow_offset(
+    span: Span,
+    first: bool,
+    last: bool,
+    offset: f32,
+    max: f32,
+    width: f32,
+) -> Option<f32> {
+    let seen = (-offset, -offset + width);
+    if span.left >= seen.0 - 0.5 && span.right() <= seen.1 + 0.5 {
+        return None;
+    }
+    let to = match span.left < seen.0 {
+        true if first => 0.,
+        true => -span.left,
+        false if last => -max,
+        false => width - span.right(),
+    };
+    Some(to.clamp(-max, 0.))
+}
+
+/// How long the row takes to scroll `distance` pixels with a tab sent to an
+/// end: a slide's time, a little longer for a long way, and never long.
+pub(super) fn glide_time(distance: f32) -> Duration {
+    (SLIDE + Duration::from_secs_f32(distance.abs() * GLIDE_PER_PX)).min(GLIDE_MAX)
 }
 
 /// A cubic ease out: quick to leave, slow to arrive.
@@ -244,6 +298,8 @@ impl TabBar {
             press: None,
             slides: Vec::new(),
             settling: None,
+            glide: None,
+            adopt: Cell::new(false),
         }
     }
 
@@ -261,11 +317,14 @@ impl TabBar {
     }
 
     /// Brings the tab at `at` into view when it, what the row shows (`for_`)
-    /// or the row's width changes, however it was chosen.
+    /// or the row's width changes, however it was chosen. Once after a tab
+    /// is sent to an end, `at` is taken where it is, as moving the one sent
+    /// can change it.
     pub(super) fn keep_in_view(&self, for_: impl Hash, at: usize) {
         let width = f32::from(self.scroll.bounds().size.width).to_bits();
         let key = hash((for_, at, width));
-        if self.in_view.replace(Some(key)) != Some(key) {
+        let was = self.in_view.replace(Some(key));
+        if !self.adopt.take() && was != Some(key) {
             self.scroll.scroll_to_item(at);
         }
     }
@@ -277,6 +336,7 @@ impl TabBar {
             self.press = None;
             self.slides.clear();
             self.settling = None;
+            self.glide = None;
         }
     }
 
@@ -301,6 +361,37 @@ impl TabBar {
     /// Whether any tab is still sliding.
     fn sliding(&self, now: Instant) -> bool {
         self.slides.iter().flatten().any(|s| !s.done(now))
+    }
+
+    /// Scrolls the row to where its glide has it at `now`, or straight to
+    /// its end if `still`, and drops it once there or once the row was
+    /// scrolled another way. True while it goes on.
+    ///
+    /// GPUI keeps the offset within the row's tabs as drawn, which the
+    /// slides can draw short of its end for a moment: the glide isn't kept
+    /// within that, its end was when it began, and the row being held there
+    /// isn't it being scrolled another way.
+    fn glide(&mut self, now: Instant, still: bool) -> bool {
+        let Some(glide) = self.glide.as_mut() else {
+            return false;
+        };
+        let offset = self.scroll.offset();
+        let held = glide.set.max(-f32::from(self.scroll.max_offset().x));
+        if (f32::from(offset.x) - held).abs() > 0.5 {
+            self.glide = None;
+            return false;
+        }
+        let done = still || glide.offset.done(now);
+        let x = match done {
+            true => glide.offset.to,
+            false => glide.offset.at(now),
+        };
+        self.scroll.set_offset(gpui::point(px(x), offset.y));
+        glide.set = x;
+        if done {
+            self.glide = None;
+        }
+        !done
     }
 
     /// How far the dragged tab is drawn from its place with the mouse at
@@ -341,9 +432,17 @@ impl TabBar {
 
     /// The tab at `from` taking its place at `to`, drawn `dx` from its
     /// place if it was dragged: each tab slides from where it's drawn to its
-    /// place in the new order, the moved one drawn over the others until it
-    /// has settled.
-    fn settle(&mut self, spans: &[Span], from: usize, to: usize, dx: Option<f32>, now: Instant) {
+    /// place in the new order over `time`, the moved one drawn over the
+    /// others until it has settled.
+    fn settle(
+        &mut self,
+        spans: &[Span],
+        from: usize,
+        to: usize,
+        dx: Option<f32>,
+        time: Duration,
+        now: Instant,
+    ) {
         let shifts = shifts(spans, from, to);
         let mut slides = vec![None; spans.len()];
         for (i, shift) in shifts.into_iter().enumerate() {
@@ -362,6 +461,7 @@ impl TabBar {
                     from: from_place,
                     to: 0.,
                     start: now,
+                    time,
                 });
             }
         }
@@ -382,6 +482,7 @@ impl TabBar {
                 from,
                 to,
                 start: now,
+                time: SLIDE,
             }),
         };
     }
@@ -549,6 +650,7 @@ pub(super) trait Bars: Sized + 'static {
                 bar.settling = None;
             }
             sliding |= bar.sliding(now) && !still;
+            sliding |= bar.glide(now, still);
         }
         if sliding {
             window.request_animation_frame();
@@ -745,7 +847,7 @@ pub(super) trait Bars: Sized + 'static {
         let (from, to) = (press.from, drag.to);
         let dx = bar.drag_dx(from, press.at, drag);
         let spans = drag.spans.clone();
-        bar.settle(&spans, from, to, Some(dx), now);
+        bar.settle(&spans, from, to, Some(dx), SLIDE, now);
         if from != to {
             self.reorder(which, from, to, window, cx);
         }
@@ -764,15 +866,79 @@ pub(super) trait Bars: Sized + 'static {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.bar_move(which, from, to, false, window, cx);
+    }
+
+    /// Moves the row's tab at `from` to an end of it, `to`, from its menu:
+    /// sliding there as [`Bars::bar_nudge`] has it, and if its new place is
+    /// out of sight, the row scrolling along with it in step, so it stays
+    /// in view on its way and ends in view at its end. It's then the tab
+    /// kept in view, rather than the one shown.
+    fn bar_send(
+        &mut self,
+        which: Bar,
+        from: usize,
+        to: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.bar_move(which, from, to, true, window, cx);
+    }
+
+    fn bar_move(
+        &mut self,
+        which: Bar,
+        from: usize,
+        to: usize,
+        follow: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let now = Instant::now();
+        let still = cx.reduce_motion();
         let bar = self.bar_mut(which);
         let spans = bar.spans(now);
         let n = spans.len();
         if bar.press.is_some() || from == to || from >= n || to >= n || to.min(from) < bar.fixed {
             return;
         }
-        if !cx.reduce_motion() {
-            bar.settle(&spans, from, to, None, now);
+        let offset = f32::from(bar.scroll.offset().x);
+        let scroll_to = follow
+            .then(|| {
+                let moved = Span {
+                    left: spans[from].left + shifts(&spans, from, to)[from],
+                    width: spans[from].width,
+                };
+                let (max, width) = (bar.scroll.max_offset().x, bar.scroll.bounds().size.width);
+                follow_offset(
+                    moved,
+                    to == bar.fixed,
+                    to + 1 == n,
+                    offset,
+                    f32::from(max),
+                    f32::from(width),
+                )
+            })
+            .flatten();
+        let time = scroll_to.map_or(SLIDE, |x| glide_time(x - offset));
+        if !still {
+            bar.settle(&spans, from, to, None, time, now);
+        }
+        bar.glide = scroll_to.map(|to| Glide {
+            offset: Slide {
+                from: offset,
+                to,
+                start: now,
+                time,
+            },
+            set: offset,
+        });
+        // With motion reduced, straight there.
+        if still {
+            bar.glide(now, true);
+        }
+        if follow {
+            bar.adopt.set(true);
         }
         self.reorder(which, from, to, window, cx);
         cx.notify();
@@ -930,14 +1096,16 @@ mod tests {
         assert_eq!(shifts(&spans, 2, 2), vec![0.; 4]);
     }
 
-    /// A row of five tabs, 100 wide, the first fixed, as a run's files tab.
-    /// A row of five tabs, 100 wide, each with a × at its right end.
+    /// A row of tabs, 100 wide, each with a × at its right end, the first
+    /// fixed, as a run's files tab.
     struct Row {
         bar: TabBar,
         tabs: Vec<usize>,
         clicked: Vec<usize>,
         selected: Option<usize>,
         closed: Vec<usize>,
+        /// The tab kept in view, as the row's shown one.
+        kept: Option<usize>,
     }
 
     impl Bars for Row {
@@ -968,6 +1136,9 @@ mod tests {
     impl Render for Row {
         fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
             self.tend([(Bar::Tabs, 0, self.tabs.len())], window, cx);
+            if let Some(at) = (self.kept).and_then(|k| self.tabs.iter().position(|&t| t == k)) {
+                self.bar.keep_in_view(0, at);
+            }
             let count = self.tabs.len();
             let mut row = div().id("row").min_w_0().h_full().flex();
             for (i, tab) in self.tabs.clone().into_iter().enumerate() {
@@ -1006,12 +1177,22 @@ mod tests {
     }
 
     fn shown(cx: &mut gpui::TestAppContext) -> (Entity<Row>, &mut gpui::VisualTestContext) {
+        shown_with(cx, 5, None)
+    }
+
+    /// A row of `count` tabs in a window 1000 wide, `kept` kept in view.
+    fn shown_with(
+        cx: &mut gpui::TestAppContext,
+        count: usize,
+        kept: Option<usize>,
+    ) -> (Entity<Row>, &mut gpui::VisualTestContext) {
         let (row, cx) = cx.add_window_view(|_, _| Row {
             bar: TabBar::new(1),
-            tabs: vec![0, 1, 2, 3, 4],
+            tabs: (0..count).collect(),
             clicked: Vec::new(),
             selected: None,
             closed: Vec::new(),
+            kept,
         });
         cx.simulate_resize(gpui::size(px(1000.), px(200.)));
         cx.run_until_parked();
@@ -1138,6 +1319,112 @@ mod tests {
         row.read_with(cx, |row, _| assert_eq!(row.tabs, [0, 1, 3, 2, 4]));
     }
 
+    /// The row's scroll offset, after waiting `wait` and drawing it again.
+    fn scrolled(row: &Entity<Row>, cx: &mut gpui::VisualTestContext, wait: Duration) -> f32 {
+        std::thread::sleep(wait);
+        cx.update(|window, _| window.refresh());
+        cx.run_until_parked();
+        row.read_with(cx, |row, _| f32::from(row.bar.scroll.offset().x))
+    }
+
+    #[gpui::test]
+    fn a_tab_sent_to_an_end_out_of_sight_scrolls_the_row_along(cx: &mut gpui::TestAppContext) {
+        // 15 tabs, 1500 wide in 1000: 500 out of sight. Tab 2 is the one
+        // shown, kept in view; sending tab 1 on changes its place.
+        let (row, cx) = shown_with(cx, 15, Some(2));
+        let max = row.read_with(cx, |row, _| f32::from(row.bar.scroll.max_offset().x));
+        assert_eq!(max, 500.);
+        assert_eq!(scrolled(&row, cx, Duration::ZERO), 0.);
+        let send = |cx: &mut gpui::VisualTestContext, from, to| {
+            cx.update(|window, cx| {
+                row.update(cx, |row, cx| row.bar_send(Bar::Tabs, from, to, window, cx))
+            });
+        };
+        send(cx, 1, 14);
+        row.read_with(cx, |row, _| assert_eq!(row.tabs[14], 1));
+        // Frame by frame on its way, the row scrolls toward the end, the
+        // tab in view with it.
+        let partway = scrolled(&row, cx, Duration::from_millis(60));
+        assert!(-max < partway && partway < 0., "{partway}");
+        let start = Instant::now();
+        while start.elapsed() < GLIDE_MAX {
+            let at = scrolled(&row, cx, Duration::from_millis(16));
+            assert!(-max <= at && at <= partway, "{at}");
+            let tab = cx.debug_bounds("tab-1").unwrap();
+            assert!(tab.left() >= px(0.) && tab.right() <= px(1000.), "{tab:?}");
+        }
+        // At the end, it's at the row's end, in view, and stays there: tab
+        // 2, now at 1, doesn't bring the row back.
+        assert_eq!(scrolled(&row, cx, Duration::from_millis(20)), -max);
+        assert_eq!(scrolled(&row, cx, Duration::from_millis(20)), -max);
+        assert_eq!(cx.debug_bounds("tab-1").unwrap().right(), px(1000.));
+        // Back to the front, the row scrolls to its start, the fixed tab
+        // in view too.
+        send(cx, 14, 1);
+        assert_eq!(scrolled(&row, cx, GLIDE_MAX), 0.);
+        assert_eq!(cx.debug_bounds("tab-1").unwrap().left(), px(100.));
+    }
+
+    #[gpui::test]
+    fn a_tab_sent_to_an_end_in_sight_moves_without_scrolling(cx: &mut gpui::TestAppContext) {
+        let (row, cx) = shown_with(cx, 15, None);
+        cx.update(|window, cx| row.update(cx, |row, cx| row.bar_send(Bar::Tabs, 6, 1, window, cx)));
+        row.read_with(cx, |row, _| {
+            assert_eq!(row.tabs[1], 6);
+            assert_eq!(row.bar.glide, None);
+        });
+        assert_eq!(scrolled(&row, cx, SLIDE), 0.);
+        assert_eq!(cx.debug_bounds("tab-6").unwrap().left(), px(100.));
+    }
+
+    #[test]
+    fn a_tab_sent_out_of_sight_scrolls_the_row_to_its_end() {
+        // 1500 wide in 1000, scrolled to its start: a tab moved to the end
+        // takes the row to its end; one in view doesn't move it.
+        let last = Span {
+            left: 1400.,
+            width: 100.,
+        };
+        assert_eq!(
+            follow_offset(last, false, true, 0., 500., 1000.),
+            Some(-500.)
+        );
+        assert_eq!(follow_offset(last, false, true, -500., 500., 1000.), None);
+        // Scrolled to the end, one moved to the front takes it to its
+        // start, padding and all; one in view doesn't move it.
+        let first = Span {
+            left: 8.,
+            width: 100.,
+        };
+        assert_eq!(
+            follow_offset(first, true, false, -500., 500., 1000.),
+            Some(0.)
+        );
+        assert_eq!(follow_offset(first, true, false, -3., 500., 1000.), None);
+        // Partly out of sight is out of sight.
+        assert_eq!(
+            follow_offset(last, false, true, -450., 500., 1000.),
+            Some(-500.)
+        );
+        // Elsewhere, as little as it takes.
+        let mid = Span {
+            left: 1100.,
+            width: 100.,
+        };
+        assert_eq!(
+            follow_offset(mid, false, false, 0., 500., 1000.),
+            Some(-200.)
+        );
+    }
+
+    #[test]
+    fn a_long_scroll_takes_a_little_longer_than_a_slide() {
+        assert_eq!(glide_time(0.), SLIDE);
+        assert!(glide_time(-400.) > SLIDE && glide_time(-400.) < GLIDE_MAX);
+        assert_eq!(glide_time(400.), glide_time(-400.));
+        assert_eq!(glide_time(100_000.), GLIDE_MAX);
+    }
+
     #[gpui::test]
     fn the_fixed_tab_stays_first(cx: &mut gpui::TestAppContext) {
         let (row, cx) = shown(cx);
@@ -1163,6 +1450,7 @@ mod tests {
             from: -100.,
             to: 0.,
             start,
+            time: SLIDE,
         };
         assert_eq!(slide.at(start), -100.);
         // Most of the way at half time, as it eases out.
