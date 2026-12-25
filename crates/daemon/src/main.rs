@@ -24,6 +24,7 @@ mod changes;
 mod commands;
 mod mcp;
 mod pull;
+mod record;
 mod sync;
 mod tree;
 
@@ -198,7 +199,16 @@ fn report(socket: &Path, word: &str) {
     };
     // The agent that ran the hook, as the hook's command `exec`s this.
     let from = unsafe { libc::getppid() } as u32;
-    if let Some(request) = hook_request(word, &input, session, from) {
+    if let Some(mut request) = hook_request(word, &input, session, from) {
+        // Copilot's input doesn't say where it keeps the conversation.
+        if let Request::AgentState {
+            conversation: Some(id),
+            transcript: transcript @ None,
+            ..
+        } = &mut request
+        {
+            *transcript = record::copilot(id).map(|p| p.to_string_lossy().into_owned());
+        }
         send_to_server(socket, &request);
     }
 }
@@ -503,8 +513,15 @@ struct SessionState {
     agent: Option<(AgentState, Instant)>,
     /// The agent's conversation, as last reported.
     conversation: Option<String>,
-    /// Where Claude Code keeps that conversation, as last reported.
+    /// Where the agent keeps that conversation, as last reported.
     transcript: Option<String>,
+    /// How long that was when a hook last reported: what's written since is
+    /// news, as [`watch_record`] reads it.
+    mark: u64,
+    /// How many times a hook has reported a state.
+    reports: u64,
+    /// When it was last typed into, while [`watch_record`] looks.
+    watched: Option<Instant>,
     /// The process of the session Claude Code continued the agent's
     /// conversation in, once heard: as [`Session::hears`].
     continued: Option<u32>,
@@ -518,6 +535,98 @@ struct SessionState {
     keeper: Option<commands::Keeper>,
     /// Stopped from the app.
     stopped: bool,
+}
+
+impl SessionState {
+    /// Makes `state` the agent's, if there is one, and tells the app that's
+    /// attached, with the conversation.
+    fn report(&mut self, session: String, state: Option<AgentState>) {
+        if let Some(state) = state {
+            state.report(&mut self.agent, Instant::now());
+        }
+        if let Some((_, tx)) = &self.attached {
+            let _ = tx.send(Event::AgentState {
+                session,
+                state,
+                conversation: self.conversation.clone(),
+            });
+        }
+    }
+}
+
+/// How long after the last typing the agent's record is read: an agent
+/// writes a stop at once, or once the tool it was running has ended.
+const RECORD_LOOKS: [Duration; 3] = [
+    Duration::from_millis(300),
+    Duration::from_secs(1),
+    Duration::from_secs(3),
+];
+
+/// After typing into an agent's terminal while it works or needs the user,
+/// reads what its own record says since a hook last reported, for what the
+/// hooks leave out: a turn is stopped, or a permission allowed, only by a
+/// key there. A few looks after the typing, then none until there's more, so
+/// it costs nothing while nobody types.
+fn watch_record(session: Arc<Session>, name: String) {
+    let waits = |s: &SessionState| {
+        s.transcript.is_some()
+            && matches!(
+                s.agent,
+                Some((AgentState::Working | AgentState::NeedsYou, _))
+            )
+    };
+    {
+        let mut s = session.state.lock().unwrap();
+        if !waits(&s) {
+            return;
+        }
+        // One already looking begins again from this typing.
+        if s.watched.replace(Instant::now()).is_some() {
+            return;
+        }
+    }
+    std::thread::spawn(move || {
+        let mut typed = None;
+        let mut looks = RECORD_LOOKS.iter();
+        loop {
+            let due = {
+                let mut s = session.state.lock().unwrap();
+                if s.watched != typed {
+                    typed = s.watched;
+                    looks = RECORD_LOOKS.iter();
+                }
+                match (typed, looks.next()) {
+                    (Some(at), Some(after)) if waits(&s) => at + *after,
+                    _ => {
+                        s.watched = None;
+                        return;
+                    }
+                }
+            };
+            std::thread::sleep(due.saturating_duration_since(Instant::now()));
+            let (record, mark, reports) = {
+                let s = session.state.lock().unwrap();
+                if s.watched != typed {
+                    continue;
+                }
+                (s.transcript.clone(), s.mark, s.reports)
+            };
+            let said = record.and_then(|r| record::said_since(Path::new(&r), mark));
+            let mut s = session.state.lock().unwrap();
+            // A hook that reported meanwhile knows better.
+            if s.reports != reports {
+                continue;
+            }
+            let state = match (said, s.agent) {
+                (Some(record::Said::Stopped), _) => AgentState::Done,
+                (Some(record::Said::Answered), Some((AgentState::NeedsYou, _))) => {
+                    AgentState::Working
+                }
+                _ => continue,
+            };
+            s.report(name.clone(), Some(state));
+        }
+    });
 }
 
 fn serve(build: &str) {
@@ -859,6 +968,7 @@ fn handle(
             let s = server.sessions.lock().unwrap().get(&session).cloned();
             if let Some(s) = s {
                 let _ = s.input.send(bytes);
+                watch_record(s, session);
             } else {
                 poke_elsewhere(server, client, session, Poke::Input(bytes));
             }
@@ -1235,20 +1345,12 @@ fn handle(
                 if transcript.is_some() {
                     s.transcript = transcript;
                 }
-                if let Some(state) = state {
-                    state.report(&mut s.agent, Instant::now());
-                }
+                s.mark = (s.transcript.as_deref()).map_or(0, |t| record::length(Path::new(t)));
+                s.reports += 1;
                 if conversation.is_some() {
                     s.conversation = conversation;
                 }
-                if let Some((_, tx)) = &s.attached {
-                    let conversation = s.conversation.clone();
-                    let _ = tx.send(Event::AgentState {
-                        session,
-                        state,
-                        conversation,
-                    });
-                }
+                s.report(session, state);
             }
         }
         Request::AgentCwd { session, from, cwd } => {
@@ -1877,6 +1979,9 @@ fn pty_open(
             agent: None,
             conversation: None,
             transcript: None,
+            mark: 0,
+            reports: 0,
+            watched: None,
             continued: None,
             superseded: HashSet::new(),
             attached: Some((client, tx.clone())),
@@ -2113,6 +2218,7 @@ fn write(server: &Server, owner: &str, name: &str, input: Vec<u8>) -> builds::An
     match detached(server, owner, name) {
         Ok(session) => {
             let _ = session.input.send(input);
+            watch_record(session, name.into());
             builds::Answer::status(builds::Status::Detached)
         }
         Err(status) => builds::Answer::status(status),
@@ -5746,6 +5852,76 @@ mod tests {
             matches!(cwd, Some(Request::AgentCwd { from: 42, .. })),
             "{cwd:?}"
         );
+    }
+
+    /// The user stops a turn with a key, and the agent runs no hook for it,
+    /// as Copilot doesn't: its record says so. One from before the last
+    /// report says nothing, and nothing is read until there's typing.
+    #[test]
+    fn a_stop_no_hook_reports_is_read_from_the_agents_record() {
+        let record = temp_dir().join(format!("ridged-test-stop-{}", std::process::id()));
+        let abort = "{\"type\":\"abort\",\"data\":{\"reason\":\"user_initiated\"}}\n";
+        std::fs::write(&record, abort).unwrap();
+        let server = test_server();
+        let (mut app, events) = connected(&server);
+        write_frame(&mut app, &open("agent", Some("cat"), "me", "start")).unwrap();
+        let session = loop {
+            if let Event::PtyOpened { .. } = events.recv_timeout(Duration::from_secs(10)).unwrap() {
+                break server.sessions.lock().unwrap()["agent"].clone();
+            }
+        };
+        let hook = |word: &str| Request::AgentState {
+            session: "agent".into(),
+            from: session.pid.unwrap(),
+            state: AgentState::from_word(word),
+            conversation: Some("c".into()),
+            transcript: Some(record.to_string_lossy().into()),
+        };
+        let mut hooks = UnixStream::pair().unwrap();
+        {
+            let (server, ridged) = (server.clone(), hooks.1.try_clone().unwrap());
+            std::thread::spawn(move || client(&server, ridged));
+        }
+        let key = |app: &mut UnixStream| {
+            let input = Request::PtyInput {
+                session: "agent".into(),
+                bytes: vec![0x1b],
+            };
+            write_frame(app, &input).unwrap();
+        };
+        let next = |wait: Duration| {
+            let until = Instant::now() + wait;
+            while let Some(left) = until.checked_duration_since(Instant::now()) {
+                if let Ok(Event::AgentState { state, .. }) = events.recv_timeout(left) {
+                    return state;
+                }
+            }
+            None
+        };
+        let soon = Duration::from_secs(10);
+        write_frame(&mut hooks.0, &hook("needs-you")).unwrap();
+        assert_eq!(next(soon), Some(AgentState::NeedsYou));
+        // An earlier turn's stop: typing changes nothing.
+        key(&mut app);
+        assert_eq!(next(Duration::from_millis(600)), None);
+        let append = |line: &str| {
+            use std::io::Write;
+            let mut file = (std::fs::OpenOptions::new().append(true).open(&record)).unwrap();
+            file.write_all(line.as_bytes()).unwrap();
+        };
+        // This turn's, written a while after the key.
+        append(abort);
+        assert_eq!(next(soon), Some(AgentState::Done));
+        // The next turn begins, and its prompt is allowed.
+        write_frame(&mut hooks.0, &hook("needs-you")).unwrap();
+        assert_eq!(next(soon), Some(AgentState::NeedsYou));
+        append(
+            "{\"type\":\"permission.completed\",\"data\":{\"requestId\":\"a\",\"result\":{\"kind\":\"approved\"}}}\n",
+        );
+        key(&mut app);
+        assert_eq!(next(soon), Some(AgentState::Working));
+        end_sessions(&server, &["agent".into()]);
+        std::fs::remove_file(&record).unwrap();
     }
 
     #[test]

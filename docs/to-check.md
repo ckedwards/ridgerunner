@@ -25,8 +25,9 @@ was wrong, if anything.
       `Interrupt` each time.
 - [ ] **"Chat about this"** on a question, and "No, and tell Claude what to do differently" on
       a permission prompt, put the dot on working while Claude replies, not needs you.
-- [ ] **Copilot stopped at a permission prompt** (Esc) still shows "Needs you" until its next
-      prompt: known, as it runs no hook then.
+- [ ] **Copilot stopped at a permission prompt** (Esc), or with Ctrl+C while a command runs,
+      goes to done within a second; allowing a prompt goes to working while the command runs.
+      Seen with a real Copilot in `ridged`'s own sessions, not in the app.
 
 ## The status bar
 
