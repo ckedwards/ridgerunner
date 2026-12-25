@@ -142,13 +142,25 @@ checkpoints, and notes.
   ran it, and `ridged` takes a report only when that is the session's own process, the agent
   its command became. Others are dropped quietly: they change neither the run's state nor the
   conversation it resumes.
-- **Or the session Claude Code moved it to.** Claude Code can move the agent's session to the
-  background (with ← or `/background`): the conversation goes on in another, with an id of
-  its own, in a process of Claude Code's daemon rather than under the agent, and the agent's
-  transcript ends with a `continued-in` record naming it. The pane's `claude` stays, showing
-  Claude Code's list of background sessions or, after Enter or Esc, the session itself, and
-  reports nothing more; or, as it did after `/background` in testing, it exits, and the run's
-  agent shows as ended. `ridged` hears the session the agent's transcript says it continued in,
+- **The agent stays in its pane.** Claude Code's agent view moves a session to the background,
+  with ← in an empty prompt or `/background`: out of the run's pane and its session, into a
+  process of Claude Code's own daemon, with the pane left showing Claude Code's list of every
+  background session, from every run and workspace. That works against what Ridgerunner does,
+  so the app starts a run's agent with the view off: its command sets
+  `CLAUDE_CODE_DISABLE_AGENT_VIEW=1` for the `claude` it becomes, on a new conversation and a
+  resume alike, on every host, as the command is what `ridged` runs there. Then ← does nothing,
+  the footer's "← N agents" is gone, and `/background` is an unknown command. Only the run's
+  agent gets it, and what it starts, which inherits its environment: the user's settings aren't
+  touched, and a `claude` they start themselves, in a shell tab or anywhere else, keeps the
+  view. Copilot has nothing like it to turn off.
+- **Or the session Claude Code moved it to,** for an agent moved before the view was off, or by
+  a Claude Code that doesn't read the switch. Moved to the background, the conversation goes
+  on in another, with an id of its own, in a process of Claude Code's daemon rather than under
+  the agent, and the agent's transcript ends with a `continued-in` record naming it. The
+  pane's `claude` stays, showing Claude Code's list of background sessions or, after Enter or
+  Esc, the session itself, and reports nothing more; or, as it did after `/background` in
+  testing, it exits, and the run's agent shows as ended. `ridged` hears the session the
+  agent's transcript says it continued in,
   known by its conversation the first time and by its process after; its conversation becomes
   the run's, and so does the next if it's moved again. Reports naming a conversation that went
   on in another are dropped, and so are those of the spare Claude Code starts beside it and of
@@ -733,7 +745,9 @@ machine or the daemon restarts, the app reopens everything as it was:
   doesn't follow a conversation moved to the background into the one it went on in, so `sh`
   does, by the `continued-in` records, to the last; and if that one is still running in the
   background, which Claude Code won't open with the app's flags, `sh` stops it first
-  (`claude stop`, found by `claude agents --json`), so it goes on in the pane.
+  (`claude stop`, found by `claude agents --json`), so it goes on in the pane. Only then does
+  `sh` turn agent view off, for the agent itself: with it off, Claude Code refuses both of
+  those.
 - **Shells** start fresh in the run's folder, not the one they had moved to. The old scrollback can show above them, if
   libghostty's snapshots can save and restore it.
 - **Commands that were running,** such as a dev server or a test run, can't be resumed: they show
@@ -2156,6 +2170,7 @@ one 908-byte version from January 2021, a library only, with no command and no r
 | 2026-12-24 | A scratchpad is a tab of plain text in no file, "Untitled" then "Untitled 2", italic until its first save, which goes through Save As and makes it that file's tab. Ctrl+Shift+E and "Untitled" in the tabs' "+" menu open one. Its text is kept across a quit and closing one with text asks first. Asked for by the user, who picked it from mockups over a scratchpad named by its first line or highlighted from the start, and chose keeping and asking |
 | 2026-12-24 | The app's separate agents check their work before it's pushed. Sync stack's, once it has resolved a conflict and the rebase is done, runs the project's build, lint and test commands, fixes what the rebase broke in commits of their own, reports what was already failing, and ends with a report of each check; the sync pushes only when none it ran still fails. Fix CI's and Address review comments' run the same checks and get them passing before they commit and push, or say they couldn't and don't push; Fix CI's runs the failing check's command first. The checks are picked from the commands the Commands tab lists, passed in the prompt, and are all a separate agent may run beside git and its `gh` commands. The user's decision, after a sync's agent pushed a resolution that didn't build and a Fix CI agent, refused a build, pushed a fix it hadn't checked. Left for the user to decide: checking a rebase with no conflict too, which can break the build the same way but would slow every sync |
 | 2026-12-24 | Sync stack's options have Check a clean rebase too, off by default and not kept between syncs. Ticked, a rebase with no conflict is checked before the push: the script runs the project's checks on the top branch it moved, up to the first that fails, with no agent while they pass; a failure starts the separate agent to fix what the rebase broke, and the push waits on its report. The user's decision, settling what the previous row left open: the checkbox, proposed by the user, and the agent fixing a failure, picked over stopping with no agent; the script running the checks itself and checking only the top branch were proposed and accepted. Built as its own pull request, stacked on the previous row's |
+| 2026-12-24 | A run's agent starts with Claude Code's agent view off, so it can't be moved out of its pane into Claude Code's background sessions, by ← in an empty prompt or `/background`. The user's decision, after it happened to two runs by accident: "the view works against what Ridgerunner does". How, proposed by the agent: `CLAUDE_CODE_DISABLE_AGENT_VIEW=1` exported by the agent's command just before it becomes `claude`, after the command has looked for a session moved there earlier, as Claude Code refuses `claude agents` and `claude stop` with the view off. Only the run's agent and what it starts get it; the user's settings and their own `claude` keep the view. Not the `disableAgentView` setting or the variable in the `env` of the app's `--settings`, though both worked in 2.1.337: Claude Code's help says the setting is typically set in managed settings, and the environment is read whatever the settings say. `ridged` still follows a session moved to the background, for agents started before this and a Claude Code without the switch. Copilot 1.0.129 has no such view or switch |
 
 ## References
 
