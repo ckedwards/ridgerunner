@@ -136,6 +136,13 @@ checkpoints, and notes.
   (`AskUserQuestion`) or a plan to approve means needs you; the end of a turn means done.
   `ridged` keeps each session's state and when it entered it, so an app that attaches later
   has them; a repeated report of the same state keeps that time.
+- **Every way out of needs you reports,** or the run would stay there. A question answered,
+  a plan approved or a permission allowed runs the tool, and its end (`PostToolUse`) means
+  working. Declined so the turn ends, with Esc or "No", Claude Code sends only `Interrupt`:
+  done. Declined so the agent carries on, with a question's "Chat about this" or a prompt's
+  "No, and tell Claude what to do differently", it sends only `PostToolBatch`, when the batch
+  of tools has its results: working. What it doesn't report: a permission allowed says nothing
+  until its tool ends, so a long command shows needs you while it runs.
 - **Only the run's own agent counts.** Everything the agent starts has its session in its
   environment, another agent among them: started by a tool command, a script, a test, or
   the user in a shell tab. Each hook `exec`s `ridged hook`, so its parent is the agent that
@@ -552,6 +559,12 @@ auto-merge, from the run's chip panel, set the run to close, and walk away.
   is heard, as in [Layout](#layout)'s "Only the run's own agent counts".
   `userPromptSubmitted`, the tools and `agentStop` give working and done; a `notification`
   that's a permission prompt or a question gives needs you.
+- **A stopped turn isn't reported:** Copilot runs no hook when the user stops it, with Esc at
+  a permission prompt or Ctrl+C while it works, `agentStop` included. The run keeps the state
+  it had, needs you or working, until the next prompt. A question answered, declined or
+  cancelled ends its tool (`postToolUse`), so that one leaves needs you. As with Claude Code,
+  a permission allowed, or denied with what to do instead, says nothing until the next tool
+  or the turn's end.
 - **Left out for now:** the run following Copilot into another worktree, as it has no hook
   for a change of folder; and a shared sign-in for containers, where Copilot signs in itself.
 - **The agent can drive the run's browser tabs,** as in
