@@ -1008,6 +1008,10 @@ then working → done from the background session and the conversation moving; E
 ctrl+c twice; a restart stopping it and resuming the newest; a nested `claude -p` with the
 app's hooks dropped.
 
+Since [agent view is off for run agents](#agent-view-off-for-run-agents), ← no longer moves an
+agent started by the app: these can only be tried on an agent still running from before that
+update, which keeps the view until it's restarted.
+
 - [ ] **Moved while working:** in the installed app, after updating it, give a Claude run a
       task with a few steps and press ← while it works. The pane shows Claude Code's list of
       background sessions; the run stays working until the task ends, then shows done, with
@@ -1016,6 +1020,30 @@ app's hooks dropped.
       then done.
 - [ ] **Restart here** after that resumes the session it was moved to, with the whole
       conversation, and Claude Code's list no longer shows it running in the background.
+
+## Agent view off for run agents
+
+Tested: in the app's tests, the agent command starts `claude` with
+`CLAUDE_CODE_DISABLE_AGENT_VIEW=1`, new and resumed, and still finds and stops a session moved
+to the background earlier. By hand, on Linux on 2026-12-24, with the app's command run through
+a login shell in tmux against Claude Code 2.1.337, in a scratch folder: before the change, ←
+after a turn moved the session to the background, with a `continued-in` record in its
+transcript; with it, the footer had no "← N agents", ← did nothing in a new session's empty
+prompt, after a turn, while the agent worked and after a resume, `/background` answered
+"Unknown command: /background", and `claude agents --json --all` listed the session only as
+itself, in its terminal. Not tried in the app's own pane, over SSH or in a container.
+
+- [ ] **← does nothing:** in the installed app, after updating it and Restart here on a Claude
+      run (an agent left running from before keeps the view), press ← in its empty prompt,
+      while it's idle and while it works. The agent stays in its pane, and the footer shows no
+      "← N agents".
+- [ ] **`/background`** there answers "Unknown command: /background".
+- [ ] **On an SSH host and in a container** the same, for a run there.
+- [ ] **After quitting the app and starting it again,** a resumed agent still can't be moved.
+- [ ] **Your own `claude` keeps the view:** one typed in a shell tab still shows "← N agents",
+      and `claude agents` in a shell tab lists the background sessions.
+- [ ] **A run moved to the background before the update** comes back to its pane on Restart
+      here, with the whole conversation, and can't be moved again.
 
 ## Edges a drag passes over
 

@@ -89,6 +89,9 @@ impl AgentKind {
 /// that one is still running in the background, it's stopped first, so it
 /// goes on here, in the run's own process.
 ///
+/// The agent itself starts with Claude Code's agent view off
+/// ([`AGENT_VIEW_OFF`]), so it can't be moved there again.
+///
 /// A new conversation begins with `prompt` when there is one, as the agent's
 /// `start_run` gives it: after `--`, so a prompt that starts with `-` isn't
 /// read as an option. A resume carries on the conversation it began.
@@ -112,10 +115,19 @@ pub fn agent_command(id: &str, prompt: Option<&str>) -> String {
     let stop = r#"b=$(claude agents --json 2>/dev/null | tr -d ' \t\n' | grep -o '{[^}]*}' | grep -F '"kind":"background"' | grep -F "\"sessionId\":\"$id\"" | sed -n 's/.*"id":"\([0-9A-Za-z-]*\)".*/\1/p' | head -n 1); if [ -n "$b" ]; then claude stop "$b" >/dev/null 2>&1; fi"#;
     let first = prompt.map_or(String::new(), |p| format!(" -- {}", quote(p)));
     let script = format!(
-        r#"{env}; id={id}; {follow}; if [ -e "$f" ]; then {stop}; exec claude --resume "$id" {settings}; else exec claude --session-id "$id" {settings}{first}; fi"#
+        r#"{env}; id={id}; {follow}; if [ -e "$f" ]; then {stop}; {AGENT_VIEW_OFF}; exec claude --resume "$id" {settings}; else {AGENT_VIEW_OFF}; exec claude --session-id "$id" {settings}{first}; fi"#
     );
     format!("sh -c {}", quote(&script))
 }
+
+/// Turns Claude Code's agent view off for the agent the command starts: ←
+/// in an empty prompt, and `/background`, would move the run's agent out of
+/// its pane into a background session of Claude Code's own, a process the
+/// run's session doesn't hold. Set in the agent's environment, where Claude
+/// Code reads it whatever the user's settings say, and only there: the
+/// user's own `claude` keeps the view, and so does the `claude agents`
+/// before it, which finds a session moved there earlier.
+const AGENT_VIEW_OFF: &str = "export CLAUDE_CODE_DISABLE_AGENT_VIEW=1";
 
 /// The command the agent sidebar runs for GitHub Copilot's CLI, as
 /// [`agent_command`] does for Claude Code.
@@ -2284,13 +2296,16 @@ mod tests {
         std::fs::create_dir_all(&bin).unwrap();
         let fake = bin.join("claude");
         // It lists the background sessions in `agents.json`, if any, and
-        // notes each it stops in `stopped`.
+        // notes each it stops in `stopped`: neither with agent view off,
+        // as Claude Code refuses both then. Started as the agent, it notes
+        // whether the view is off in `agent-view-off`.
         let script = format!(
             "#!/bin/sh\n\
+             off=${{CLAUDE_CODE_DISABLE_AGENT_VIEW:-}}\n\
              case \"$1\" in\n\
-             agents) cat '{0}/agents.json' 2>/dev/null ;;\n\
-             stop) echo \"$2\" >> '{0}/stopped' ;;\n\
-             *) printf '%s\\n' \"$@\" ;;\n\
+             agents) [ -z \"$off\" ] && cat '{0}/agents.json' 2>/dev/null ;;\n\
+             stop) [ -z \"$off\" ] && echo \"$2\" >> '{0}/stopped' ;;\n\
+             *) echo \"$off\" > '{0}/agent-view-off'; printf '%s\\n' \"$@\" ;;\n\
              esac\n",
             config.display()
         );
@@ -2322,12 +2337,16 @@ mod tests {
         });
         for shell in shells {
             let _ = std::fs::remove_dir_all(config.join("projects"));
+            let _ = std::fs::remove_file(config.join("agent-view-off"));
             let new = run_agent(shell, &config, None);
             assert!(
                 new.starts_with("--session-id\n1234-abcd\n--mcp-config\n{"),
                 "{shell}: {new}"
             );
             assert!(!new.contains("\n--\n"), "{shell}: {new}");
+            // Agent view is off for it, so it can't leave its pane.
+            let view_off = || std::fs::read_to_string(config.join("agent-view-off")).unwrap();
+            assert_eq!(view_off(), "1\n", "{shell}");
             // A first prompt arrives whole, whatever it holds.
             let prompt = "-x it's \"$HOME\" `id` \\n\nand a second line";
             let prompted = run_agent(shell, &config, Some(prompt));
@@ -2355,11 +2374,13 @@ mod tests {
             let folder = config.join("projects/-srv-api");
             std::fs::create_dir_all(&folder).unwrap();
             std::fs::write(folder.join("1234-abcd.jsonl"), "{}").unwrap();
+            std::fs::remove_file(config.join("agent-view-off")).unwrap();
             let resumed = run_agent(shell, &config, None);
             assert!(
                 resumed.starts_with("--resume\n1234-abcd\n--mcp-config\n{"),
                 "{shell}: {resumed}"
             );
+            assert_eq!(view_off(), "1\n", "{shell}");
             // A resume carries on the conversation the prompt began.
             let resumed = run_agent(shell, &config, Some(prompt));
             assert!(!resumed.contains("second line"), "{shell}: {resumed}");
