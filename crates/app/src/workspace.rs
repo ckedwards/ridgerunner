@@ -163,7 +163,8 @@ const COPILOT_MCP_CONFIG: &str = r#"{"mcpServers":{"ridgerunner":{"type":"local"
 /// hook for changing folder, so a run doesn't follow it into a worktree.
 /// Nor has it one for a turn the user stops, with Esc at a permission
 /// prompt or Ctrl+C while it works: it runs no hook then, `agentStop`
-/// included, so the run keeps the state it had until the next prompt.
+/// included, so `ridged` reads that from Copilot's record of the session
+/// (`daemon/src/record.rs`).
 fn copilot_hooks() -> String {
     let hook = |word: &str| {
         format!(

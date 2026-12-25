@@ -143,6 +143,15 @@ checkpoints, and notes.
   "No, and tell Claude what to do differently", it sends only `PostToolBatch`, when the batch
   of tools has its results: working. What it doesn't report: a permission allowed says nothing
   until its tool ends, so a long command shows needs you while it runs.
+- **What the hooks leave out is read from the agent's own record.** Copilot runs no hook when
+  the user stops a turn, and Claude Code's `Interrupt` may not come. Only a key in the agent's
+  terminal does that, so after typing there, while the run needs you or is working, `ridged`
+  reads the end of the record the agent keeps of the conversation: 0.3, 1 and 3 seconds after
+  the last key, and not again until there's more typing. A stop written since the last hook
+  reported means done: `[Request interrupted by user…]` in Claude Code's transcript, `abort` in
+  Copilot's `events.jsonl`. In Copilot's, a permission prompt answered, with no other open,
+  means working. Claude Code writes nothing for a turn stopped before any of its reply shows,
+  so that one has only `Interrupt`.
 - **Only the run's own agent counts.** Everything the agent starts has its session in its
   environment, another agent among them: started by a tool command, a script, a test, or
   the user in a shell tab. Each hook `exec`s `ridged hook`, so its parent is the agent that
@@ -559,12 +568,12 @@ auto-merge, from the run's chip panel, set the run to close, and walk away.
   is heard, as in [Layout](#layout)'s "Only the run's own agent counts".
   `userPromptSubmitted`, the tools and `agentStop` give working and done; a `notification`
   that's a permission prompt or a question gives needs you.
-- **A stopped turn isn't reported:** Copilot runs no hook when the user stops it, with Esc at
-  a permission prompt or Ctrl+C while it works, `agentStop` included. The run keeps the state
-  it had, needs you or working, until the next prompt. A question answered, declined or
-  cancelled ends its tool (`postToolUse`), so that one leaves needs you. As with Claude Code,
-  a permission allowed, or denied with what to do instead, says nothing until the next tool
-  or the turn's end.
+- **A stopped turn has no hook:** Copilot runs none when the user stops it, with Esc at a
+  permission prompt or Ctrl+C while it works, `agentStop` included, nor when a permission is
+  allowed, or denied with what to do instead. Its record says each, and is read as in
+  [Layout](#layout)'s "What the hooks leave out": `session-state/<id>/events.jsonl` in its
+  config folder, which `ridged hook` finds, as the hooks' input doesn't name it. A question
+  answered, declined or cancelled ends its tool (`postToolUse`), so that one has a hook.
 - **Left out for now:** the run following Copilot into another worktree, as it has no hook
   for a change of folder; and a shared sign-in for containers, where Copilot signs in itself.
 - **The agent can drive the run's browser tabs,** as in
@@ -2184,6 +2193,7 @@ one 908-byte version from January 2021, a library only, with no command and no r
 | 2026-12-24 | The app's separate agents check their work before it's pushed. Sync stack's, once it has resolved a conflict and the rebase is done, runs the project's build, lint and test commands, fixes what the rebase broke in commits of their own, reports what was already failing, and ends with a report of each check; the sync pushes only when none it ran still fails. Fix CI's and Address review comments' run the same checks and get them passing before they commit and push, or say they couldn't and don't push; Fix CI's runs the failing check's command first. The checks are picked from the commands the Commands tab lists, passed in the prompt, and are all a separate agent may run beside git and its `gh` commands. The user's decision, after a sync's agent pushed a resolution that didn't build and a Fix CI agent, refused a build, pushed a fix it hadn't checked. Left for the user to decide: checking a rebase with no conflict too, which can break the build the same way but would slow every sync |
 | 2026-12-24 | Sync stack's options have Check a clean rebase too, off by default and not kept between syncs. Ticked, a rebase with no conflict is checked before the push: the script runs the project's checks on the top branch it moved, up to the first that fails, with no agent while they pass; a failure starts the separate agent to fix what the rebase broke, and the push waits on its report. The user's decision, settling what the previous row left open: the checkbox, proposed by the user, and the agent fixing a failure, picked over stopping with no agent; the script running the checks itself and checking only the top branch were proposed and accepted. Built as its own pull request, stacked on the previous row's |
 | 2026-12-24 | A run's agent starts with Claude Code's agent view off, so it can't be moved out of its pane into Claude Code's background sessions, by ← in an empty prompt or `/background`. The user's decision, after it happened to two runs by accident: "the view works against what Ridgerunner does". How, proposed by the agent: `CLAUDE_CODE_DISABLE_AGENT_VIEW=1` exported by the agent's command just before it becomes `claude`, after the command has looked for a session moved there earlier, as Claude Code refuses `claude agents` and `claude stop` with the view off. Only the run's agent and what it starts get it; the user's settings and their own `claude` keep the view. Not the `disableAgentView` setting or the variable in the `env` of the app's `--settings`, though both worked in 2.1.337: Claude Code's help says the setting is typically set in managed settings, and the environment is read whatever the settings say. `ridged` still follows a session moved to the background, for agents started before this and a Claude Code without the switch. Copilot 1.0.129 has no such view or switch |
+| 2026-12-24 | A turn the user stops, which Copilot reports with no hook and Claude Code might not, is read from the end of the agent's own record, after the user types into its terminal while the run needs them or is working: a stop there means done, and a permission answered in Copilot's means working. Hooks still come first: only what's written since the last one reported counts. Rejected: any typing clearing needs you, as moving through a question's options would too; and leaving the state until the next prompt. The user's decision, after a run stayed on "Needs you" |
 
 ## References
 
