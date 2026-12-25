@@ -161,6 +161,9 @@ const COPILOT_MCP_CONFIG: &str = r#"{"mcpServers":{"ridgerunner":{"type":"local"
 /// [`hooks`]. `start` names the session Copilot chose; `notify` is
 /// a permission prompt or a question, or nothing to the app. Copilot has no
 /// hook for changing folder, so a run doesn't follow it into a worktree.
+/// Nor has it one for a turn the user stops, with Esc at a permission
+/// prompt or Ctrl+C while it works: it runs no hook then, `agentStop`
+/// included, so the run keeps the state it had until the next prompt.
 fn copilot_hooks() -> String {
     let hook = |word: &str| {
         format!(
@@ -198,6 +201,16 @@ pub fn new_conversation() -> String {
 }
 
 /// The settings that add the app's hooks, as JSON.
+///
+/// A question or a permission prompt has three ways out, and each has to
+/// report, or the run stays on "needs you". Answered or allowed, the tool
+/// runs and `PostToolUse` follows. Declined so the turn ends, as with Esc
+/// or "No", Claude Code sends only `Interrupt`. Declined so the agent
+/// carries on, as with a question's "Chat about this" or a prompt's "No,
+/// and tell Claude what to do differently", it sends none of
+/// `PostToolUse`, `PostToolUseFailure`, `PermissionDenied` and
+/// `Interrupt`: only `PostToolBatch`, once every tool of the batch has its
+/// result and before the model is asked again.
 fn hooks() -> String {
     let hook = |word: &str| {
         format!(
@@ -210,6 +223,7 @@ fn hooks() -> String {
         ("PreToolUse", hook("tool")),
         ("PostToolUse", hook("working")),
         ("PostToolUseFailure", hook("working")),
+        ("PostToolBatch", hook("working")),
         ("PermissionRequest", hook("needs-you")),
         ("Notification", waiting),
         ("Stop", hook("done")),
@@ -2284,6 +2298,25 @@ mod tests {
         assert!(!json.contains('\''));
         assert!(json.contains(r#""Stop":[{"hooks":[{"type":"command","command":"exec \"${RIDGED:-true}\" hook done","timeout":5}]}]"#));
         assert!(json.contains(r#""CwdChanged":[{"hooks":[{"type":"command","command":"exec \"${RIDGED:-true}\" hook cwd","timeout":5}]}]"#));
+    }
+
+    /// What each of Claude Code's events reports, as `ridged hook`'s word.
+    #[test]
+    fn every_way_out_of_needs_you_reports() {
+        let json: serde_json::Value = serde_json::from_str(&hooks()).unwrap();
+        let word = |event: &str| {
+            let command = json["hooks"][event][0]["hooks"][0]["command"].as_str()?;
+            command.rsplit(' ').next()
+        };
+        // Asked, or a prompt shown.
+        assert_eq!(word("PreToolUse"), Some("tool"));
+        assert_eq!(word("PermissionRequest"), Some("needs-you"));
+        // Answered or allowed: the tool ran.
+        assert_eq!(word("PostToolUse"), Some("working"));
+        // Declined, and the agent carries on: nothing else is sent.
+        assert_eq!(word("PostToolBatch"), Some("working"));
+        // Declined, and the turn ends.
+        assert_eq!(word("Interrupt"), Some("done"));
     }
 
     /// A session's name, with what JSON must escape.

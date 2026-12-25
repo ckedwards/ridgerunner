@@ -19,6 +19,14 @@ was wrong, if anything.
 - [ ] **Ctrl+Shift+J** goes to the oldest run that needs you, with its agent focused. A test
       trigger stood in for the key.
 - [ ] **Clicking "N need you ›"** does the same.
+- [ ] **A declined question leaves "Needs you":** in the installed app, have Claude ask a
+      question (`AskUserQuestion`) and press Esc. The run's dot goes to done, then idle once
+      looked at. Tests fed `ridged` the hooks' reports; a real Claude Code in a terminal sent
+      `Interrupt` each time.
+- [ ] **"Chat about this"** on a question, and "No, and tell Claude what to do differently" on
+      a permission prompt, put the dot on working while Claude replies, not needs you.
+- [ ] **Copilot stopped at a permission prompt** (Esc) still shows "Needs you" until its next
+      prompt: known, as it runs no hook then.
 
 ## The status bar
 

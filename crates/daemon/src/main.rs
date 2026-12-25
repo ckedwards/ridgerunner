@@ -4354,6 +4354,35 @@ mod tests {
         assert_eq!(tool_state(copilot_shell), AgentState::Working);
     }
 
+    /// The ways out of a question, with the word the app's hooks give each
+    /// of Claude Code's events and that event's input, cut down. Declined
+    /// so the agent carries on, a batch's end is all that's reported: its
+    /// input names the question's tool, which as `tool` would need you.
+    #[test]
+    fn a_question_answered_or_declined_no_longer_needs_you() {
+        let state = |word: &str, input: &str| {
+            let request = hook_request(word, input, "s".into(), 42);
+            let Some(Request::AgentState { state, .. }) = request else {
+                panic!("{request:?}")
+            };
+            state
+        };
+        let ask = r#"{"session_id":"c","hook_event_name":"PreToolUse","tool_name":"AskUserQuestion","tool_input":{"questions":[]}}"#;
+        assert_eq!(state("tool", ask), Some(AgentState::NeedsYou));
+        let prompt = r#"{"session_id":"c","hook_event_name":"PermissionRequest","tool_name":"AskUserQuestion"}"#;
+        assert_eq!(state("needs-you", prompt), Some(AgentState::NeedsYou));
+        // Answered: the tool ran.
+        let answered = r#"{"session_id":"c","hook_event_name":"PostToolUse","tool_name":"AskUserQuestion","tool_response":{"answers":{}}}"#;
+        assert_eq!(state("working", answered), Some(AgentState::Working));
+        // Declined with Esc: the turn ends.
+        let stopped = r#"{"session_id":"c","hook_event_name":"Interrupt","source":"user","reason":"permission_denied","via":"terminal"}"#;
+        assert_eq!(state("done", stopped), Some(AgentState::Done));
+        // Declined with "Chat about this": the agent carries on.
+        let batch = r#"{"session_id":"c","hook_event_name":"PostToolBatch","tool_calls":[{"tool_name":"AskUserQuestion","tool_input":{"questions":[]},"tool_response":"The user wants to clarify these questions."}]}"#;
+        assert_eq!(state("working", batch), Some(AgentState::Working));
+        assert_eq!(tool_state(batch), AgentState::NeedsYou);
+    }
+
     #[test]
     fn agents_are_found_by_their_paths() {
         let out = "Welcome!\n/usr/bin/claude\n/home/u/.local/share/mise/shims/copilot\n";
