@@ -174,8 +174,8 @@ pub enum Request {
         text: String,
         replace: bool,
     },
-    /// A file's bytes, to show it as an image: none if they still have
-    /// digest `unless`, the image the app already shows.
+    /// A file's bytes, to show it as an image or a PDF: none if they still
+    /// have digest `unless`, the one the app already shows.
     ReadBytes {
         path: String,
         unless: Option<u64>,

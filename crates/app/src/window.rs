@@ -4417,7 +4417,10 @@ impl Root {
         let save_as_keys = cx.global::<Keys>().label(Id::SaveAs);
         let file = (self.workspace().and_then(|ws| ws.run()))
             .and_then(|run| run.tabs.get(index))
-            .is_some_and(|tab| matches!(tab, Tab::File { .. } | Tab::Scratch { .. }));
+            .is_some_and(|tab| match tab {
+                Tab::File { path, .. } => crate::file::has_text(path),
+                tab => matches!(tab, Tab::Scratch { .. }),
+            });
         let menu = context_menu(t)
             .on_mouse_down_out(cx.listener(|this, _, _, cx| {
                 this.tab_menu = None;

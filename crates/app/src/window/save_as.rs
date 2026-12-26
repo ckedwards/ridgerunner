@@ -71,6 +71,9 @@ impl Root {
         cx: &mut Context<Self>,
     ) {
         self.tab_menu = None;
+        if !crate::file::has_text(view.read(cx).path()) {
+            return;
+        }
         let Some(workspace) = self.workspace_by_id(ws) else {
             return;
         };
