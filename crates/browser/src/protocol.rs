@@ -574,6 +574,14 @@ mod tests {
                 title: "Hi!".into()
             })
         );
+        assert_eq!(
+            parse(110, &title),
+            Some(FromHost::NewWindow {
+                view: 9,
+                url: "Hi!".into()
+            }),
+            "a new window's address, laid out as a title is"
+        );
     }
 
     #[test]

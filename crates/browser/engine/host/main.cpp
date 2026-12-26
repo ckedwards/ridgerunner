@@ -28,8 +28,11 @@
 #include <LibWebCommon/Page/InputEvent.h>
 #include <LibWebCommon/WebView/Utilities.h>
 #include <LibWebView/Application.h>
+#include <LibWebView/CanonicalTraversable.h>
 #include <LibWebView/HeadlessWebView.h>
+#include <LibWebView/NavigationLoader.h>
 #include <LibWebView/PageBackingStores.h>
+#include <LibWebView/URL.h>
 #include <LibWebCommon/Clipboard/SystemClipboard.h>
 #include <LibWebView/WebContentPage.h>
 
@@ -141,6 +144,93 @@ static Optional<u64> buffer_identity(Gfx::SharedImageBuffer const& buffer)
     return file.st_ino;
 #endif
 }
+
+// How long a window a page opened waits for an address before it closes.
+static constexpr auto NEW_WINDOW_WAIT = AK::Duration::from_seconds(30);
+
+// A window a page opened, which the app shows as a tab of its own, by its address. Ladybird makes the window before the
+// page says what to load in it, so it waits here, unseen and muted, for its first address, tells the app that
+// (`ToZgx::NewWindow`) and closes. Its opener owns it (`adopt_child_web_view`), and frees it once it closes.
+class NewWindow final : public WebView::HeadlessWebView {
+public:
+    // `traversable` is what the page opened; none for a link the user opens in a new tab, which Ladybird then loads here.
+    static ErrorOr<NonnullOwnPtr<NewWindow>> create(u64 opener, Core::AnonymousBuffer theme, Web::DevicePixelSize size, Optional<WebView::CanonicalTraversable&> traversable = {})
+    {
+        auto window = adopt_own(*new NewWindow(opener, move(theme), size));
+        TRY(window->initialize_tab(Web::HTML::VisibilityState::Hidden, traversable));
+        window->set_page_mute_state(Web::HTML::MuteState::Muted);
+        return window;
+    }
+
+private:
+    NewWindow(u64 opener, Core::AnonymousBuffer theme, Web::DevicePixelSize size)
+        : WebView::HeadlessWebView(move(theme), size)
+        , m_opener(opener)
+    {
+        // A load starts as its request does, and closing takes the request back, so the tab's is the only one.
+        add_navigation_listener({
+            .on_load_start = [this](URL::URL const& url) { load_started(url); },
+            .on_load_finish = [this](URL::URL const& url) { load_finished(url); },
+        });
+        m_wait = Core::Timer::create_single_shot(NEW_WINDOW_WAIT, [this] { close(); });
+        m_wait->start();
+    }
+
+    void load_started(URL::URL const& url)
+    {
+        // The blank page a window starts with, and a script run in it: its address is still to come.
+        if (url.scheme().is_one_of("about"sv, "javascript"sv))
+            return;
+        // A form's submission can't be sent again from its address, so it goes through here, and the app shows the page
+        // it leads to.
+        if (auto navigation = traversable().uncommitted_navigation()) {
+            auto const* loading = navigation->state.get_pointer<WebView::CanonicalNavigation::Populating>();
+            if (loading && loading->loader->request().history_entry.document_state.resource.has<Web::HTML::POSTResource>()) {
+                m_submitting = true;
+                m_wait->stop();
+                return;
+            }
+        }
+        show(url);
+    }
+
+    void load_finished(URL::URL const& url)
+    {
+        if (!m_submitting || m_closing)
+            return;
+        // Still blank: the submission led to no page, as a download does, or this is the blank page's own load.
+        if (url.scheme() == "about"sv)
+            m_wait->start();
+        else
+            show(url);
+    }
+
+    void show(URL::URL const& url)
+    {
+        if (m_closing)
+            return;
+        // Another program's, such as a mailto: link, has no page to show.
+        if (WebView::is_url_handled_internally(url)) {
+            auto text = url.serialize();
+            Writer writer { ToZgx::NewWindow };
+            writer.u64_(m_opener).str(text.bytes_as_string_view());
+            s_connection->send(writer);
+        }
+        close();
+    }
+
+    void close()
+    {
+        m_closing = true;
+        if (on_close)
+            on_close();
+    }
+
+    u64 m_opener { 0 };
+    bool m_submitting { false };
+    bool m_closing { false };
+    RefPtr<Core::Timer> m_wait;
+};
 
 // One of the app's web views.
 class View final : public WebView::HeadlessWebView {
@@ -438,6 +528,28 @@ private:
             writer.u64_(m_id).u8_(standard);
             s_connection->send(writer);
         };
+        // WebDriver finds the windows its page opens by their handles, so those stay Ladybird's, as they were.
+        if (!is_driven()) {
+            on_new_web_view = [this](auto, auto, WebView::CanonicalTraversable& traversable) -> String {
+                auto window = NewWindow::create(m_id, m_theme, m_viewport_size, traversable);
+                if (window.is_error())
+                    return {};
+                return adopt_child_web_view(window.release_value()).handle();
+            };
+        }
+    }
+
+    static bool is_driven() { return WebView::Application::browser_options().webdriver_browser_endpoint.has_value(); }
+
+    // A link the user opens in a new tab, with a middle click or Ctrl held.
+    virtual WebView::ViewImplementation* create_view_for_new_tab_or_window(WebView::IsPrivate is_private) override
+    {
+        if (is_driven())
+            return WebView::HeadlessWebView::create_view_for_new_tab_or_window(is_private);
+        auto window = NewWindow::create(m_id, m_theme, m_viewport_size);
+        if (window.is_error())
+            return nullptr;
+        return &adopt_child_web_view(window.release_value());
     }
 
     void send_snapshot(u64 request, Gfx::Bitmap const* bitmap)
