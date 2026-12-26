@@ -251,6 +251,9 @@ the tab's speaker and menu weren't seen.
       on a page tab, and the agent's, but not on a shell or file tab.
 - [ ] **The agent's page starts muted:** ask the agent to open a page with sound (a video); its
       tab shows a bright crossed speaker and nothing is heard. Not tried: it needs a real agent.
+- [ ] **The agent's page, quiet,** shows no speaker while its mute hasn't been touched, and its
+      right-click menu still has "Unmute page". Unmuted and muted again, it keeps the faint
+      crossed speaker, after a restart too.
 - [ ] **A restart** brings a muted tab back muted, and an unmuted agent's page back unmuted.
 
 ## The agent's browser

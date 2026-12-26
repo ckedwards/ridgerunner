@@ -2950,12 +2950,12 @@ impl Root {
                     icon.into_any_element()
                 }
             });
-            // A page's speaker, while it plays sound or is muted: a click
-            // on it mutes or unmutes it, and is its own, as the ×'s is.
-            let speaker = tab.sound(cx).and_then(|(muted, audible)| {
+            // A page's speaker, while it plays sound or is muted, other than
+            // as the agent's page starts: a click on it mutes or unmutes it,
+            // and is its own, as the ×'s is.
+            let speaker = tab.speaker(cx).map(|(muted, audible)| {
                 let (path, tip, color) = match (muted, audible) {
-                    (false, false) => return None,
-                    (false, true) => (
+                    (false, _) => (
                         "icons/volume-2.svg",
                         "Mute page",
                         if selected { t.text } else { t.muted },
@@ -2983,7 +2983,7 @@ impl Root {
                         this.toggle_mute(i, cx);
                     }))
                     .child(svg().path(path).size(px(14.)).text_color(color));
-                Some(tab_bar::own_press(button))
+                tab_bar::own_press(button)
             });
             let group = SharedString::from(format!("tab-{i}"));
             let item = tab_button(group.clone(), t, selected)

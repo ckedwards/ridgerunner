@@ -343,8 +343,8 @@ impl Root {
         });
         // Its size, zoom and mute as before a restart, from the tab kept for
         // it. A new one starts muted: the agent opens pages the user didn't
-        // pick, often out of sight, and can't hear them; its tab shows when
-        // it makes sound.
+        // pick, often out of sight, and can't hear them; its tab shows a
+        // speaker when it makes sound.
         let kept = (self.workspaces.iter())
             .flat_map(|ws| ws.runs.iter())
             .filter(|r| r.agent.session == session)
@@ -384,6 +384,7 @@ impl Root {
                     None => run.tabs.push(Tab::Agent {
                         url: "about:blank".into(),
                         kept: Default::default(),
+                        mute_set: false,
                         view: Some(page.clone()),
                         name: None,
                     }),

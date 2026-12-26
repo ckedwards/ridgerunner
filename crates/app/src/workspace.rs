@@ -621,9 +621,12 @@ pub enum Tab {
     /// while hidden, as WebDriver needs its window. Restored without a view,
     /// at `url` and with its size and zoom in `kept`, until it's shown or the
     /// agent next uses the browser, which starts its session.
+    /// It starts muted; `mute_set` is whether the user has muted or unmuted
+    /// it since.
     Agent {
         url: String,
         kept: Kept,
+        mute_set: bool,
         view: Option<Entity<PageView>>,
         name: Option<String>,
     },
@@ -670,11 +673,69 @@ impl Kept {
             size: self.forced.map(|(w, h)| [w, h]),
             agent: self.agent,
             muted: self.muted,
+            mute_set: false,
         }
     }
 }
 
 impl Tab {
+    /// The agent's page as it was kept, to load when shown or at the
+    /// agent's next call.
+    fn agent_page(page: SavedPage) -> Self {
+        Tab::Agent {
+            kept: Kept {
+                zoom: page.zoom,
+                forced: page.size.map(|[w, h]| (w, h)),
+                muted: page.muted,
+                ..Kept::default()
+            },
+            mute_set: page.mute_set,
+            url: page.url,
+            view: None,
+            name: None,
+        }
+    }
+
+    /// What's kept of it across a restart, besides its name.
+    fn saved(&self, cx: &App) -> SavedKind {
+        match self {
+            Tab::Terminal(t) => SavedKind::Shell(
+                (t.session.rsplit("/shell").next())
+                    .and_then(|n| n.parse().ok())
+                    .unwrap_or(1),
+            ),
+            Tab::File { path, .. } => SavedKind::File(path.clone()),
+            Tab::Scratch { n, .. } => SavedKind::Scratch(*n),
+            Tab::Page { view: Some(v), .. } => {
+                SavedKind::Page(Kept::of(v.read(cx)).saved(v.read(cx).url().into()))
+            }
+            Tab::Page { url, kept, .. } => SavedKind::Page(kept.saved(url.clone())),
+            Tab::Agent {
+                url,
+                kept,
+                mute_set,
+                view,
+                ..
+            } => {
+                let page = match view {
+                    // Its size, zoom and mute: WebDriver opens its address,
+                    // at the top, and the agent alone uses it.
+                    Some(v) => Kept {
+                        scrolled: None,
+                        agent: false,
+                        ..Kept::of(v.read(cx))
+                    }
+                    .saved(v.read(cx).url().into()),
+                    None => kept.saved(url.clone()),
+                };
+                SavedKind::Agent(SavedPage {
+                    mute_set: *mute_set,
+                    ..page
+                })
+            }
+        }
+    }
+
     /// A file with edits not saved, or a scratchpad with text.
     pub fn dirty(&self, cx: &App) -> bool {
         matches!(
@@ -722,8 +783,34 @@ impl Tab {
         }
     }
 
-    /// Mutes or unmutes a page's sound; a page not loaded yet loads so.
+    /// A page's sound, as [`Tab::sound`] has it, when its tab shows a
+    /// speaker for it.
+    pub fn speaker(&self, cx: &App) -> Option<(bool, bool)> {
+        let (muted, audible) = self.sound(cx)?;
+        self.shows_speaker(muted, audible)
+            .then_some((muted, audible))
+    }
+
+    /// Whether its tab shows a speaker: while the page plays sound, and
+    /// while it's muted, so it can be unmuted. The agent's page starts
+    /// muted, so quiet, it shows none until the user has changed its mute.
+    fn shows_speaker(&self, muted: bool, audible: bool) -> bool {
+        let as_it_started = matches!(
+            self,
+            Tab::Agent {
+                mute_set: false,
+                ..
+            }
+        );
+        audible || (muted && !as_it_started)
+    }
+
+    /// Mutes or unmutes a page's sound, as the user asks; a page not loaded
+    /// yet loads so.
     pub fn set_muted(&mut self, muted: bool, cx: &mut App) {
+        if let Tab::Agent { mute_set, .. } = self {
+            *mute_set = true;
+        }
         match self {
             Tab::Page { view: Some(v), .. } | Tab::Agent { view: Some(v), .. } => {
                 v.update(cx, |p, cx| p.set_muted(muted, cx))
@@ -986,17 +1073,7 @@ impl Workspace {
                             view: None,
                             name: None,
                         }),
-                        SavedKind::Agent(page) => run.tabs.push(Tab::Agent {
-                            kept: Kept {
-                                zoom: page.zoom,
-                                forced: page.size.map(|[w, h]| (w, h)),
-                                muted: page.muted,
-                                ..Kept::default()
-                            },
-                            url: page.url,
-                            view: None,
-                            name: None,
-                        }),
+                        SavedKind::Agent(page) => run.tabs.push(Tab::agent_page(page)),
                     }
                     if let (Some(name), Some(last)) = (name, run.tabs.last_mut()) {
                         last.rename(&name);
@@ -1762,30 +1839,7 @@ impl Run {
             agent: self.kind,
             tabs: (self.tabs.iter())
                 .map(|t| {
-                    let tab = match t {
-                        Tab::Terminal(t) => SavedKind::Shell(
-                            (t.session.rsplit("/shell").next())
-                                .and_then(|n| n.parse().ok())
-                                .unwrap_or(1),
-                        ),
-                        Tab::File { path, .. } => SavedKind::File(path.clone()),
-                        Tab::Scratch { n, .. } => SavedKind::Scratch(*n),
-                        Tab::Page { view: Some(v), .. } => {
-                            SavedKind::Page(Kept::of(v.read(cx)).saved(v.read(cx).url().into()))
-                        }
-                        Tab::Page { url, kept, .. } => SavedKind::Page(kept.saved(url.clone())),
-                        // Its size, zoom and mute: WebDriver opens its
-                        // address, at the top, and the agent alone uses it.
-                        Tab::Agent { view: Some(v), .. } => SavedKind::Agent(
-                            Kept {
-                                scrolled: None,
-                                agent: false,
-                                ..Kept::of(v.read(cx))
-                            }
-                            .saved(v.read(cx).url().into()),
-                        ),
-                        Tab::Agent { url, kept, .. } => SavedKind::Agent(kept.saved(url.clone())),
-                    };
+                    let tab = t.saved(cx);
                     let name = t.name().map(str::to_string);
                     SavedTab { tab, name }
                 })
@@ -1980,6 +2034,7 @@ mod tests {
                 muted: true,
                 ..Kept::default()
             },
+            mute_set: false,
             view: None,
             name: None,
         };
@@ -1998,6 +2053,60 @@ mod tests {
             unreachable!()
         };
         assert!(!kept.muted, "kept for when it loads");
+    }
+
+    /// The agent's page starts muted, which its tab says nothing of while
+    /// it's quiet; once the user changes its mute, it's as any page, after
+    /// a restart too.
+    #[gpui::test]
+    fn the_agents_page_shows_its_speaker_for_sound_or_a_mute_the_user_set(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let restarted = |tab: &Tab, cx: &App| {
+            let json = serde_json::to_string(&tab.saved(cx)).unwrap();
+            match serde_json::from_str(&json).unwrap() {
+                SavedKind::Agent(page) => Tab::agent_page(page),
+                other => panic!("{other:?}"),
+            }
+        };
+        cx.update(|cx| {
+            let mut tab = Tab::agent_page(SavedPage {
+                muted: true,
+                ..SavedPage::at("about:blank")
+            });
+            for _ in 0..2 {
+                assert_eq!(tab.sound(cx), Some((true, false)), "the menu can unmute");
+                assert_eq!(tab.speaker(cx), None);
+                assert!(tab.shows_speaker(true, true));
+                tab = restarted(&tab, cx);
+            }
+            tab.set_muted(false, cx);
+            assert_eq!(tab.speaker(cx), None);
+            assert!(tab.shows_speaker(false, true));
+            tab = restarted(&tab, cx);
+            tab.set_muted(true, cx);
+            for _ in 0..2 {
+                assert_eq!(tab.speaker(cx), Some((true, false)));
+                tab = restarted(&tab, cx);
+            }
+        });
+    }
+
+    #[gpui::test]
+    fn the_users_page_shows_its_speaker_while_it_plays_or_is_muted(cx: &mut gpui::TestAppContext) {
+        let mut tab = Tab::Page {
+            url: "about:blank".into(),
+            kept: Kept::default(),
+            view: None,
+            name: None,
+        };
+        cx.update(|cx| {
+            assert_eq!(tab.speaker(cx), None);
+            assert!(tab.shows_speaker(false, true));
+            tab.set_muted(true, cx);
+            assert_eq!(tab.speaker(cx), Some((true, false)));
+            assert!(tab.shows_speaker(true, true));
+        });
     }
 
     #[test]
