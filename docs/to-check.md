@@ -191,6 +191,24 @@ Tested with a hack that typed and saved for the test, so the keys themselves are
 - [ ] **A picture on a remote host or in a container** shows, and follows the file as an agent
       changes it.
 
+PDFs, seen in the dev build on Linux on 2026-12-26, with scripts run in the viewer standing in
+for clicks and keys: one in the worktree shows in the files tab and one outside it in a file tab;
+one changed on disk shows again on the same page, zoom and place, after a half-written version
+too; the viewer dropped and made again opens where it was; one over 32 MiB says so; Ctrl+S,
+Ctrl+P and Ctrl+O do nothing in the viewer, and Ctrl+F opens its find.
+
+- [ ] **Ctrl+click on a PDF's path** in a terminal opens it, in the files tab from the worktree
+      and in a file tab from elsewhere.
+- [ ] **The viewer's own controls:** pages, zoom, find, thumbnails and outline, by mouse and by
+      keyboard, and selecting and copying text.
+- [ ] **A web link in a PDF** opens a page tab. It didn't on 2026-12-26: the browser host never
+      says that a link asked for a new window, on any page. The fix is on its own branch,
+      `fix/links-open-new-tab`.
+- [ ] **Light theme:** the viewer's toolbar turns light with the app.
+- [ ] **A PDF on a remote host or in a container** shows, and follows the file.
+- [ ] **"Save as…"** isn't in the menu of a file tab showing an image or a PDF, and its keys do
+      nothing there: neither has text to save.
+
 ## Browser pages and pull requests
 
 Tested against a page served on this machine, with `gh`'s answer faked and a test trigger in

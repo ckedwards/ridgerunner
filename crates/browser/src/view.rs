@@ -254,6 +254,8 @@ pub struct PageView {
     audible: bool,
     /// Waiting for the page's next load to finish.
     loads: Vec<oneshot::Sender<()>>,
+    /// Run in each page it loads, before it's shown.
+    at_load: Option<&'static str>,
     /// Where it's scrolled to, in CSS pixels, as last asked; and where to
     /// scroll it once it loads, as it was left before a restart.
     scrolled: (f64, f64),
@@ -495,6 +497,7 @@ impl PageView {
             muted: false,
             audible: false,
             loads: Vec::new(),
+            at_load: None,
             scrolled: (0., 0.),
             scroll_to: None,
             scroll_check: None,
@@ -771,6 +774,12 @@ impl PageView {
         let (tx, rx) = oneshot::channel();
         self.loads.push(tx);
         rx
+    }
+
+    /// Runs `script` in each page it loads from now on, once loaded and,
+    /// while covered, before it's shown.
+    pub fn at_load(&mut self, script: &'static str) {
+        self.at_load = Some(script);
     }
 
     /// A left click at `(x, y)` in the page's device pixels, as the mouse
@@ -1071,6 +1080,9 @@ impl PageView {
                 }
                 if self.agent_may_use {
                     self.run_script(CONSOLE_HOOK);
+                }
+                if let Some(script) = self.at_load {
+                    self.run_script(script);
                 }
                 // A new page starts at the top, or where it was left, as
                 // near as it now goes: a covered one is shown once there.

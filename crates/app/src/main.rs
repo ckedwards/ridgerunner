@@ -23,6 +23,7 @@ mod memory;
 mod menu;
 mod new_file;
 mod page_tab;
+mod pdf;
 mod shortcuts;
 mod split;
 mod state;

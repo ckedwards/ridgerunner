@@ -200,8 +200,8 @@ pub fn read_file(path: &str) -> Result<proto::FileText> {
     })
 }
 
-/// The file at `path`'s bytes, to show it as an image; none if they still
-/// have digest `unless`, so an image already shown isn't sent again each
+/// The file at `path`'s bytes, to show it as an image or a PDF; none if they
+/// still have digest `unless`, so one already shown isn't sent again each
 /// time something in its worktree changes. Up to 32 MiB, GPUI's own limit
 /// for an image from the web, well inside a frame.
 pub fn read_bytes(path: &str, unless: Option<u64>) -> Result<proto::FileBytes> {

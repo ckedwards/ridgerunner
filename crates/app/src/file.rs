@@ -2,7 +2,8 @@
 //! spike chose it. Markdown opens rendered, as a page in the browser
 //! (`markdown.rs`), with its source a click away. An image opens as a
 //! picture, drawn by GPUI from its bytes, and an SVG as a picture of its
-//! buffer, with its source a click away too.
+//! buffer, with its source a click away too. A PDF opens in the browser's
+//! viewer (`pdf.rs`), from a copy of it here.
 //!
 //! Agents edit the same files, so the file is followed on disk. A buffer
 //! without edits takes each change as it comes, as edits from a line diff.
@@ -69,7 +70,10 @@ pub struct FileView {
     /// Where it was scrolled as it was let go, put back once it's decoded
     /// again, when it's as large as it was.
     picture_offset: Option<gpui::Point<gpui::Pixels>>,
-    /// The rendered markdown, while shown, and the engine it is a page in.
+    /// A PDF's, shown as a document.
+    pdf: Option<Pdf>,
+    /// The rendered markdown or the PDF's viewer, while shown, and the
+    /// engine it is a page in.
     page: Option<Entity<PageView>>,
     /// Where the rendered page was scrolled when it was last dropped.
     page_scroll: PageScroll,
@@ -163,6 +167,20 @@ impl Picture {
             self.image.clone().release_asset(cx);
         }
     }
+}
+
+/// A PDF to show: its copy on this machine, which the viewer loads.
+#[derive(Default)]
+struct Pdf {
+    /// The copy, once written, and the digest of the file it's of, known
+    /// from when it's read.
+    copy: Option<crate::pdf::Copy>,
+    digest: Option<u64>,
+    /// Writes a copy and shows it.
+    copying: Option<gpui::Task<()>>,
+    /// Where the viewer was when last asked, for the next copy, or the next
+    /// page made, to open at.
+    place: Option<String>,
 }
 
 /// Where the editor draws, from the top left of its area, measured as it's
@@ -262,6 +280,7 @@ impl FileView {
     ) -> Self {
         let language = language_for(&path);
         let format = image_format(&path);
+        let pdf = crate::pdf::is_pdf(&path).then(Pdf::default);
         let editor = cx.new(|cx| {
             EditorState::new(window, cx)
                 .language(language)
@@ -287,6 +306,8 @@ impl FileView {
         // Typed just before quitting: kept too.
         let quit = cx.on_app_quit(|this: &mut Self, cx| {
             this.keep_now(cx);
+            // Its copy goes with it.
+            this.pdf = None;
             async {}
         });
         // Its scrolling moves the pinned lines.
@@ -316,6 +337,7 @@ impl FileView {
             actual_size: false,
             picture_scroll: ScrollHandle::new(),
             picture_offset: None,
+            pdf,
             page: None,
             page_scroll: PageScroll::default(),
             engine,
@@ -396,8 +418,10 @@ impl FileView {
     }
 
     pub fn focus(&self, cx: &App) -> FocusHandle {
-        match (&self.page, self.rendered) {
-            (Some(page), Some(true)) => page.read(cx).focus_handle(cx),
+        match &self.page {
+            Some(page) if self.rendered == Some(true) || self.pdf.is_some() => {
+                page.read(cx).focus_handle(cx)
+            }
             _ => self.editor.read(cx).focus_handle(cx),
         }
     }
@@ -418,6 +442,9 @@ impl FileView {
     /// asked of it as it goes, so the wheel's last moment counts too.
     pub fn discard_page(&mut self, cx: &mut Context<Self>) {
         self._page_events = None;
+        if self.pdf.is_some() {
+            return self.discard_viewer(cx);
+        }
         if let Some(page) = self.page.take() {
             let (known, asked) = page.update(cx, |p, cx| {
                 p.set_on_screen(false, cx);
@@ -447,6 +474,62 @@ impl FileView {
             }
             p.release(cx);
         }
+    }
+
+    /// Drops the PDF's viewer, which is made again from its copy when next
+    /// shown, where this one was: kept until it answers, for a moment at
+    /// most.
+    fn discard_viewer(&mut self, cx: &mut Context<Self>) {
+        let Some(page) = self.page.take() else { return };
+        page.update(cx, |p, cx| p.set_on_screen(false, cx));
+        cx.spawn(async move |this, cx| {
+            let place = ask_place(&page, cx).await;
+            drop(page);
+            let _ = this.update(cx, |v, _| {
+                // One made since is somewhere of its own.
+                if let Some(pdf) = v.pdf.as_mut().filter(|_| v.page.is_none()) {
+                    pdf.place = place.or(pdf.place.take());
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// The PDF in the browser's viewer, made if it isn't, once its copy is
+    /// written.
+    fn viewer(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<Entity<PageView>> {
+        if self.page.is_none() {
+            let pdf = self.pdf.as_ref()?;
+            let url = pdf.copy.as_ref()?.url(pdf.place.as_deref());
+            self.open_page(url, None, Some(crate::pdf::FIT), window, cx);
+        }
+        self.page.clone()
+    }
+
+    /// Makes the page at `url`, shown in the theme's background until it
+    /// has loaded, is scrolled to `at` and has run `at_load`.
+    fn open_page(
+        &mut self,
+        url: String,
+        at: Option<(f64, f64)>,
+        at_load: Option<&'static str>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let page = cx.new(|cx| {
+            let mut page = PageView::new(&self.engine, url, window, cx);
+            page.cover_until_loaded(at, cx);
+            if let Some(script) = at_load {
+                page.at_load(script);
+            }
+            page
+        });
+        self._page_events = Some(cx.subscribe(&page, |_, _, event, cx| {
+            if let PageEvent::NewWindow(url) = event {
+                cx.emit(OpenLink(url.clone()));
+            }
+        }));
+        self.page = Some(page);
     }
 
     /// Shows `picture` in place of the one shown, letting that one's
@@ -563,20 +646,9 @@ impl FileView {
             });
             match written {
                 Ok(url) => {
-                    // Shown in the theme's background until it has loaded
-                    // and is scrolled where the one before it was.
+                    // Opened where the one before it was scrolled.
                     let at = self.page_scroll.made();
-                    let page = cx.new(|cx| {
-                        let mut page = PageView::new(&self.engine, url, window, cx);
-                        page.cover_until_loaded(Some(at), cx);
-                        page
-                    });
-                    self._page_events = Some(cx.subscribe(&page, |_, _, event, cx| {
-                        if let PageEvent::NewWindow(url) = event {
-                            cx.emit(OpenLink(url.clone()));
-                        }
-                    }));
-                    self.page = Some(page);
+                    self.open_page(url, Some(at), None, window, cx);
                 }
                 Err(e) => self.message = Some(format!("Can't show it rendered: {e}")),
             }
@@ -602,12 +674,15 @@ impl FileView {
         });
     }
 
-    /// Restyles the rendered page in the theme now in use, in place.
+    /// Restyles the rendered page in the theme now in use, in place. A
+    /// PDF's viewer follows light and dark by itself.
     fn retheme(&mut self, cx: &mut Context<Self>) {
         // Highlighted again in the new colors.
         self.sticky.clear();
         self.follow_scroll(cx);
-        let Some(page) = &self.page else { return };
+        let Some(page) = self.page.as_ref().filter(|_| self.pdf.is_none()) else {
+            return;
+        };
         let css = Theme::get(cx).page_css();
         page.read(cx)
             .run_script(&crate::markdown::theme_script(&css));
@@ -828,6 +903,13 @@ impl FileView {
             }
             return out;
         }
+        if let Some(pdf) = &self.pdf {
+            out.push_str(", a PDF shown as a document");
+            if let Some(copy) = &pdf.copy {
+                out.push_str(&format!(" of {}", human_bytes(copy.size)));
+            }
+            return out;
+        }
         if self.rendered == Some(true) {
             out.push_str(", shown as rendered markdown");
             return out;
@@ -905,6 +987,15 @@ impl FileView {
             });
             return;
         }
+        if let Some(pdf) = &self.pdf {
+            let unless = pdf.digest;
+            self.host.update(cx, |h, _| {
+                h.read_bytes(self.path.clone(), unless, move |result, cx| {
+                    let _ = view.update(cx, |v, cx| v.pdf_loaded(result, cx));
+                })
+            });
+            return;
+        }
         self.host.update(cx, |h, _| {
             h.read_file(self.path.clone(), move |result, cx| {
                 let _ = view.update(cx, |v, cx| v.loaded(result, cx));
@@ -968,6 +1059,68 @@ impl FileView {
             }
         }
         cx.notify();
+    }
+
+    /// A PDF's bytes, read: copied here for the viewer, unless unchanged,
+    /// and shown in place of the copy before it, where that one was.
+    fn pdf_loaded(&mut self, result: Result<proto::FileBytes, String>, cx: &mut Context<Self>) {
+        let Some(pdf) = &mut self.pdf else { return };
+        cx.notify();
+        let proto::FileBytes { digest, bytes } = match result {
+            Ok(read) => read,
+            Err(e) => {
+                self.error = Some(e);
+                return;
+            }
+        };
+        self.error = None;
+        let Some(bytes) = bytes.filter(|_| pdf.digest != Some(digest)) else {
+            return;
+        };
+        pdf.digest = Some(digest);
+        let path = self.path.clone();
+        let written =
+            (cx.background_executor()).spawn(async move { crate::pdf::Copy::write(&path, &bytes) });
+        pdf.copying = Some(cx.spawn(async move |this, cx| {
+            let written = written.await;
+            let page = this.read_with(cx, |v, _| v.page.clone()).ok().flatten();
+            let place = match &page {
+                Some(page) => ask_place(page, cx).await,
+                None => None,
+            };
+            drop(page);
+            let _ = this.update(cx, |v, cx| v.pdf_copied(written, place, cx));
+        }));
+    }
+
+    /// The PDF's new copy, written: shown, at `place` if the viewer said
+    /// where it is.
+    fn pdf_copied(
+        &mut self,
+        written: std::io::Result<crate::pdf::Copy>,
+        place: Option<String>,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(pdf) = &mut self.pdf else { return };
+        cx.notify();
+        match written {
+            Ok(copy) => {
+                pdf.place = place.or(pdf.place.take());
+                if let Some(page) = &self.page {
+                    let url = copy.url(pdf.place.as_deref());
+                    page.update(cx, |p, cx| {
+                        p.cover_until_loaded(None, cx);
+                        p.load(&url);
+                    });
+                }
+                pdf.copy = Some(copy);
+            }
+            Err(e) => {
+                // Read again with the next change.
+                pdf.digest = None;
+                self.error = Some(format!("Can't copy it here to show it: {e}"));
+            }
+        }
     }
 
     /// Puts `text` in the buffer, whole the first time, after that as edits,
@@ -1106,6 +1259,7 @@ impl FileView {
                 .update(cx, |e, cx| e.set_highlighter(language, cx));
         }
         self.format = image_format(&path);
+        self.pdf = None;
         self.rendered = (language == "markdown" || self.format == Some(gpui::ImageFormat::Svg))
             .then_some(false);
         self.page = None;
@@ -1226,6 +1380,16 @@ impl PageScroll {
     }
 }
 
+/// Where the PDF's viewer in `page` is, if it answers within a second.
+async fn ask_place(page: &Entity<PageView>, cx: &mut gpui::AsyncApp) -> Option<String> {
+    let answer = page.update(cx, |p, _| p.evaluate(crate::pdf::PLACE));
+    let timer = cx.background_executor().timer(Duration::from_secs(1));
+    match select(answer, timer).await {
+        Either::Left((Ok(Ok(at)), _)) => crate::pdf::place(&at),
+        _ => None,
+    }
+}
+
 impl Focusable for FileView {
     fn focus_handle(&self, cx: &App) -> FocusHandle {
         self.focus(cx)
@@ -1235,6 +1399,7 @@ impl Focusable for FileView {
 impl Render for FileView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let page = match (self.rendered, &self.diff, self.format) {
+            _ if self.pdf.is_some() => self.viewer(window, cx),
             (Some(true), None, None) => self.page(window, cx),
             _ => None,
         };
@@ -1398,9 +1563,11 @@ impl Render for FileView {
             }
             (None, _) if picture.is_some() => picture.unwrap(),
             // The page's own background, before its view first draws.
-            (None, Some(true)) => (div().flex_1().min_h_0().bg(t.bg))
-                .children(page)
-                .into_any_element(),
+            (None, rendered) if rendered == Some(true) || self.pdf.is_some() => {
+                (div().flex_1().min_h_0().bg(t.bg))
+                    .children(page)
+                    .into_any_element()
+            }
             _ => div()
                 .relative()
                 .flex_1()
@@ -1567,6 +1734,13 @@ fn apply_change(
     };
     state.set_selected_range(map(selection.start)..map(selection.end), cx);
     state.set_scroll_offset(scroll, cx);
+}
+
+/// Whether the file at `path` is one whose text can be saved as another
+/// file: an image or a PDF has none, and would be saved empty.
+pub fn has_text(path: &str) -> bool {
+    let image = image_format(path).is_some_and(|f| f != gpui::ImageFormat::Svg);
+    !image && !crate::pdf::is_pdf(path)
 }
 
 /// An image's format, from its name's extension: those GPUI draws.
@@ -1831,6 +2005,8 @@ mod tests {
         assert_eq!(image_format("/w/a.jpeg"), Some(Jpeg));
         assert_eq!(image_format("/w/png"), None);
         assert_eq!(image_format("/w/main.rs"), None);
+        assert!(!has_text("/w/shot.PNG") && !has_text("/w/report.pdf"));
+        assert!(has_text("/w/logo.svg") && has_text("/w/main.rs") && has_text(""));
         assert_eq!(human_bytes(512), "512 B");
         assert_eq!(human_bytes(250_000), "244 KB");
         assert_eq!(human_bytes(3 << 20), "3.0 MB");

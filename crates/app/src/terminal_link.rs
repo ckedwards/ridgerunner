@@ -101,8 +101,8 @@ impl RunPaths {
         }
     }
 
-    /// Where the file the host found at `path` opens. An image shows in its
-    /// file tab, from bytes `ridged` reads, on any host. An HTML page outside
+    /// Where the file the host found at `path` opens. An image or a PDF shows
+    /// in its file tab, from bytes `ridged` reads, on any host. An HTML page outside
     /// the worktree shows only where the browser can load it, on this
     /// machine; elsewhere it opens as its source.
     pub fn opening(&self, path: &str, line: Option<u32>, column: Option<u32>) -> Opening {
@@ -329,6 +329,23 @@ mod tests {
             assert_eq!(
                 p.opening("/tmp/logo.svg", None, None),
                 other_file("/tmp/logo.svg")
+            );
+        }
+    }
+
+    /// Shown in its file tab, from a copy of the bytes `ridged` reads, a PDF
+    /// is no page tab's, though this machine's browser could load it.
+    #[test]
+    fn a_pdf_opens_in_its_file_tab_on_any_host() {
+        for local in [true, false] {
+            let p = place(local);
+            assert_eq!(
+                p.opening("/srv/app/docs/spec.pdf", None, None),
+                run_file("docs/spec.pdf")
+            );
+            assert_eq!(
+                p.opening("/tmp/Report.PDF", None, None),
+                other_file("/tmp/Report.PDF")
             );
         }
     }

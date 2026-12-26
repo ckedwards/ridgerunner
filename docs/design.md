@@ -21,6 +21,7 @@ one window.
 - **Code viewer and editor:** folder explorer, syntax highlighting, a clear view of what
   changed, and modest editing by 1.0.
 - **Markdown that looks right:** GitHub-flavored markdown, tables, task lists, mermaid, live reload.
+- **PDFs as documents:** a PDF opens in its file tab, from any host, in the browser's own viewer.
 - **The pull request in the app:** each run's pushed code, reviewed on GitHub's own page
   in a browser tab.
 - **Workspaces and runs:** a workspace opens a folder, on this machine or an SSH host, a
@@ -1240,6 +1241,7 @@ terminal does:
   - **Any other file** opens in a file tab of its own, as a full path. It isn't followed on disk
     yet: `ridged` watches worktrees, and a folder such as `~` is too big to watch that way.
   - **An image** opens as any file does, and shows as a picture in its file tab, on any host.
+  - **A PDF** does too, as a document in the browser's viewer.
   - **An HTML page** outside the worktree opens in a page tab, for workspaces on this machine;
     on a remote host or in a container it opens as its source.
   - **A web address** opens in a page tab of the run.
@@ -1598,6 +1600,21 @@ Editing is required for 1.0. The viewer came first and editing is layered on it.
     doesn't send the picture again. Up to 32 MiB.
   - **A hidden tab lets its decoded picture go,** decoded again when shown, scrolled where it
     was.
+- **PDFs:** a PDF opens as a document in its file tab, in pdf.js, the viewer Ladybird bundles
+  (Apache-2.0), with its toolbar: pages, thumbnails and outline, find and zoom. The toolbar is
+  light or dark with the app; the document keeps its own colors.
+  - **From a copy:** `ridged` reads the file's bytes, as it does an image's, and the app writes
+    them to a file in its cache folder that only the user can read, which the viewer loads. So a
+    remote host or a container shows it as this machine does. The copy goes when the tab closes,
+    or at the next launch if the app was killed. Up to 32 MiB.
+  - **Live:** it follows a file of the worktree on disk, as an image does, and loads again on
+    the same page, at the same zoom and place.
+  - **To read only:** the viewer's tools for editing, Print, Save and Open are left out, with
+    their keys. It works on a copy, so an edit saved there would never reach the file.
+  - **Links:** one within the document moves in it; a web link opens a page tab in the run.
+  - **A hidden tab drops its viewer,** made again when shown, where it was.
+  - **A PDF on the web,** or one the agent opens in its page, shows in that page in the same
+    viewer, as Ladybird has it, with every tool.
 
 - **In for 1.0:** typing, undo and redo, find and replace, indentation, save, and syntax
   highlighting while editing.
@@ -2199,6 +2216,7 @@ one 908-byte version from January 2021, a library only, with no command and no r
 | 2026-12-24 | A run's agent starts with Claude Code's agent view off, so it can't be moved out of its pane into Claude Code's background sessions, by ← in an empty prompt or `/background`. The user's decision, after it happened to two runs by accident: "the view works against what Ridgerunner does". How, proposed by the agent: `CLAUDE_CODE_DISABLE_AGENT_VIEW=1` exported by the agent's command just before it becomes `claude`, after the command has looked for a session moved there earlier, as Claude Code refuses `claude agents` and `claude stop` with the view off. Only the run's agent and what it starts get it; the user's settings and their own `claude` keep the view. Not the `disableAgentView` setting or the variable in the `env` of the app's `--settings`, though both worked in 2.1.337: Claude Code's help says the setting is typically set in managed settings, and the environment is read whatever the settings say. `ridged` still follows a session moved to the background, for agents started before this and a Claude Code without the switch. Copilot 1.0.129 has no such view or switch |
 | 2026-12-24 | A turn the user stops, which Copilot reports with no hook and Claude Code might not, is read from the end of the agent's own record, after the user types into its terminal while the run needs them or is working: a stop there means done, and a permission answered in Copilot's means working. Hooks still come first: only what's written since the last one reported counts. Rejected: any typing clearing needs you, as moving through a question's options would too; and leaving the state until the next prompt. The user's decision, after a run stayed on "Needs you" |
 | 2026-12-26 | The agent's page shows its crossed speaker only while it makes sound, or once the user has changed its mute; the user's decision, what they meant for #76. Its right-click menu has Unmute page either way, and whether the user has changed the mute is kept with the layout |
+| 2026-12-26 | A PDF opens as a document in its file tab, on any host, in Ladybird's bundled pdf.js, from a copy the app writes in its cache folder of the bytes `ridged` reads; it reloads where it was as the file changes. The viewer's editing tools, Print and Save are left out there, as they'd work on the copy. Rejected: a page tab, which could show only this machine's files. The user's decision, approving the proposal; leaving out the viewer's Open too is the implementation's |
 
 ## References
 
