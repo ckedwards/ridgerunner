@@ -28,6 +28,7 @@
 #include <LibWebCommon/Page/InputEvent.h>
 #include <LibWebCommon/WebView/Utilities.h>
 #include <LibWebView/Application.h>
+#include <LibWebView/CanonicalBrowsingContext.h>
 #include <LibWebView/CanonicalTraversable.h>
 #include <LibWebView/HeadlessWebView.h>
 #include <LibWebView/NavigationLoader.h>
@@ -147,6 +148,16 @@ static Optional<u64> buffer_identity(Gfx::SharedImageBuffer const& buffer)
 
 // How long a window a page opened waits for an address before it closes.
 static constexpr auto NEW_WINDOW_WAIT = AK::Duration::from_seconds(30);
+// How long before the app is told it has none, which it is as long as a script only writes in it. Told late rather than
+// wrongly: many scripts write "Loading" and then load a page.
+static constexpr auto NEW_WINDOW_UNSHOWN = AK::Duration::from_seconds(3);
+
+// Whether a window was asked for as a pop-up, by its size or `popup`, with its opener in reach, as sign-ins that report
+// back to the page do. In a tab of its own it can't. A plain new tab often keeps its opener too, but seldom uses it.
+enum class Popup : bool {
+    No,
+    Yes,
+};
 
 // A window a page opened, which the app shows as a tab of its own, by its address. Ladybird makes the window before the
 // page says what to load in it, so it waits here, unseen and muted, for its first address, tells the app that
@@ -154,24 +165,31 @@ static constexpr auto NEW_WINDOW_WAIT = AK::Duration::from_seconds(30);
 class NewWindow final : public WebView::HeadlessWebView {
 public:
     // `traversable` is what the page opened; none for a link the user opens in a new tab, which Ladybird then loads here.
-    static ErrorOr<NonnullOwnPtr<NewWindow>> create(u64 opener, Core::AnonymousBuffer theme, Web::DevicePixelSize size, Optional<WebView::CanonicalTraversable&> traversable = {})
+    static ErrorOr<NonnullOwnPtr<NewWindow>> create(u64 opener, Core::AnonymousBuffer theme, Web::DevicePixelSize size, Popup popup = Popup::No, Optional<WebView::CanonicalTraversable&> traversable = {})
     {
-        auto window = adopt_own(*new NewWindow(opener, move(theme), size));
+        auto window = adopt_own(*new NewWindow(opener, move(theme), size, popup));
         TRY(window->initialize_tab(Web::HTML::VisibilityState::Hidden, traversable));
         window->set_page_mute_state(Web::HTML::MuteState::Muted);
         return window;
     }
 
 private:
-    NewWindow(u64 opener, Core::AnonymousBuffer theme, Web::DevicePixelSize size)
+    NewWindow(u64 opener, Core::AnonymousBuffer theme, Web::DevicePixelSize size, Popup popup)
         : WebView::HeadlessWebView(move(theme), size)
         , m_opener(opener)
+        , m_popup(popup)
     {
         // A load starts as its request does, and closing takes the request back, so the tab's is the only one.
         add_navigation_listener({
             .on_load_start = [this](URL::URL const& url) { load_started(url); },
             .on_load_finish = [this](URL::URL const& url) { load_finished(url); },
         });
+        m_unshown = Core::Timer::create_single_shot(NEW_WINDOW_UNSHOWN, [this] {
+            Writer writer { ToZgx::WindowUnshown };
+            writer.u64_(m_opener);
+            s_connection->send(writer);
+        });
+        m_unshown->start();
         m_wait = Core::Timer::create_single_shot(NEW_WINDOW_WAIT, [this] { close(); });
         m_wait->start();
     }
@@ -181,6 +199,7 @@ private:
         // The blank page a window starts with, and a script run in it: its address is still to come.
         if (url.scheme().is_one_of("about"sv, "javascript"sv))
             return;
+        m_unshown->stop();
         // A form's submission can't be sent again from its address, so it goes through here, and the app shows the page
         // it leads to.
         if (auto navigation = traversable().uncommitted_navigation()) {
@@ -213,7 +232,7 @@ private:
         if (WebView::is_url_handled_internally(url)) {
             auto text = url.serialize();
             Writer writer { ToZgx::NewWindow };
-            writer.u64_(m_opener).str(text.bytes_as_string_view());
+            writer.u64_(m_opener).str(text.bytes_as_string_view()).u8_(m_popup == Popup::Yes ? 1 : 0);
             s_connection->send(writer);
         }
         close();
@@ -227,8 +246,10 @@ private:
     }
 
     u64 m_opener { 0 };
+    Popup m_popup { Popup::No };
     bool m_submitting { false };
     bool m_closing { false };
+    RefPtr<Core::Timer> m_unshown;
     RefPtr<Core::Timer> m_wait;
 };
 
@@ -530,8 +551,10 @@ private:
         };
         // WebDriver finds the windows its page opens by their handles, so those stay Ladybird's, as they were.
         if (!is_driven()) {
-            on_new_web_view = [this](auto, auto, WebView::CanonicalTraversable& traversable) -> String {
-                auto window = NewWindow::create(m_id, m_theme, m_viewport_size, traversable);
+            on_new_web_view = [this](auto, Web::HTML::WebViewHints const& hints, WebView::CanonicalTraversable& traversable) -> String {
+                auto has_opener = traversable.active_browsing_context().opener_browsing_context() != nullptr;
+                auto popup = hints.popup && has_opener ? Popup::Yes : Popup::No;
+                auto window = NewWindow::create(m_id, m_theme, m_viewport_size, popup, traversable);
                 if (window.is_error())
                     return {};
                 return adopt_child_web_view(window.release_value()).handle();

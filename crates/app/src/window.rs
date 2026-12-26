@@ -822,9 +822,12 @@ impl Root {
             }
             let subscription = cx.subscribe(&page, move |root, _, event: &PageEvent, cx| {
                 match event {
-                    PageEvent::Title | PageEvent::Changed => {}
+                    // The page's own bar says a window can't be shown.
+                    PageEvent::Title | PageEvent::Changed | PageEvent::WindowUnshown => {}
                     // A link that asks for a new window: another tab in the run.
-                    PageEvent::NewWindow(url) => root.open_page(ws, run, url.clone(), cx),
+                    PageEvent::NewWindow { url, popup } => {
+                        root.open_window(ws, run, url.clone(), *popup, cx)
+                    }
                 }
                 cx.notify();
             });
@@ -857,26 +860,36 @@ impl Root {
     /// A tab, its bar over it, for each page and agent page that hasn't one,
     /// and none for a page gone.
     fn make_page_tabs(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let views: Vec<(Entity<PageView>, bool)> = (self.workspaces.iter())
+        let views: Vec<(Entity<PageView>, bool, bool)> = (self.workspaces.iter())
             .flat_map(|ws| ws.runs.iter())
             .flat_map(|r| r.tabs.iter())
             .filter_map(|t| match t {
-                Tab::Page { view: Some(v), .. } => Some((v.clone(), false)),
-                Tab::Agent { view: Some(v), .. } => Some((v.clone(), true)),
+                Tab::Page {
+                    view: Some(v),
+                    popup,
+                    ..
+                } => Some((v.clone(), false, *popup)),
+                Tab::Agent { view: Some(v), .. } => Some((v.clone(), true, false)),
                 _ => None,
             })
             .collect();
         self.page_tabs
-            .retain(|id, _| views.iter().any(|(v, _)| v.entity_id() == *id));
-        for (view, agents) in views {
+            .retain(|id, _| views.iter().any(|(v, ..)| v.entity_id() == *id));
+        for (view, agents, popup) in views {
             self.page_tabs.entry(view.entity_id()).or_insert_with(|| {
-                cx.new(|cx| crate::page_tab::PageTab::new(view.clone(), agents, window, cx))
+                cx.new(|cx| crate::page_tab::PageTab::new(view.clone(), agents, popup, window, cx))
             });
         }
     }
 
     /// Shows a page in a run's tab.
     fn open_page(&mut self, ws: u64, run: u32, url: String, cx: &mut Context<Self>) {
+        self.open_window(ws, run, url, false, cx)
+    }
+
+    /// Shows a page in a run's tab, one that a page opened as a pop-up if
+    /// `popup`, which its bar then says.
+    fn open_window(&mut self, ws: u64, run: u32, url: String, popup: bool, cx: &mut Context<Self>) {
         let Some(workspace) = self.workspace_by_id(ws) else {
             return;
         };
@@ -884,7 +897,7 @@ impl Root {
             return;
         };
         workspace.active_run = index;
-        workspace.open_page(url, cx);
+        workspace.open_page(url, popup, cx);
         self.refocus = true;
         self.save(cx);
         cx.notify();

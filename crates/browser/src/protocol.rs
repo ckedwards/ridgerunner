@@ -159,9 +159,17 @@ pub(crate) enum FromHost {
         view: u64,
         cursor: u8,
     },
+    /// The page opened a window, which is given its address here; `popup`
+    /// if it was a pop-up that could talk to the page.
     NewWindow {
         view: u64,
         url: String,
+        popup: bool,
+    },
+    /// The page opened a window that has no address to show it by. It can
+    /// still be given one, told by `NewWindow`.
+    WindowUnshown {
+        view: u64,
     },
     /// WebContent ended: 0 crashed, 1 out of memory, 2 killed.
     Crashed {
@@ -271,6 +279,7 @@ impl FromHost {
             | History { view, .. }
             | Cursor { view, .. }
             | NewWindow { view, .. }
+            | WindowUnshown { view }
             | Crashed { view, .. }
             | Favicon { view, .. }
             | PasskeyChoice { view, .. }
@@ -395,7 +404,9 @@ pub(crate) fn parse(kind: u8, fields: &[u8]) -> Option<FromHost> {
         110 => FromHost::NewWindow {
             view,
             url: f.str()?,
+            popup: f.u8()? != 0,
         },
+        128 => FromHost::WindowUnshown { view },
         111 => FromHost::Crashed {
             view,
             reason: f.u8().unwrap_or(0),
@@ -574,14 +585,6 @@ mod tests {
                 title: "Hi!".into()
             })
         );
-        assert_eq!(
-            parse(110, &title),
-            Some(FromHost::NewWindow {
-                view: 9,
-                url: "Hi!".into()
-            }),
-            "a new window's address, laid out as a title is"
-        );
     }
 
     #[test]
@@ -601,6 +604,29 @@ mod tests {
         };
         assert_eq!(answer(1, b"text"), Some(evaluated(Ok("text".into()))));
         assert_eq!(answer(0, b"Object"), Some(evaluated(Err("Object".into()))));
+    }
+
+    #[test]
+    fn a_new_window_says_whether_it_is_a_pop_up() {
+        let window = |popup: &[u8]| {
+            let mut fields = 9u64.to_le_bytes().to_vec();
+            fields.extend_from_slice(&3u32.to_le_bytes());
+            fields.extend_from_slice(b"a:b");
+            fields.extend_from_slice(popup);
+            parse(110, &fields)
+        };
+        let opened = |popup| FromHost::NewWindow {
+            view: 9,
+            url: "a:b".into(),
+            popup,
+        };
+        assert_eq!(window(&[1]), Some(opened(true)));
+        assert_eq!(window(&[0]), Some(opened(false)));
+        assert_eq!(window(&[]), None, "cut short");
+        assert_eq!(
+            parse(128, &9u64.to_le_bytes()),
+            Some(FromHost::WindowUnshown { view: 9 })
+        );
     }
 
     #[test]

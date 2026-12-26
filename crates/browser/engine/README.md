@@ -77,7 +77,9 @@ In `host/`:
   clicked with the middle button or Ctrl. Ladybird makes the window before it has an address,
   so the host keeps it, hidden and muted, until its first load starts, then sends the address
   and closes it, which takes its request back. A form's POST goes through there first, and the
-  address is the one it leads to. A window given no address closes after 30 seconds. A
+  address is the one it leads to. It says too whether the window was a pop-up its opener could
+  talk to, which a page of its own can't. A window with no address after 3 seconds is told to
+  the app as `WindowUnshown`, and closes after 30. A
   WebDriver session's windows stay Ladybird's, as WebDriver finds them by their handles.
 - **Retired stores:** Ladybird doesn't tell its embedder when it lets go of a backing store,
   after a resize, a new WebContent process, a burst of frames or with a page hidden for a while.

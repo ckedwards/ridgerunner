@@ -71,6 +71,7 @@ enum class ToZgx : u8 {
     LoadFinished = 107,
     History = 108,
     Cursor = 109,
+    // A window the page opened: its address, then a u8, 1 for a pop-up that could talk to the page (`Popup`, main.cpp).
     NewWindow = 110,
     Crashed = 111,
     Editing = 112,
@@ -98,6 +99,9 @@ enum class ToZgx : u8 {
     // Added for Ridgerunner: whether the view is playing sound, muted or not, by Ladybird's "playing audio" tab
     // indicator, which lingers a few seconds after the sound stops: a u8, 1 while it plays.
     Audible = 127,
+    // Added for Ridgerunner: the page opened a window that has no address for the app to show, as one a script fills. It
+    // can still be given one, which `NewWindow` then tells.
+    WindowUnshown = 128,
 };
 
 class Writer {
