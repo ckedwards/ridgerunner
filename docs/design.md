@@ -1060,7 +1060,8 @@ How it's built:
   screen, it's told it's hidden once the agent has left it alone for 30 seconds, and woken for
   the agent's next call: WebDriver's screenshot of a hidden page never comes back, and a page
   hidden from the start never finishes loading. While the agent works in it, it runs as on
-  screen. It starts muted, as in [Pages](#pages), and its tab shows when it makes sound. A restart
+  screen. It starts muted, as in [Pages](#pages), and its tab shows a speaker only while it makes
+  sound, or once the user has changed its mute. A restart
   brings it back as a tab with its address, loaded when it's shown or the agent next uses the
   browser, in a new session. Closing it ends the session and its WebDriver; the next call
   starts others.
@@ -1353,8 +1354,10 @@ one, with no agent toggle, as it's the agent's already.
   speaker for as long as it's muted, bright while the page is still making sound and faint once
   it's quiet; clicking it unmutes the page. The speaker comes from Ladybird's own "playing
   audio" indicator, which lingers 3 seconds after the sound stops. A page tab's right-click
-  menu has Mute page or Unmute page too. The agent's own page starts muted. There's no mute for
-  every page at once, and nothing is kept per site.
+  menu has Mute page or Unmute page too. The agent's own page starts muted, and its
+  tab shows no speaker while it's quiet until the user has muted or unmuted it; from then on
+  it's as any page's.
+  There's no mute for every page at once, and nothing is kept per site.
 - **The ⋯ menu:** Find in page (Ctrl+F), zoom out and in, reload without the cache, copy the
   address, and open the page in the system's browser, for what Ladybird can't do yet.
 - **Find in page:** a box over the page's top right corner, with the matches counted, Enter and
@@ -1364,7 +1367,8 @@ one, with no agent toggle, as it's the agent's already.
 - **A new page:** the "+" at the end of the run's tabs opens a menu, Shell (Ctrl+Shift+T) or
   Page (Ctrl+Shift+B), which opens a blank page tab with its address field ready.
 - **Kept with the layout:** each page tab's address, where it was scrolled, its zoom, its
-  forced size, whether the agent may use it and whether it's muted. Not its back and forward, which Ladybird can't
+  forced size, whether the agent may use it and whether it's muted, and for the agent's page
+  whether the user has changed its mute. Not its back and forward, which Ladybird can't
   be given back, nor what was typed into its forms.
 
 Left out: developer tools, which Ladybird serves only to a separate client; a history,
@@ -2194,6 +2198,7 @@ one 908-byte version from January 2021, a library only, with no command and no r
 | 2026-12-24 | Sync stack's options have Check a clean rebase too, off by default and not kept between syncs. Ticked, a rebase with no conflict is checked before the push: the script runs the project's checks on the top branch it moved, up to the first that fails, with no agent while they pass; a failure starts the separate agent to fix what the rebase broke, and the push waits on its report. The user's decision, settling what the previous row left open: the checkbox, proposed by the user, and the agent fixing a failure, picked over stopping with no agent; the script running the checks itself and checking only the top branch were proposed and accepted. Built as its own pull request, stacked on the previous row's |
 | 2026-12-24 | A run's agent starts with Claude Code's agent view off, so it can't be moved out of its pane into Claude Code's background sessions, by ← in an empty prompt or `/background`. The user's decision, after it happened to two runs by accident: "the view works against what Ridgerunner does". How, proposed by the agent: `CLAUDE_CODE_DISABLE_AGENT_VIEW=1` exported by the agent's command just before it becomes `claude`, after the command has looked for a session moved there earlier, as Claude Code refuses `claude agents` and `claude stop` with the view off. Only the run's agent and what it starts get it; the user's settings and their own `claude` keep the view. Not the `disableAgentView` setting or the variable in the `env` of the app's `--settings`, though both worked in 2.1.337: Claude Code's help says the setting is typically set in managed settings, and the environment is read whatever the settings say. `ridged` still follows a session moved to the background, for agents started before this and a Claude Code without the switch. Copilot 1.0.129 has no such view or switch |
 | 2026-12-24 | A turn the user stops, which Copilot reports with no hook and Claude Code might not, is read from the end of the agent's own record, after the user types into its terminal while the run needs them or is working: a stop there means done, and a permission answered in Copilot's means working. Hooks still come first: only what's written since the last one reported counts. Rejected: any typing clearing needs you, as moving through a question's options would too; and leaving the state until the next prompt. The user's decision, after a run stayed on "Needs you" |
+| 2026-12-26 | The agent's page shows its crossed speaker only while it makes sound, or once the user has changed its mute; the user's decision, what they meant for #76. Its right-click menu has Unmute page either way, and whether the user has changed the mute is kept with the layout |
 
 ## References
 

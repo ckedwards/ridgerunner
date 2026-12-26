@@ -270,6 +270,9 @@ pub struct SavedPage {
     /// Whether its sound is muted.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub muted: bool,
+    /// On the agent's page, whether the user has muted or unmuted it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub mute_set: bool,
 }
 
 impl SavedPage {
@@ -281,6 +284,7 @@ impl SavedPage {
             size: None,
             agent: false,
             muted: false,
+            mute_set: false,
         }
     }
 }
@@ -310,6 +314,8 @@ enum PageForm {
         agent: bool,
         #[serde(default)]
         muted: bool,
+        #[serde(default)]
+        mute_set: bool,
     },
 }
 
@@ -324,6 +330,7 @@ impl From<PageForm> for SavedPage {
                 size,
                 agent,
                 muted,
+                mute_set,
             } => SavedPage {
                 url,
                 zoom,
@@ -331,6 +338,7 @@ impl From<PageForm> for SavedPage {
                 size,
                 agent,
                 muted,
+                mute_set,
             },
         }
     }
@@ -615,6 +623,7 @@ mod tests {
             size: Some([390, 844]),
             agent: true,
             muted: true,
+            mute_set: true,
         };
         let tab = SavedTab {
             tab: SavedKind::Page(page.clone()),
