@@ -610,9 +610,11 @@ pub enum Tab {
     },
     /// A browser page, with its view once shown: a restored page loads when
     /// first shown, and stays loaded, told it's hidden, while another tab is.
-    /// Without a view, `kept` is how it's to be when it loads.
+    /// Without a view, `kept` is how it's to be when it loads. `popup` if a
+    /// page opened it as a pop-up, until it's dropped or the app restarts.
     Page {
         url: String,
+        popup: bool,
         kept: Kept,
         view: Option<Entity<PageView>>,
         name: Option<String>,
@@ -1062,6 +1064,7 @@ impl Workspace {
                             name: None,
                         }),
                         SavedKind::Page(page) => run.tabs.push(Tab::Page {
+                            popup: false,
                             kept: Kept {
                                 zoom: page.zoom,
                                 scrolled: page.scroll.map(|[x, y]| (x, y)),
@@ -1536,12 +1539,17 @@ impl Workspace {
     /// again when shown.
     pub fn drop_page(&mut self, run: usize, tab: usize, cx: &App) {
         if let Some(Tab::Page {
-            url, kept, view, ..
+            url,
+            popup,
+            kept,
+            view,
+            ..
         }) = self.runs.get_mut(run).and_then(|r| r.tabs.get_mut(tab))
             && let Some(v) = view.take()
         {
             *url = v.read(cx).url().to_string();
             *kept = Kept::of(v.read(cx));
+            *popup = false;
         }
     }
 
@@ -1552,6 +1560,7 @@ impl Workspace {
         };
         run.tabs.push(Tab::Page {
             url: "about:blank".into(),
+            popup: false,
             kept: Kept::default(),
             view: None,
             name: None,
@@ -1561,8 +1570,8 @@ impl Workspace {
     }
 
     /// Shows a page in the active run: its tab if one has the URL, else a
-    /// new one at the end.
-    pub fn open_page(&mut self, page: String, cx: &App) {
+    /// new one at the end, `popup` if a page opened it as a pop-up.
+    pub fn open_page(&mut self, page: String, popup: bool, cx: &App) {
         let Some(run) = self.runs.get_mut(self.active_run) else {
             return;
         };
@@ -1574,6 +1583,7 @@ impl Workspace {
         run.active_tab = open.unwrap_or_else(|| {
             run.tabs.push(Tab::Page {
                 url: page,
+                popup,
                 kept: Kept::default(),
                 view: None,
                 name: None,
@@ -2096,6 +2106,7 @@ mod tests {
     fn the_users_page_shows_its_speaker_while_it_plays_or_is_muted(cx: &mut gpui::TestAppContext) {
         let mut tab = Tab::Page {
             url: "about:blank".into(),
+            popup: false,
             kept: Kept::default(),
             view: None,
             name: None,

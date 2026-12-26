@@ -525,7 +525,7 @@ impl FileView {
             page
         });
         self._page_events = Some(cx.subscribe(&page, |_, _, event, cx| {
-            if let PageEvent::NewWindow(url) = event {
+            if let PageEvent::NewWindow { url, .. } = event {
                 cx.emit(OpenLink(url.clone()));
             }
         }));

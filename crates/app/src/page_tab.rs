@@ -1,10 +1,12 @@
 //! A page tab: a browser page with its bar over it, after VS Code's
 //! integrated browser. Back, forward, reload or stop, the address, the zoom
 //! while it isn't 100%, the page's size, handing it to the agent, and a ⋯
-//! menu, with find in page over it; see "Pages" in `docs/design.md`. What the page is, its address,
+//! menu, with find in page over it, and a bar under it for a window the page
+//! asked for that can't be all it should; see "Pages" in `docs/design.md`. What the page is, its address,
 //! history, zoom and size, is the page's (`PageView`): this only shows it
 //! and asks for changes.
 
+use crate::clipped::Clipped;
 use crate::field;
 use crate::shortcuts::{Id, Keys, Place as KeyPlace};
 use crate::theme::Theme;
@@ -19,6 +21,40 @@ use gpui_kit::component::tooltip::Tooltip;
 
 /// The bar's height.
 const BAR: f32 = 36.;
+
+/// The height of the bar under it, while it has something to tell.
+const TOLD: f32 = 30.;
+
+/// What a page's tab says of windows, on a bar over the page.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Told {
+    /// The page was opened as a pop-up, and can't talk to the one that did.
+    Popup,
+    /// The page opened a window with no address to show it by.
+    Unshown,
+}
+
+impl Told {
+    /// What's told once the page says `event`: that a window can't be shown
+    /// stops being so when it's given an address.
+    fn after(told: Option<Told>, event: &PageEvent) -> Option<Told> {
+        match event {
+            PageEvent::WindowUnshown => Some(Told::Unshown),
+            PageEvent::NewWindow { .. } => told.filter(|t| *t != Told::Unshown),
+            PageEvent::Title | PageEvent::Changed => told,
+        }
+    }
+
+    fn text(self) -> &'static str {
+        match self {
+            Told::Popup => {
+                "Pop-ups aren't fully supported: this page can't report back to the one that \
+                 opened it, so signing in here may not finish."
+            }
+            Told::Unshown => "This page opened a pop-up that Ridgerunner can't show.",
+        }
+    }
+}
 
 /// The menu open over the page.
 #[derive(Clone, Copy, PartialEq)]
@@ -54,14 +90,19 @@ pub struct PageTab {
     /// Find in page: whether its box is open, and its field.
     finding: bool,
     find: Entity<InputState>,
+    /// What the bar under the page's says, until it's closed or another
+    /// address is typed.
+    told: Option<Told>,
     _subscriptions: Vec<Subscription>,
 }
 
 impl PageTab {
-    /// `agents` for the agent's own page.
+    /// `agents` for the agent's own page, `popup` for one a page opened as a
+    /// pop-up.
     pub fn new(
         page: Entity<PageView>,
         agents: bool,
+        popup: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -100,6 +141,11 @@ impl PageTab {
                 if matches!(event, PageEvent::Changed | PageEvent::Title) {
                     this.follow_page(cx);
                 }
+                let told = Told::after(this.told, event);
+                if told != this.told {
+                    this.told = told;
+                    cx.notify();
+                }
             }),
             cx.subscribe_in(
                 &address,
@@ -121,6 +167,7 @@ impl PageTab {
             custom,
             finding: false,
             find,
+            told: popup.then_some(Told::Popup),
             _subscriptions: subscriptions,
         }
     }
@@ -178,6 +225,7 @@ impl PageTab {
             return;
         };
         self.page.read(cx).load(&url);
+        self.told = None;
         let focus = self.page.read(cx).focus_handle(cx);
         window.focus(&focus, cx);
         cx.notify();
@@ -457,7 +505,7 @@ impl PageTab {
         Some(
             div()
                 .absolute()
-                .top(px(BAR + 4.))
+                .top(px(BAR + 4. + if self.told.is_some() { TOLD } else { 0. }))
                 .right(px(12.))
                 .flex()
                 .items_center()
@@ -526,6 +574,36 @@ impl PageTab {
                         .on_click(cx.listener(|this, _, window, cx| this.close_find(window, cx))),
                 )
                 .into_any_element(),
+        )
+    }
+
+    /// What's told of windows, across the top of the page, as a shell left
+    /// behind says so across its own.
+    fn render_told(&self, t: &Theme, cx: &mut Context<Self>) -> Option<Div> {
+        let told = self.told?;
+        Some(
+            div()
+                .h(px(TOLD))
+                .flex_none()
+                .flex()
+                .items_center()
+                .gap(px(14.))
+                .pl(px(12.))
+                .pr(px(6.))
+                .border_b_1()
+                .border_color(t.border)
+                .bg(t.chrome)
+                .text_size(px(12.))
+                .text_color(t.input)
+                .child(Clipped::new(told.text()).el("page-told").flex_1())
+                .child(
+                    button(t, "page-told-close", "icons/close.svg", "Close", true).on_click(
+                        cx.listener(|this, _, _, cx| {
+                            this.told = None;
+                            cx.notify();
+                        }),
+                    ),
+                ),
         )
     }
 
@@ -780,6 +858,7 @@ impl Render for PageTab {
             .flex_col()
             .capture_key_down(cx.listener(Self::capture_key))
             .child(self.render_bar(&t, window, cx))
+            .children(self.render_told(&t, cx))
             .child(
                 div()
                     .relative()
@@ -987,6 +1066,22 @@ mod tests {
         assert_eq!(url("about:blank"), Some("about:blank".into()));
         assert_eq!(url(""), None);
         assert_eq!(url("how to rust"), None);
+    }
+
+    #[test]
+    fn a_window_that_cant_be_shown_is_told_until_it_can() {
+        let window = PageEvent::NewWindow {
+            url: "https://a.b/".into(),
+            popup: true,
+        };
+        let told = Told::after(None, &PageEvent::WindowUnshown);
+        assert_eq!(told, Some(Told::Unshown));
+        assert_eq!(Told::after(told, &PageEvent::Changed), told);
+        assert_eq!(Told::after(told, &window), None);
+        // What a pop-up's own tab says stays, whatever it opens.
+        let popup = Some(Told::Popup);
+        assert_eq!(Told::after(popup, &window), popup);
+        assert_eq!(Told::after(None, &window), None);
     }
 
     #[test]

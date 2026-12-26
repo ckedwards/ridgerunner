@@ -1366,6 +1366,12 @@ one, with no agent toggle, as it's the agent's already.
   Shift+Enter for the next and previous, and Esc to close, through Ladybird's own find. As in
   Ladybird's browser, a click in the page takes the highlights away, and the box stays open
   with its text and count; Enter or the arrows bring them back, from where the click was.
+- **A pop-up** opens as a tab of its own, so it can't talk to the page that opened it, as some
+  sign-ins need. A bar under the tab's own says so, in the pop-up's tab, until it's closed or
+  another address is typed. Only a window asked for as a pop-up, by its size or the `popup`
+  feature, gets it: a plain new tab seldom reports back. A window with no address, as one a
+  script fills, can't be shown at all, and after 3 seconds the bar says so in the tab of the
+  page that opened it; it goes if the window is given an address after all.
 - **A new page:** the "+" at the end of the run's tabs opens a menu, Shell (Ctrl+Shift+T) or
   Page (Ctrl+Shift+B), which opens a blank page tab with its address field ready.
 - **Kept with the layout:** each page tab's address, where it was scrolled, its zoom, its
@@ -2217,6 +2223,7 @@ one 908-byte version from January 2021, a library only, with no command and no r
 | 2026-12-24 | A turn the user stops, which Copilot reports with no hook and Claude Code might not, is read from the end of the agent's own record, after the user types into its terminal while the run needs them or is working: a stop there means done, and a permission answered in Copilot's means working. Hooks still come first: only what's written since the last one reported counts. Rejected: any typing clearing needs you, as moving through a question's options would too; and leaving the state until the next prompt. The user's decision, after a run stayed on "Needs you" |
 | 2026-12-26 | The agent's page shows its crossed speaker only while it makes sound, or once the user has changed its mute; the user's decision, what they meant for #76. Its right-click menu has Unmute page either way, and whether the user has changed the mute is kept with the layout |
 | 2026-12-26 | A PDF opens as a document in its file tab, on any host, in Ladybird's bundled pdf.js, from a copy the app writes in its cache folder of the bytes `ridged` reads; it reloads where it was as the file changes. The viewer's editing tools, Print and Save are left out there, as they'd work on the copy. Rejected: a page tab, which could show only this machine's files. The user's decision, approving the proposal; leaving out the viewer's Open too is the implementation's |
+| 2026-12-26 | A page tab says when a pop-up isn't fully supported, on a bar over the page: one that can't report back to the page that opened it, and one that can't be shown. The user's request |
 
 ## References
 

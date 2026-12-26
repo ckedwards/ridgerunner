@@ -184,8 +184,12 @@ pub enum PageEvent {
     /// loading, whether it can go back or forward, its icon, where a find
     /// is, or whether it's playing sound or muted.
     Changed,
-    /// It asked for a new window: a page for this URL.
-    NewWindow(String),
+    /// It asked for a new window: a page for this URL. `popup` if it was a
+    /// pop-up that could talk to this page, which a page apart can't.
+    NewWindow { url: String, popup: bool },
+    /// It opened a window that has no address to show it by, as one its
+    /// script fills. `NewWindow` follows if it's given one after all.
+    WindowUnshown,
 }
 
 pub struct PageView {
@@ -1111,7 +1115,8 @@ impl PageView {
                 cx.emit(PageEvent::Changed);
                 cx.notify();
             }
-            FromHost::NewWindow { url, .. } => cx.emit(PageEvent::NewWindow(url)),
+            FromHost::NewWindow { url, popup, .. } => cx.emit(PageEvent::NewWindow { url, popup }),
+            FromHost::WindowUnshown { .. } => cx.emit(PageEvent::WindowUnshown),
             FromHost::Crashed { reason, .. } => {
                 self.error = Some(format!("The page's process ended ({reason})."));
                 cx.notify();
@@ -1849,16 +1854,24 @@ mod tests {
         let told = asked.clone();
         let _watch = cx.update(|_, cx| {
             cx.subscribe(&page, move |_, event: &PageEvent, _| {
-                if let PageEvent::NewWindow(url) = event {
-                    told.borrow_mut().push(url.clone());
+                if let PageEvent::NewWindow { url, popup } = event {
+                    told.borrow_mut().push((url.clone(), *popup));
                 }
             })
         });
         let url = "https://a.test/".to_string();
         page.update(cx, |p, cx| {
-            p.deliver(FromHost::NewWindow { view: 1, url }, cx)
+            let popup = true;
+            p.deliver(
+                FromHost::NewWindow {
+                    view: 1,
+                    url,
+                    popup,
+                },
+                cx,
+            )
         });
-        assert_eq!(*asked.borrow(), ["https://a.test/"]);
+        assert_eq!(*asked.borrow(), [("https://a.test/".to_string(), true)]);
         assert_eq!(
             page.read_with(cx, |p, _| p.url().to_string()),
             "about:blank"

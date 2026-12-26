@@ -227,6 +227,9 @@ place of the click on the pull request.
       click sent to the page, in a page tab and in rendered markdown; what's left is a click
       with a real mouse, and sites that open their own windows, such as a sign-in. A window
       that has to talk to the page that opened it can't, as its tab is a page of its own.
+- [ ] **A site's sign-in pop-up** shows the bar that says it may not finish, and an ordinary link
+      to a new tab doesn't. Seen with test pages only; whether real sign-ins ask for a pop-up in
+      the way the bar looks for is what's left.
 - [ ] **Switching away from a page tab and back** keeps it as it was: same scroll, anything
       typed in a form, no reload. Likewise after switching to another run or workspace and back.
 - [ ] **A hidden page is told so:** a video or animation in a page tab pauses or slows while
