@@ -1709,7 +1709,7 @@ impl Render for PageView {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::Weak;
+    use std::{cell::RefCell, sync::Weak};
 
     /// A window that draws `page` in its right half while `shown`, as a
     /// tab beside another does.
@@ -1837,6 +1837,32 @@ mod tests {
         page.update(cx, |p, cx| p.deliver(audible(false), cx));
         assert!(!page.read_with(cx, |p, _| p.audible()));
         assert_eq!(changes.get(), 3);
+    }
+
+    /// A link that asks for a new window reaches the page's tab by its
+    /// address, and the page stays where it is.
+    #[gpui::test]
+    fn a_new_window_is_told_by_its_address(cx: &mut gpui::TestAppContext) {
+        let (tab, cx) = page(cx);
+        let page = tab.read_with(cx, |t, _| t.page.clone());
+        let asked = Rc::new(RefCell::new(Vec::new()));
+        let told = asked.clone();
+        let _watch = cx.update(|_, cx| {
+            cx.subscribe(&page, move |_, event: &PageEvent, _| {
+                if let PageEvent::NewWindow(url) = event {
+                    told.borrow_mut().push(url.clone());
+                }
+            })
+        });
+        let url = "https://a.test/".to_string();
+        page.update(cx, |p, cx| {
+            p.deliver(FromHost::NewWindow { view: 1, url }, cx)
+        });
+        assert_eq!(*asked.borrow(), ["https://a.test/"]);
+        assert_eq!(
+            page.read_with(cx, |p, _| p.url().to_string()),
+            "about:blank"
+        );
     }
 
     const LEFT: MouseButton = MouseButton::Left;

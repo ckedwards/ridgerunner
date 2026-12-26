@@ -73,6 +73,12 @@ In `host/`:
   user's pages, which aren't WebDriver's.
 - **Find in page:** `Find` passes a query, the next or previous match, or the end to
   Ladybird's own find, and `Found` answers with the current match and the count.
+- **New windows:** `NewWindow` tells the app the address of a window a page opens, or of a link
+  clicked with the middle button or Ctrl. Ladybird makes the window before it has an address,
+  so the host keeps it, hidden and muted, until its first load starts, then sends the address
+  and closes it, which takes its request back. A form's POST goes through there first, and the
+  address is the one it leads to. A window given no address closes after 30 seconds. A
+  WebDriver session's windows stay Ladybird's, as WebDriver finds them by their handles.
 - **Retired stores:** Ladybird doesn't tell its embedder when it lets go of a backing store,
   after a resize, a new WebContent process, a burst of frames or with a page hidden for a while.
   So before each frame and every two seconds, each view compares the stores it sent the app with

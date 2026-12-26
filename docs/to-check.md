@@ -222,8 +222,11 @@ place of the click on the pull request.
 - [ ] **Signing in to GitHub** in a page tab, passkey prompts included, and still signed in
       after the app is restarted.
 - [ ] **Clicking, scrolling, typing and copying and pasting** in a page.
-- [ ] **A link that opens a new window** (`target="_blank"`) opens another tab in the run.
-      Untested: Ladybird blocks a scripted click as a pop-up, which is right.
+- [ ] **A link that opens a new window** (`target="_blank"`) opens another tab in the run, as
+      does any link clicked with the middle button or with Ctrl held. Seen in a dev build with a
+      click sent to the page, in a page tab and in rendered markdown; what's left is a click
+      with a real mouse, and sites that open their own windows, such as a sign-in. A window
+      that has to talk to the page that opened it can't, as its tab is a page of its own.
 - [ ] **Switching away from a page tab and back** keeps it as it was: same scroll, anything
       typed in a form, no reload. Likewise after switching to another run or workspace and back.
 - [ ] **A hidden page is told so:** a video or animation in a page tab pauses or slows while

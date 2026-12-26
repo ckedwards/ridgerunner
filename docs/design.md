@@ -1385,8 +1385,8 @@ checks and, for a stack, its place in the stack.
 - **GitHub's page, not a copy of it:** the pull request opens in a browser tab. Review threads,
   suggestions and stack controls are GitHub's, so they stay current without work here.
 - **One page per tab:** a browser tab is one of the run's tabs, beside its terminals and files.
-  Following a link stays in that tab; a link that asks for a new window opens another tab in the
-  run.
+  Following a link stays in that tab; a link that asks for a new window, or is clicked with the
+  middle button or with Ctrl held, opens another tab in the run.
 - **What the app adds:** it finds the pull request for the run's branch, shows its review
   and check state on the run, and opens it with one action. It looks when the run is shown, at
   most once a minute, through `gh pr view` on the run's host, and at once when the folder's
