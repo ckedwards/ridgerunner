@@ -2,7 +2,7 @@
 //! working there, with its terminals, in the workspace's checkout as it is or
 //! in a worktree of its own.
 
-use crate::changes::ChangesView;
+use crate::changes::{ChangesView, Side};
 use crate::file::{FileView, Spot};
 use crate::host::{AgentMoved, Host};
 use crate::link::{Hop, Target};
@@ -410,19 +410,31 @@ pub struct Run {
 pub enum View {
     /// Its tabs.
     Bench,
-    /// Its files, and what it changed.
-    #[default]
+    /// Every file, and those open.
     Files,
+    /// What it changed.
+    #[default]
+    Changes,
 }
 
 impl View {
     /// In the bar's order.
-    pub const ALL: [View; 2] = [View::Bench, View::Files];
+    pub const ALL: [View; 3] = [View::Bench, View::Files, View::Changes];
 
     pub fn name(self) -> &'static str {
         match self {
             View::Bench => "Bench",
             View::Files => "Files",
+            View::Changes => "Changes",
+        }
+    }
+
+    /// The side of the run's files it shows, if it shows them.
+    pub fn side(self) -> Option<Side> {
+        match self {
+            View::Bench => None,
+            View::Files => Some(Side::Files),
+            View::Changes => Some(Side::Changes),
         }
     }
 }
@@ -1200,7 +1212,8 @@ impl Workspace {
         };
         if let Some(saved) = &saved {
             let (files, file) = (saved.files.clone(), saved.file.clone());
-            changes.update(cx, |v, cx| v.restore(files, file, saved.all_files, cx));
+            let change = saved.change.clone();
+            changes.update(cx, |v, cx| v.restore(files, file, change, cx));
         }
         let mut run = Run {
             id,
@@ -1324,7 +1337,6 @@ impl Workspace {
         if edited {
             return false;
         }
-        let (_, _, all_files) = changes.saved();
         if worktree != self.path {
             self.host
                 .update(cx, |host, _| host.watch_branch(worktree.clone()));
@@ -1333,7 +1345,6 @@ impl Workspace {
             let (host, path) = (self.host.clone(), worktree.clone());
             cx.new(|cx| ChangesView::new(host, path, cx))
         };
-        view.update(cx, |v, cx| v.restore(Vec::new(), None, all_files, cx));
         // The agent's terminal stays where it began, as its conversation
         // is kept by that folder, to resume it in; new shells start here.
         run.changes = view;
@@ -1750,9 +1761,14 @@ impl Workspace {
     pub fn hide_pages(&mut self, shown: bool, awake: &HashSet<gpui::EntityId>, cx: &mut App) {
         let active = self.active_run;
         for (r, run) in self.runs.iter_mut().enumerate() {
-            let files_on = shown && r == active && run.view == View::Files;
-            run.changes
-                .update(cx, |v, cx| v.discard_pages(files_on, cx));
+            let side = run.view.side();
+            let files_on = shown && r == active && side.is_some();
+            run.changes.update(cx, |v, cx| {
+                if let Some(side) = side {
+                    v.show_side(side, cx);
+                }
+                v.discard_pages(files_on, cx)
+            });
             let on = shown && r == active && run.view == View::Bench;
             for (i, tab) in run.tabs.iter_mut().enumerate() {
                 let hidden = !(on && i == run.active_tab);
@@ -2094,7 +2110,7 @@ impl Run {
 
     /// What the state file keeps of it.
     pub fn saved(&self, cx: &App) -> SavedRun {
-        let (files, file, all_files) = self.changes.read(cx).saved();
+        let (files, file, change) = self.changes.read(cx).saved();
         SavedRun {
             id: self.id,
             name: self.name.clone(),
@@ -2116,7 +2132,7 @@ impl Run {
             view: self.view,
             files,
             file,
-            all_files,
+            change,
             seen: self.seen.map(to_epoch),
             close_when_merged: self.close_when_merged,
             stopped: self.stopped.clone(),

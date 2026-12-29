@@ -40,7 +40,7 @@ use crate::file::{FileView, OpenLink, SaveAsWanted, Spot};
 use crate::menu::{self, Dropdown, context_item, context_menu, context_toggle, icon};
 use crate::{
     attention::{self, Sound},
-    changes::{ChangesView, FilesEvent},
+    changes::{ChangesView, FilesEvent, Side},
     clipped::{self, Clipped},
     commands::Pane,
     field::{self, Field},
@@ -907,9 +907,18 @@ impl Root {
                             root.discard = Some(Discard::Open(file.clone()));
                             cx.notify();
                         }
+                        // Asked for in the run on screen, by a click.
+                        FilesEvent::Show(side) => root.select_view(
+                            match side {
+                                Side::Files => View::Files,
+                                Side::Changes => View::Changes,
+                            },
+                            window,
+                            cx,
+                        ),
                     },
                 );
-            // The files open, the one shown and the tree's mode are kept.
+            // The files open and those shown are kept.
             let changes = cx.observe(&view, |root, _, cx| root.save_soon(cx));
             self.listening.insert(id, vec![subscription, changes]);
         }
@@ -1334,7 +1343,7 @@ impl Root {
             return Some(self.focus.clone());
         };
         Some(match (run.view, run.active()) {
-            (View::Files, _) => run.changes.read(cx).focus.clone(),
+            (View::Files | View::Changes, _) => run.changes.read(cx).focus.clone(),
             (View::Bench, Some(Tab::Terminal(tab))) => tab.view.read(cx).focus.clone(),
             (
                 View::Bench,
@@ -2634,6 +2643,9 @@ impl Root {
             Id::PreviousTab if has_run => self.select_tab((current + tabs - 1) % tabs, window, cx),
             Id::ShowBench if has_run && !self.overview => self.select_view(View::Bench, window, cx),
             Id::ShowFiles if has_run && !self.overview => self.select_view(View::Files, window, cx),
+            Id::ShowChanges if has_run && !self.overview => {
+                self.select_view(View::Changes, window, cx)
+            }
             // The workspace's runs, as a click in the run strip.
             Id::NextRun | Id::PreviousRun if !self.overview => {
                 if let Some(run) = ws.neighbor_run(id == Id::NextRun) {
@@ -3381,7 +3393,7 @@ impl Root {
             ));
         };
         let content = match (run.view, run.active()) {
-            (View::Files, _) => div().size_full().child(run.changes.clone()),
+            (View::Files | View::Changes, _) => div().size_full().child(run.changes.clone()),
             (View::Bench, Some(Tab::Terminal(tab))) => div()
                 .size_full()
                 .flex()

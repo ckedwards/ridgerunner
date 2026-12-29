@@ -557,15 +557,15 @@ struct Node {
     changed: u32,
 }
 
-/// Every tracked and untracked file, deleted files as ghost entries, and
-/// each folder's count of changes below it.
+/// Every tracked and untracked file there is, and each folder's count of
+/// changes below it.
 struct Tree {
     nodes: Vec<Node>,
 }
 
 impl Tree {
-    /// The tree of `files`, with `changes` on it. Deleted files aren't among
-    /// `files` in every mode, so they're added.
+    /// The tree of `files`, with `changes` on it, less the deleted files,
+    /// which are among `files` in some modes.
     fn build(files: &[String], changes: &[Changed]) -> Self {
         let mut tree = Tree {
             nodes: vec![Node {
@@ -603,10 +603,14 @@ impl Tree {
             }
             at
         };
-        for file in files {
+        let deleted: HashSet<&str> = (changes.iter())
+            .filter(|c| c.change == Change::Deleted)
+            .map(|c| c.path.as_str())
+            .collect();
+        for file in files.iter().filter(|f| !deleted.contains(f.as_str())) {
             insert(&mut tree, file);
         }
-        for changed in changes {
+        for changed in changes.iter().filter(|c| c.change != Change::Deleted) {
             let node = insert(&mut tree, &changed.path);
             tree.nodes[node].change = Some(changed.change.clone());
             let mut at = Some(node);
@@ -877,8 +881,8 @@ mod tests {
     }
 
     #[test]
-    fn the_tree_has_ghosts_and_counts() {
-        let files = ["a/x.rs", "a/y.rs", "top.md"].map(String::from);
+    fn the_tree_has_counts_and_no_deleted_files() {
+        let files = ["a/x.rs", "a/y.rs", "c/gone.rs", "top.md"].map(String::from);
         let changed = |path: &str, change| Changed {
             path: path.into(),
             change,
@@ -889,7 +893,7 @@ mod tests {
             changed("c/gone.rs", Change::Deleted),
         ];
         let tree = Tree::build(&files, &changes);
-        assert_eq!(tree.nodes[0].changed, 2);
+        assert_eq!(tree.nodes[0].changed, 1);
         let look = Look {
             base: None,
             files: changes.to_vec(),
@@ -902,12 +906,8 @@ mod tests {
             .into_iter()
             .map(|e| (e.name, e.changed))
             .collect();
-        assert_eq!(
-            top,
-            [("a".into(), 1), ("c".into(), 1), ("top.md".into(), 0)]
-        );
-        let c = look.children("c").unwrap();
-        assert_eq!(c[0].change, Some(Change::Deleted));
+        assert_eq!(top, [("a".into(), 1), ("top.md".into(), 0)]);
+        assert!(look.children("c").is_err());
     }
 
     #[test]
