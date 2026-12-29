@@ -108,6 +108,8 @@ pub enum Event {
         compact_at: u64,
         entries: Vec<Entry>,
         state: State,
+        /// What the session has cost so far, in US dollars.
+        cost: f64,
     },
     /// The session's state changed.
     State { state: State },
@@ -125,8 +127,9 @@ pub enum Event {
     Entry { entry: Entry },
     /// Entry `id` is no longer shown, as compaction's request to the model.
     Hide { id: String },
-    /// One request to the model: its tokens and what it cost.
-    Usage { usage: Usage },
+    /// One request to the model: its tokens and what it cost, and what the
+    /// session has cost with it.
+    Usage { usage: Usage, session_cost: f64 },
     /// A passing note from the loop, not saved, such as compaction starting.
     Notice { text: String },
     /// A turn ended.

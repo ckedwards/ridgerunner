@@ -133,6 +133,7 @@ impl Session {
             compact_at,
             entries: engine.entries(&store),
             state,
+            cost: store.with_state(|s| s.cost),
         });
         Ok(Arc::new(Session {
             store,

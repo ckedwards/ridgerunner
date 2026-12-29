@@ -8,8 +8,8 @@
 //! or removed, so every message stays for the user: compaction hides the old
 //! ones from the model and adds its summary, message by message.
 //!
-//! The format is a seam later work relies on: undo hides messages and adds
-//! a note; a review saves its question and answer as messages; `ridged`
+//! The format is a seam later work relies on: undo keeps the conversation
+//! and tells the model what was undone with a note; a review saves its question and answer as messages; `ridged`
 //! reads nothing here, and learns of the log through waxwing's events.
 //!
 //! A crash can leave a last line half written. Opening the log drops it, and
@@ -61,6 +61,9 @@ pub enum Record {
     ToolMeta { call: String, patch: Value },
     /// The context size the model last reported, in tokens.
     Context { tokens: i64 },
+    /// One request's tokens and cost, so the session's cost is known on
+    /// opening it again.
+    Usage { usage: waxwing_wire::Usage },
     /// The whole conversation, replaced: only when a change can't be told
     /// message by message.
     Replace { messages: Vec<Message> },
@@ -81,6 +84,9 @@ struct Line {
 pub struct State {
     pub conversation: Conversation,
     pub context: Option<i64>,
+    /// What the session's requests have cost, in US dollars, of those with
+    /// prices.
+    pub cost: f64,
 }
 
 impl State {
@@ -141,6 +147,10 @@ impl State {
             }
             Record::Context { tokens } => {
                 self.context = Some(*tokens);
+                Vec::new()
+            }
+            Record::Usage { usage } => {
+                self.cost += usage.cost.unwrap_or_default();
                 Vec::new()
             }
             Record::Replace { messages } => {

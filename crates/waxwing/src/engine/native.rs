@@ -340,6 +340,7 @@ impl EffectHandler<Sess, Eff> for Adapter<'_> {
     async fn apply_effects(&self, _s: &Sess, effects: &mut [Eff], _emit: &Emitter) -> Result<()> {
         let mut records = Vec::new();
         let mut shown_or_hidden = Vec::new();
+        let mut used = Vec::new();
         for e in effects.iter() {
             match e {
                 Eff::Conv(ConversationEffect::AppendMessage(m)) => records.push(Record::Append {
@@ -403,20 +404,29 @@ impl EffectHandler<Sess, Eff> for Adapter<'_> {
                     if let Some(tokens) = x.input_tokens {
                         records.push(Record::Context { tokens });
                     }
-                    let _ = self.events.send(Event::Usage {
-                        usage: Usage {
-                            input,
-                            output,
-                            cache_read: read,
-                            cache_write: written,
-                            context: input + output,
-                            cost: self.info.cost(input, output, read, written),
-                        },
-                    });
+                    let usage = Usage {
+                        input,
+                        output,
+                        cache_read: read,
+                        cache_write: written,
+                        context: input + output,
+                        cost: self.info.cost(input, output, read, written),
+                    };
+                    records.push(Record::Usage { usage });
+                    used.push(usage);
                 }
             }
         }
-        write(self.store, self.events, records, &shown_or_hidden)
+        write(self.store, self.events, records, &shown_or_hidden)?;
+        // Once written, so the session's cost has them.
+        let total = self.store.with_state(|s| s.cost);
+        for usage in used {
+            let _ = self.events.send(Event::Usage {
+                usage,
+                session_cost: total,
+            });
+        }
+        Ok(())
     }
 }
 

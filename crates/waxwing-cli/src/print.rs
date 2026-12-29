@@ -85,7 +85,7 @@ impl Printer {
                 turn.newline(&mut out);
                 let _ = writeln!(out, "{}", self.dim(&format!("[{text}]")));
             }
-            Event::Usage { usage } => {
+            Event::Usage { usage, .. } => {
                 turn.requests += 1;
                 turn.cost += usage.cost.unwrap_or(0.0);
                 turn.context = usage.context;

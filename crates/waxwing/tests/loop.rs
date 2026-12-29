@@ -168,13 +168,35 @@ async fn a_turn_reads_edits_and_runs_in_order() {
     ));
     assert_eq!(*host.runs.lock().unwrap(), vec!["cat a.txt".to_string()]);
 
-    // The saved session gives the same transcript.
+    // Each request's usage carries the session's cost so far.
+    let costs: Vec<_> = events
+        .iter()
+        .filter_map(|e| match e {
+            Event::Usage {
+                usage,
+                session_cost,
+            } => Some((usage.cost.unwrap(), *session_cost)),
+            _ => None,
+        })
+        .collect();
+    assert!(costs.len() >= 2, "{costs:?}");
+    let total: f64 = costs.iter().map(|(c, _)| c).sum();
+    assert!(total > 0.0 && (costs.last().unwrap().1 - total).abs() < 1e-12);
+
+    // The saved session gives the same transcript, and its cost.
     let shown = session.store().with_state(|st| st.conversation.len());
     drop(session);
     let (_again, mut rx) = open(&s, host, |_| {});
-    let Some(Event::Opened { entries, state, .. }) = drain(&mut rx).into_iter().next() else {
+    let Some(Event::Opened {
+        entries,
+        state,
+        cost,
+        ..
+    }) = drain(&mut rx).into_iter().next()
+    else {
         panic!("no opened event")
     };
+    assert!((cost - total).abs() < 1e-12, "{cost} {total}");
     assert_eq!(state, State::Idle);
     assert!(entries.len() >= 5 && entries.len() <= shown, "{entries:?}");
     assert!(
