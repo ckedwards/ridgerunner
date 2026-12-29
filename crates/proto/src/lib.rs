@@ -1015,6 +1015,21 @@ pub struct ChangeSet {
     /// "the index", "HEAD", or the base branch.
     pub against: String,
     pub files: Vec<Changed>,
+    /// Branch mode only: `HEAD` shares no history with `against`, so
+    /// there's nothing to compare it with, and `files` is empty.
+    pub unrelated: Option<Unrelated>,
+}
+
+/// What Branch mode says when `HEAD` shares no history with its base
+/// branch, as when the base was re-created or the branch was made from an
+/// orphan.
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
+pub struct Unrelated {
+    /// The branch checked out; none when `HEAD` is detached.
+    pub branch: Option<String>,
+    /// The repository is a shallow clone: the history they share may just
+    /// not have been fetched.
+    pub shallow: bool,
 }
 
 /// An entry of a folder in the tree: every tracked and untracked file, but

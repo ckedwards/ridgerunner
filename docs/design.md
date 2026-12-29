@@ -1374,7 +1374,9 @@ terminal does:
 Files is the run's worktree: every file, and the files open.
 
 - **The tree** has every file, the changed ones badged as in [Changes](#changes), by the comparison
-  chosen there: added, modified and renamed. A deleted file is only in Changes.
+  chosen there: added, modified and renamed. A deleted file is only in Changes. When the
+  comparison can't be made, as when the branch shares no history with its base, the tree still
+  has every file, with no badges and no marks in the gutter.
 - **The shown file** is always itself, a changed one with its changed lines marked in the editor's
   gutter: added, changed, and where lines went, in the badges' colors. "Diff" over a modified or
   renamed one goes to Changes, on that file.
@@ -1432,6 +1434,14 @@ One toggle, three comparisons:
   on that file, to read or edit it.
 - **Untracked files:** count as added.
 - **Base branch:** detected from the remote's default branch, overridable per repository.
+- **No shared history:** when the branch has no commit in common with its base, as after the
+  base's history was re-made, or for a branch made from an orphan checkout, Branch mode lists
+  nothing and says so: "spike/native-agent shares no history with master, so there's nothing
+  to compare it with", with buttons for Uncommitted and Unstaged, which still work. In a shallow
+  clone it adds that the shared history may not have been fetched. It shows no fallback, such
+  as every file as added: that would bury the note under the whole repository, and isn't
+  what the branch did.
+- **Errors** say what git said, or a sentence when it said nothing: never a bare command.
 - **Freshness:** the daemon watches what git doesn't ignore in the worktree, its git
   directory, and the repository's branches, its own and the remote's, and pushes updates. The
   branches are shared by every worktree: in a stack the branch below is often another run's,
