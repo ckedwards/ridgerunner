@@ -42,6 +42,49 @@ fn short_count(n: usize) -> String {
     }
 }
 
+/// A mark's digits, outlined in the color `behind` them, so the icon's lines
+/// stop short of them. `hovered` is the color there under the pointer.
+fn outlined(text: String, behind: Hsla, hovered: Hsla, t: &Theme) -> Div {
+    let text = SharedString::from(text);
+    let outline = |color: Hsla| {
+        let text = text.clone();
+        let around = [
+            (-1., -1.),
+            (0., -1.),
+            (1., -1.),
+            (-1., 0.),
+            (1., 0.),
+            (-1., 1.),
+            (0., 1.),
+            (1., 1.),
+        ];
+        div()
+            .absolute()
+            .inset_0()
+            .children(around.map(move |(x, y)| {
+                div()
+                    .absolute()
+                    .left(px(x))
+                    .top(px(y))
+                    .text_color(color)
+                    .child(text.clone())
+            }))
+    };
+    div()
+        .text_size(px(10.5))
+        .line_height(px(12.))
+        .font_weight(FontWeight::SEMIBOLD)
+        .whitespace_nowrap()
+        .child(outline(behind))
+        // A hover doesn't recolor text, so this one shows over the other.
+        .child(
+            outline(hovered)
+                .opacity(0.)
+                .group_hover("view", |s| s.opacity(1.)),
+        )
+        .child(div().relative().text_color(t.bright).child(text.clone()))
+}
+
 fn icon_path(view: View) -> &'static str {
     match view {
         View::Bench => "icons/panel-top.svg",
@@ -116,6 +159,8 @@ impl Root {
                 None => format!("{}  {keys}", view.name()),
             });
             let color = if selected { t.bright } else { t.muted };
+            let behind = if selected { t.raised } else { t.chrome };
+            let hovered = if selected { t.raised } else { t.hover };
             let dot = |color| {
                 div()
                     .absolute()
@@ -128,6 +173,7 @@ impl Root {
             bar = bar.child(
                 div()
                     .id(SharedString::from(format!("view-{}", view.name())))
+                    .group("view")
                     .relative()
                     .size(px(32.))
                     .flex()
@@ -154,49 +200,29 @@ impl Root {
                         match mark {
                             Mark::Agent => dot(t.accent),
                             Mark::Unsaved => dot(t.text),
-                            // On a backing of its own, so the icon's lines
-                            // don't run through the digits.
-                            Mark::Count(n) => div()
+                            Mark::Count(n) => outlined(short_count(n), behind, hovered, t)
                                 .absolute()
                                 .bottom(px(-1.))
-                                .right(px(-2.))
-                                .min_w(px(15.))
-                                .h(px(14.))
-                                .px(px(3.))
-                                .flex()
-                                .items_center()
-                                .justify_center()
-                                .rounded(px(5.))
-                                .border_1()
-                                .border_color(t.chrome)
-                                .bg(t.border)
-                                .text_size(px(10.5))
-                                .line_height(px(12.))
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(t.bright)
-                                .child(short_count(n)),
-                            // Drawn, not typed, to be sharp, and out in the
-                            // corner, clear of the icon.
-                            Mark::Pull(stands, _) => div()
-                                .absolute()
-                                .bottom(px(-1.))
-                                .right(px(-1.))
-                                .size(px(11.))
-                                .flex()
-                                .items_center()
-                                .justify_center()
-                                .child(match stands.icon() {
-                                    Some(path) => svg()
-                                        .path(path)
-                                        .size(px(11.))
-                                        .text_color(stands.color(t))
-                                        .into_any_element(),
-                                    None => div()
-                                        .size(px(7.))
-                                        .rounded_full()
-                                        .bg(stands.color(t))
-                                        .into_any_element(),
-                                }),
+                                .right(px(1.)),
+                            // Drawn, not typed, to be sharp.
+                            Mark::Pull(stands, _) => match stands.icon() {
+                                Some(path) => div().absolute().bottom(px(0.)).right(px(0.)).child(
+                                    svg().path(path).size(px(11.)).text_color(stands.color(t)),
+                                ),
+                                // Against the icon, the hair between them its outline.
+                                None => div()
+                                    .absolute()
+                                    .bottom(px(2.))
+                                    .right(px(2.))
+                                    .size(px(9.))
+                                    .rounded_full()
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .bg(behind)
+                                    .group_hover("view", move |s| s.bg(hovered))
+                                    .child(div().size(px(7.)).rounded_full().bg(stands.color(t))),
+                            },
                         }
                     })),
             );
