@@ -31,6 +31,7 @@ mod pull;
 mod record;
 mod sync;
 mod tree;
+mod waxwing;
 
 use portable_pty::{CommandBuilder, MasterPty, PtySize, native_pty_system};
 use proto::{
@@ -410,6 +411,8 @@ struct Server {
     /// Browser calls waiting on the app, by number: where each answer goes.
     calls: Mutex<HashMap<u64, Sender<Event>>>,
     next_call: AtomicU64,
+    /// Waxwing's sessions running, by name.
+    waxwing: Mutex<HashMap<String, Arc<waxwing::Agent>>>,
 }
 
 impl Server {
@@ -425,13 +428,15 @@ impl Server {
             next_follow: AtomicU64::new(1),
             calls: Mutex::default(),
             next_call: AtomicU64::new(1),
+            waxwing: Mutex::default(),
         }
     }
 
     /// How long it has had no client and no session, as of `now`.
     fn idle_for(&self, now: Instant) -> Duration {
-        let busy =
-            !self.clients.lock().unwrap().is_empty() || !self.sessions.lock().unwrap().is_empty();
+        let busy = !self.clients.lock().unwrap().is_empty()
+            || !self.sessions.lock().unwrap().is_empty()
+            || waxwing::any(self);
         let mut since = self.busy.lock().unwrap();
         if busy {
             *since = now;
@@ -558,6 +563,9 @@ struct SessionState {
     cwd: String,
     /// A command of the Commands tab, its output kept as it comes.
     keeper: Option<commands::Keeper>,
+    /// A command Waxwing runs: its output as plain text so far, and where
+    /// it goes when the command ends.
+    capture: Option<(commands::Plain, String, Captured)>,
     /// Stopped from the app.
     stopped: bool,
 }
@@ -734,6 +742,7 @@ fn client(server: &Arc<Server>, stream: UnixStream) {
     let ended = watchers.lock().unwrap().take();
     drop(ended);
     // Gone: its sessions go on, detached.
+    waxwing::detach(server, id);
     for session in server.sessions.lock().unwrap().values() {
         let mut state = session.state.lock().unwrap();
         if state
@@ -1094,6 +1103,8 @@ fn handle(
             let server = server.clone();
             std::thread::spawn(move || stop_server(&server));
         }
+        Request::WaxwingOpen(open) => waxwing::open(server, client, tx, open),
+        Request::WaxwingInput { session, input } => waxwing::input(server, tx, session, input),
         Request::ProjectFiles { path } => {
             let tx = tx.clone();
             std::thread::spawn(move || {
@@ -1987,6 +1998,69 @@ fn pty_open(
 
     // Started here: no longer shown from another build's server.
     (server.elsewhere.lock().unwrap()).remove(&(client, name.to_string()));
+    start_pty(
+        server,
+        Some((client, tx.clone())),
+        Started {
+            name: name.into(),
+            cwd,
+            line: line.map(|line| format!("exec {line}")),
+            env,
+            term,
+            size: (cols, rows),
+            owner,
+            record,
+            capture: None,
+        },
+    )?;
+    Ok(())
+}
+
+/// A terminal session to start, as [`start_pty`] does.
+struct Started {
+    name: String,
+    cwd: Vec<String>,
+    /// What the login shell runs with `-c`, as given; none for the shell.
+    line: Option<String>,
+    env: Vec<(String, String)>,
+    term: String,
+    size: (u16, u16),
+    owner: String,
+    record: Option<proto::Record>,
+    /// Where its output goes as plain text, with its exit code, once it
+    /// ends: for a command the agent runs, whose result it waits for.
+    capture: Option<Captured>,
+}
+
+/// Where a command's output goes, as plain text, with its exit code, once
+/// it ends.
+type Captured = mpsc::Sender<(Option<u32>, String)>;
+
+/// Starts a terminal session, attached to `attach` if given: a client and
+/// where its events go. Without one, as for a command Waxwing runs while no
+/// app is attached, it runs detached until an app attaches.
+fn start_pty(
+    server: &Arc<Server>,
+    attach: Option<(u64, Sender<Event>)>,
+    started: Started,
+) -> Result<Arc<Session>, Box<dyn std::error::Error>> {
+    let Started {
+        name,
+        cwd,
+        line,
+        env,
+        term,
+        size: (cols, rows),
+        owner,
+        record,
+        capture,
+    } = started;
+    let name = name.as_str();
+    let tell = |event: Event| {
+        if let Some((_, tx)) = &attach {
+            let _ = tx.send(event);
+        }
+    };
     let pty = native_pty_system().openpty(size(cols, rows))?;
     // The user's login shell, for the environment a login gives, running
     // the command if there is one.
@@ -1997,7 +2071,7 @@ fn pty_open(
     command.arg("-l");
     if let Some(line) = line {
         command.arg("-c");
-        command.arg(format!("exec {line}"));
+        command.arg(line);
     }
     command.env("TERM", &term);
     // For the agent's hooks: which session this is, and how to report.
@@ -2024,7 +2098,7 @@ fn pty_open(
     let keeper = record.and_then(|record| match commands::Keeper::start(&record, name) {
         Ok(keeper) => Some(keeper),
         Err(e) => {
-            let _ = tx.send(Event::Error {
+            tell(Event::Error {
                 message: format!("can't keep the output of {}: {e}", record.name),
             });
             None
@@ -2047,9 +2121,10 @@ fn pty_open(
             watched: None,
             continued: None,
             superseded: HashSet::new(),
-            attached: Some((client, tx.clone())),
+            attached: attach.clone(),
             cwd,
             keeper,
+            capture: capture.map(|to| (commands::Plain::default(), String::new(), to)),
             stopped: false,
         }),
     });
@@ -2058,7 +2133,7 @@ fn pty_open(
         .lock()
         .unwrap()
         .insert(name.into(), session.clone());
-    let _ = tx.send(Event::PtyOpened {
+    tell(Event::PtyOpened {
         session: name.into(),
         attached: false,
         replay: Vec::new(),
@@ -2080,9 +2155,10 @@ fn pty_open(
         })
     };
 
-    let server = server.clone();
+    let (server, running) = (server.clone(), session.clone());
     let name = name.to_string();
     std::thread::spawn(move || {
+        let session = running;
         let mut buffer = vec![0u8; 64 * 1024];
         loop {
             match reader.read(&mut buffer) {
@@ -2095,6 +2171,11 @@ fn pty_open(
                     state.replay.drain(..excess);
                     if let Some(keeper) = &mut state.keeper {
                         keeper.output(&buffer[..n]);
+                    }
+                    if let Some((plain, text, _)) = &mut state.capture
+                        && (text.len() as u64) < proto::MAX_OUTPUT
+                    {
+                        text.push_str(&plain.feed(&buffer[..n]));
                     }
                     if let Some((_, tx)) = &state.attached {
                         let _ = tx.send(Event::PtyOutput {
@@ -2119,10 +2200,14 @@ fn pty_open(
             }
         }
         // Kept before the app hears, so it reads it ended.
-        let (keeper, stopped) = {
+        let (keeper, stopped, capture) = {
             let mut state = session.state.lock().unwrap();
-            (state.keeper.take(), state.stopped)
+            (state.keeper.take(), state.stopped, state.capture.take())
         };
+        if let Some((mut plain, mut text, to)) = capture {
+            text.push_str(&plain.finish());
+            let _ = to.send((code, text));
+        }
         if let Some(keeper) = keeper {
             let live = |s: &str| server.sessions.lock().unwrap().contains_key(s);
             keeper.end(code, stopped, live);
@@ -2134,7 +2219,7 @@ fn pty_open(
             });
         }
     });
-    Ok(())
+    Ok(session)
 }
 
 /// Ends the sessions named and everything they started, as in [`tree::end`],
@@ -2143,9 +2228,13 @@ fn pty_open(
 /// name, as when the agent is switched, is a new one rather than the one
 /// dying.
 fn end_sessions(server: &Server, names: &[String]) {
+    // Waxwing's sessions of those names first, and the terminals of the
+    // commands they were running with the rest.
+    let terminals = waxwing::end(server, names);
+    let names: Vec<&String> = names.iter().chain(&terminals).collect();
     let ended: Vec<Arc<Session>> = {
         let mut sessions = server.sessions.lock().unwrap();
-        (names.iter())
+        (names.into_iter())
             .filter_map(|name| sessions.remove(name))
             .inspect(|s| {
                 let mut state = s.state.lock().unwrap();
@@ -2166,7 +2255,8 @@ fn end_sessions(server: &Server, names: &[String]) {
 fn stop_server(server: &Server) -> ! {
     let _ = std::fs::remove_file(server.dir.join(format!("ridged-{}.sock", server.build)));
     let _ = std::fs::remove_file(builds::socket(&server.dir, &server.build));
-    let names: Vec<String> = server.sessions.lock().unwrap().keys().cloned().collect();
+    let mut names: Vec<String> = server.sessions.lock().unwrap().keys().cloned().collect();
+    names.extend(server.waxwing.lock().unwrap().keys().cloned());
     end_sessions(server, &names);
     eprintln!("ridged {}: stopped", server.build);
     std::process::exit(0);
@@ -2314,6 +2404,9 @@ fn resize(server: &Server, owner: &str, name: &str, cols: u16, rows: u16) -> bui
 /// `PtyClose` does, and returns once they've exited, so a new one in its
 /// place, as its agent resumed, never runs beside it.
 fn end(server: &Server, owner: &str, name: &str) -> builds::Answer {
+    if let Some(status) = waxwing::end_detached(server, owner, name) {
+        return builds::Answer::status(status);
+    }
     let session = match detached(server, owner, name) {
         Ok(session) => session,
         Err(status) => return builds::Answer::status(status),
