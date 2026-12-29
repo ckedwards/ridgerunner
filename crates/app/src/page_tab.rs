@@ -11,6 +11,7 @@ use crate::clipped::Clipped;
 mod strip;
 
 use crate::field;
+use crate::find::FindBox;
 use crate::handoff;
 use crate::menu::{self, Dropdown, context_item, context_menu};
 use crate::shortcuts::{Id, Keys, Place as KeyPlace};
@@ -133,9 +134,8 @@ pub struct PageTab {
     context: Option<Point<Pixels>>,
     /// The custom size's width and height.
     custom: (Entity<InputState>, Entity<InputState>),
-    /// Find in page: whether its box is open, and its field.
-    finding: bool,
-    find: Entity<InputState>,
+    /// Find in page.
+    find: Entity<FindBox>,
     /// What the bar under the page's says, until it's closed or another
     /// address is typed.
     told: Option<Told>,
@@ -175,20 +175,8 @@ impl PageTab {
                 this.force_custom(cx);
             }
         };
-        let find = field::state("", "Find", window, cx);
+        let find = cx.new(|cx| FindBox::new(Some(page.clone()), window, cx));
         let subscriptions = vec![
-            cx.subscribe_in(
-                &find,
-                window,
-                |this, _, event: &InputEvent, _, cx| match event {
-                    InputEvent::Change => this.run_find(cx),
-                    InputEvent::PressEnter { shift, .. } => {
-                        let forward = !*shift;
-                        this.page.update(cx, |p, _| p.find_step(forward));
-                    }
-                    _ => {}
-                },
-            ),
             cx.subscribe_in(&custom.0, window, custom_enter),
             cx.subscribe_in(&custom.1, window, custom_enter),
             cx.subscribe(&page, |this, _, event: &PageEvent, cx| {
@@ -248,7 +236,6 @@ impl PageTab {
             menu: Dropdown::default(),
             context: None,
             custom,
-            finding: false,
             find,
             told: told.or(popup.then_some(Told::Popup)),
             handoff: None,
@@ -273,33 +260,9 @@ impl PageTab {
 
     /// Ctrl+F: the find box, its text selected, finding it again.
     fn open_find(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.finding = true;
         self.menu.close();
-        self.find.update(cx, |s, cx| {
-            s.focus(window, cx);
-            s.select_all(window, cx);
-        });
-        self.run_find(cx);
+        self.find.update(cx, |f, cx| f.open(window, cx));
         cx.notify();
-    }
-
-    /// Esc: the find box closes, its highlights go, and the page has the
-    /// keys.
-    fn close_find(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.finding = false;
-        self.page.update(cx, |p, cx| p.end_find(cx));
-        let focus = self.page.read(cx).focus_handle(cx);
-        window.focus(&focus, cx);
-        cx.notify();
-    }
-
-    /// Finds what's in the find box, as it's typed.
-    fn run_find(&mut self, cx: &mut Context<Self>) {
-        if !self.finding {
-            return;
-        }
-        let query = field::value(&self.find, cx);
-        self.page.update(cx, |p, cx| p.find(&query, false, cx));
     }
 
     /// Puts the page's address in the field, unless something's being typed
@@ -310,7 +273,7 @@ impl PageTab {
             // The page the menu was for is gone.
             self.context = None;
             // A new page: the find, if open, is found in it.
-            self.run_find(cx);
+            self.find.update(cx, |f, cx| f.run(cx));
             // An address still waiting for the next frame isn't in the
             // field yet: it's not being typed in, and the new one replaces it.
             let typing =
@@ -359,12 +322,12 @@ impl PageTab {
         let k = &event.keystroke;
         let m = k.modifiers;
         let in_address = self.address.read(cx).focus_handle(cx).is_focused(window);
-        let in_find = self.find.read(cx).focus_handle(cx).is_focused(window);
+        let in_find = self.find.read(cx).has_keys(window, cx);
         let plain = !m.control && !m.alt && !m.shift && !m.platform;
         // A field's or the menu's own Esc.
         if k.key == "escape" && plain {
             let handled = if in_find {
-                self.close_find(window, cx);
+                self.find.update(cx, |f, cx| f.close(window, cx));
                 true
             } else if in_address {
                 self.drop_address(window, cx);
@@ -714,93 +677,19 @@ impl PageTab {
             )
     }
 
-    /// The find box, at the page's top right: the field, which match of how
-    /// many, the one before and the next, and closing it.
-    fn render_find(&self, t: &Theme, cx: &mut Context<Self>) -> Option<AnyElement> {
-        if !self.finding {
+    /// The find box, at the page's top right, under the bar and what's
+    /// told.
+    fn render_find(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        if !self.find.read(cx).is_open() {
             return None;
         }
-        let typed = !field::value(&self.find, cx).is_empty();
-        let count = match (typed, self.page.read(cx).found()) {
-            (false, _) | (true, None) => String::new(),
-            (true, Some((_, Some(0)))) => "No results".into(),
-            (true, Some((current, Some(total)))) => format!("{} of {total}", current + 1),
-            (true, Some((current, None))) => format!("{}", current + 1),
-        };
-        let found = matches!(self.page.read(cx).found(), Some((_, Some(n)))  if n > 0);
+        let top = self.bar_height() + 4. + if self.told.is_some() { TOLD } else { 0. };
         Some(
             div()
                 .absolute()
-                .top(px(self.bar_height()
-                    + 4.
-                    + if self.told.is_some() { TOLD } else { 0. }))
+                .top(px(top))
                 .right(px(12.))
-                .flex()
-                .items_center()
-                .gap(px(4.))
-                .pl(px(8.))
-                .pr(px(4.))
-                .py(px(4.))
-                .bg(t.raised)
-                .border_1()
-                .border_color(t.border)
-                .rounded(px(6.))
-                .shadow_lg()
-                .text_size(px(12.5))
-                .occlude()
-                .child(
-                    div()
-                        .w(px(200.))
-                        .h(px(24.))
-                        .px(px(6.))
-                        .flex()
-                        .items_center()
-                        .bg(t.chrome)
-                        .border_1()
-                        .border_color(t.accent)
-                        .rounded(px(4.))
-                        .child(Input::new(&self.find).appearance(false).px_0().flex_1()),
-                )
-                .child(
-                    div()
-                        .w(px(70.))
-                        .text_center()
-                        .text_size(px(12.))
-                        .text_color(t.muted)
-                        .child(count),
-                )
-                .child(
-                    button(
-                        t,
-                        "page-find-previous",
-                        "icons/chevron-up.svg",
-                        "Previous  Shift+Enter",
-                        found,
-                    )
-                    .on_click(
-                        cx.listener(|this, _, _, cx| {
-                            this.page.update(cx, |p, _| p.find_step(false))
-                        }),
-                    ),
-                )
-                .child(
-                    button(
-                        t,
-                        "page-find-next",
-                        "icons/chevron-down.svg",
-                        "Next  Enter",
-                        found,
-                    )
-                    .on_click(
-                        cx.listener(|this, _, _, cx| {
-                            this.page.update(cx, |p, _| p.find_step(true))
-                        }),
-                    ),
-                )
-                .child(
-                    button(t, "page-find-close", "icons/close.svg", "Close  Esc", true)
-                        .on_click(cx.listener(|this, _, window, cx| this.close_find(window, cx))),
-                )
+                .child(self.find.clone())
                 .into_any_element(),
         )
     }
@@ -1254,7 +1143,7 @@ impl Render for PageTab {
                         )
                     }),
             )
-            .children(self.render_find(&t, cx))
+            .children(self.render_find(cx))
             .map(|d| match self.bar {
                 true => d.children(self.render_menu(&t, cx)),
                 // The line the bar would have under it.

@@ -98,6 +98,7 @@ pub enum Id {
     SaveAs,
     ReplaceNext,
     ReplaceAll,
+    FindRendered,
     PreviousFile,
     NextFile,
     Unstaged,
@@ -360,6 +361,13 @@ pub const TABLE: &[Shortcut] = &[
         "Replace every match",
         File,
         &["ctrl-alt-enter"],
+    ),
+    row(
+        Id::FindRendered,
+        "find-in-markdown",
+        "Find in rendered markdown",
+        File,
+        &["ctrl-f"],
     ),
     row(
         Id::PictureZoomIn,
@@ -873,6 +881,9 @@ mod tests {
         assert_eq!(found(Terminal, &source), None);
         assert_eq!(found(FileList, "f5"), Some(Id::Refresh));
         assert_eq!(found(FileList, "k"), Some(Id::PreviousFile));
+        // Find, in a page and in rendered markdown, each changed apart.
+        assert_eq!(found(Page, "ctrl-f"), Some(Id::Find));
+        assert_eq!(found(File, "ctrl-f"), Some(Id::FindRendered));
         assert_eq!(found(Terminal, "ctrl-shift-c"), Some(Id::Copy));
         // The character, with or without the Shift that made it.
         assert_eq!(found(Page, "ctrl-shift-="), Some(Id::ZoomIn));
