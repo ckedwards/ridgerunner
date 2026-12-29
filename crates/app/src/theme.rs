@@ -751,7 +751,12 @@ impl Theme {
             ThemeMode::Light
         };
         Components::change(mode, window, cx);
-        let theme = Components::global_mut(cx);
+        // Through `update`, so the tokens the components paint their
+        // backgrounds from, such as the find bar's, take these colors too.
+        Components::update(cx, |theme| self.set_components(theme));
+    }
+
+    fn set_components(&self, theme: &mut gpui_kit::component::Theme) {
         theme.font_family = UI_FONT.into();
         theme.mono_font_family = mono();
         // 9pt, as the terminal draws.
@@ -774,6 +779,16 @@ impl Theme {
         theme.primary_foreground = self.bg;
         theme.popover = self.raised;
         theme.popover_foreground = self.text;
+        // The find bar's buttons, and the fold arrows: their icons, and
+        // their backgrounds hovered, pressed and on.
+        theme.secondary = self.raised;
+        theme.secondary_foreground = self.text;
+        theme.secondary_hover = self.hover;
+        theme.secondary_active = self.hover;
+        theme.button = self.raised;
+        theme.button_foreground = self.text;
+        theme.button_hover = self.hover;
+        theme.button_active = self.hover;
         theme.link = self.accent;
         theme.scrollbar = gpui::transparent_black();
         theme.scrollbar_thumb = Hsla {
