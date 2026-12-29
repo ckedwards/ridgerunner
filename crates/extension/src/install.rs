@@ -53,6 +53,8 @@ impl Store {
 }
 /// The helper's program name.
 pub const HELPER: &str = "ridgerunner-extension-host";
+/// Where macOS keeps the apps installed for every user.
+const APPLICATIONS: &str = "/Applications";
 /// The file beside the helper naming the one program it answers: the
 /// Ridgerunner app that placed it.
 pub const APP: &str = "app";
@@ -148,12 +150,17 @@ pub const BROWSERS: &[Browser] = &[
 impl Browser {
     /// Whether it's installed or has run as this user.
     pub fn present(&self, home: &Path) -> bool {
+        self.present_in(home, Path::new(APPLICATIONS))
+    }
+
+    /// `present`, with macOS's folder of every user's apps given.
+    fn present_in(&self, home: &Path, applications: &Path) -> bool {
         if self.home(home).is_dir() {
             return true;
         }
         cfg!(target_os = "macos")
             && (self.mac_profiles.is_some_and(|p| home.join(p).is_dir())
-                || Path::new("/Applications").join(self.mac_app).is_dir()
+                || applications.join(self.mac_app).is_dir()
                 || home.join("Applications").join(self.mac_app).is_dir())
     }
 
@@ -303,8 +310,14 @@ pub fn write_manifest(path: &Path, manifest: &Value) -> Result<(), String> {
 /// Registers `helper` with every browser found under `home`; the browsers it
 /// couldn't register with, with why.
 pub fn register(home: &Path, helper: &Path) -> Vec<(&'static str, String)> {
+    register_in(home, Path::new(APPLICATIONS), helper)
+}
+
+/// `register`, with macOS's folder of every user's apps given, so a test
+/// doesn't find the browsers of the machine it runs on.
+fn register_in(home: &Path, applications: &Path, helper: &Path) -> Vec<(&'static str, String)> {
     let mut failed = Vec::new();
-    for b in BROWSERS.iter().filter(|b| b.present(home)) {
+    for b in BROWSERS.iter().filter(|b| b.present_in(home, applications)) {
         if let Err(e) = write_manifest(&b.manifest_path(home), &manifest(b.kind, helper)) {
             failed.push((b.name, e));
         }
@@ -485,7 +498,8 @@ mod tests {
         let chrome = &BROWSERS[1];
         std::fs::create_dir_all(firefox.home(&home)).unwrap();
         std::fs::create_dir_all(chrome.home(&home)).unwrap();
-        assert!(register(&home, Path::new("/x/helper")).is_empty());
+        let applications = home.join("no-applications");
+        assert!(register_in(&home, &applications, Path::new("/x/helper")).is_empty());
         let written: Value =
             serde_json::from_str(&std::fs::read_to_string(chrome.manifest_path(&home)).unwrap())
                 .unwrap();
