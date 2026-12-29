@@ -288,6 +288,19 @@ impl Store {
         let mut file = options
             .open(path)
             .with_context(|| format!("opening {}", path.display()))?;
+        // One writer: a second waxwing on the same session, as when a new
+        // ridged starts one while an old one's still runs, is refused. The
+        // lock goes with the file, when the store is dropped or the process
+        // ends.
+        match file.try_lock() {
+            Ok(()) => {}
+            Err(std::fs::TryLockError::WouldBlock) => {
+                bail!("session {} is open in another waxwing", header.session)
+            }
+            Err(std::fs::TryLockError::Error(e)) => {
+                return Err(e).with_context(|| format!("locking {}", path.display()));
+            }
+        }
         let (found, seq, state, good) = replay(&mut file, path)?;
         let header = match found {
             Some(found) => {
@@ -542,6 +555,20 @@ mod tests {
     }
 
     #[test]
+    fn a_session_has_one_writer() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("s.jsonl");
+        let first = Store::open(&path, header()).unwrap();
+        let second = Store::open(&path, header()).err().unwrap();
+        assert!(
+            second.to_string().contains("open in another waxwing"),
+            "{second}"
+        );
+        drop(first);
+        Store::open(&path, header()).unwrap();
+    }
+
+    #[test]
     fn a_torn_last_line_is_dropped() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("s1.jsonl");
@@ -561,6 +588,7 @@ mod tests {
                 message: Box::new(msg("a2", "after")),
             }])
             .unwrap();
+        drop(store);
         let store = Store::open(&path, header()).unwrap();
         assert_eq!(store.state().conversation.len(), 2);
     }
