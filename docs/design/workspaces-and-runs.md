@@ -170,25 +170,74 @@ auto-merge, from the run's chip panel, set the run to close, and walk away.
 ## The agent
 
 - **One agent per run.** More agents means more runs, each in its own worktree.
-- **A sidebar, not a tab:** the agent's terminal is on the right of every tab, beside the
-  sidebar's [Commands](#commands), and collapses,
+- **A sidebar, not a tab:** the agent's terminal, or [Waxwing](#waxwing)'s own view, is on the
+  right of every tab, beside the sidebar's [Commands](#commands), and collapses,
   resizes from its edge, and widens to fill the run.
 - **The app starts the agent** itself, rather than it being typed into a shell, so it knows how
   to resume it. Claude Code came first; GitHub Copilot's CLI is the second, as in
-  [Copilot](#copilot).
-- **The default agent** is asked at the first launch, over everything else, and kept in the
+  [Copilot](#copilot); Waxwing, Ridgerunner's own, is the third, as in [Waxwing](#waxwing).
+- **The default agent** is asked at the first launch, over everything else (1, 2 or 3 answers), and kept in the
   state file; settings change it. The new-run dialog picks the agent for one run; a run the
   agent starts gets the same agent as the one that asked.
-- **Switching a run's agent** is from its name on the agent's bar, after a question: the
-  conversation it had ends and the other agent starts fresh in the same folder, as there's
-  no handing a conversation over.
+- **Switching a run's agent** is from its name on the agent's bar, after a question, which
+  offers the next agent and the others beside it: the conversation it had ends and the other
+  agent starts fresh in the same folder, as there's no handing a conversation over.
 - **Each agent shows its mark** beside its name: in the first launch's question, the new-run
-  dialog and the agent's bar. Claude's is in its orange, Copilot's in the theme's text.
+  dialog and the agent's bar. Claude's is in its orange, Copilot's in the theme's text,
+  Waxwing's, a bird (Lucide's `bird`), in the theme's accent.
 - **An agent that isn't installed is grayed out** and can't be picked: `ridged` asks the
   user's login shell, which starts the agents, with `command -v`, at each connection. The
   first launch's question asks this machine; the new-run dialog asks the workspace's host,
   but not a devcontainer's, whose container isn't up yet; a switch asks where the run's
   agent works. Until a host answers, or when it has neither agent, both can be picked.
+  Waxwing is there wherever the app carries a `waxwing` for the host's system, as it does
+  `ridged`.
+
+### Waxwing
+
+Ridgerunner's own agent, on goose's loop library behind an engine of its own, as in
+[Architecture](architecture.md)'s "Runs Waxwing's sessions" and the decisions in
+`docs/decisions/2026-12-29-waxwing-*.md`.
+
+- **Drawn by the app,** not in a terminal: the transcript, and a prompt box under it.
+- **The transcript:** the user's prompts on a shade of their own, with no outline; the agent's
+  text as markdown, its links followed as a file's are; its thinking folded under "▸ Thinking";
+  and each tool call on a line: ✓, ✗ or · while it runs, what it did (Read, Search, Edit, Run,
+  Plan), and its files as links that show them in Files. A click on the line shows the end of
+  what the call gave back. A command's line has "terminal ↗", which shows its terminal in
+  Commands. What compaction hid isn't shown. A reply shows as it's written, and the saved entry
+  takes its place.
+- **The prompt box:** Enter sends, Shift+Enter starts a new line. While a turn runs it doesn't
+  send: Send becomes Cancel, and the shortcut "Cancel the turn" (Esc, in Waxwing) cancels too.
+  A message of the app's, such as Fix CI's or Ask Waxwing's, waits under the transcript, "Sent
+  once the turn ends", and goes then.
+- **Under the box:** what it's doing ("Working…", or the loop's note, as when compacting), and
+  the model, the context's size and what the session has cost, as Waxwing's log keeps it. What went
+  wrong shows above the box in the error color, plainly, until the next prompt: the provider's
+  error, a turn that took as many steps as one may, or the key.
+- **The key** is read on the user's machine when a session starts, from where Waxwing's config
+  (`~/.config/waxwing/config.toml`, or `$WAXWING_CONFIG`) says: an environment variable, by
+  default `ANTHROPIC_API_KEY`, a command, or the keychain. It's kept in the app's memory only,
+  to start the session again on a new link, and sent in the message that starts it. With none,
+  the view says what's missing and where to set it up. The new-run dialog's and the first
+  launch's note says where the key comes from. The model, effort and compaction come from the
+  same config.
+- **Edits** show in Changes as any change to the worktree does. **Commands** run each in a
+  plain terminal of the run, in the Commands tab's history as "Waxwing", and the agent is
+  answered with its output once it ends.
+- **Approval is by policy:** every call is allowed for now; a call waiting on the user would
+  show Allow and Deny on its line.
+- **Restoring:** a session is kept in `ridged` as a terminal is, and in Waxwing's log by the
+  agent's conversation, so a restart of the app attaches to it, and one `ridged` lost starts again
+  from its log when its run is shown. A turn cut short when `waxwing` stopped offers Resume. A
+  prompt not taken yet when the session opens again, as after the link dropped, goes again with
+  its ID, which Waxwing takes once.
+- **A separate agent,** as Fix CI's option and Sync stack's conflicts start, is Claude Code for a
+  Waxwing run, as Waxwing has no command line for one yet.
+- **Left out for now:** the app's tools (browser pages, showing a file, starting and closing
+  runs), review in the diff view, a terminal per command beyond the plain one, context chips,
+  the model and effort pickers and `/compact`, steering, edits shown as they're written, plan
+  mode and undo. They come in later runs, as the decisions say.
 
 ### Copilot
 
@@ -397,6 +446,9 @@ machine or the daemon restarts, the app reopens everything as it was:
   file that doesn't read is moved aside, as `state.json.bad-<seconds since the epoch>`, before
   the app writes a new one. A saved workspace that doesn't read, or whose target doesn't, is
   left closed and kept in the file as it was, and the app says so.
+- **Waxwing's sessions** are named as the agent's terminal is, and their log in Waxwing by the
+  agent's conversation, as Claude Code's are: a launch only attaches to one `ridged` kept, and
+  one it lost starts from its log when its run is shown, as in [Waxwing](#waxwing).
 - **Agent conversations:** the app starts Claude Code with a session ID of its own choosing
   (`--session-id <uuid>`) and keeps it, and a restore runs `claude --resume <uuid>`. Both flags
   are in Claude Code 2.1.337. `sh` picks between them by whether the conversation's transcript

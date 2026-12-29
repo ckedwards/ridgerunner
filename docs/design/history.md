@@ -47,8 +47,10 @@ Beyond the spikes:
   It's a third agent beside Claude Code and GitHub Copilot, which stay in a terminal. The first
   run builds the skeleton (the loop, its session store, the tools, the session in `ridged` and
   the native view); review, a terminal per command, context chips, pickers, plan mode and undo
-  come in runs after it. The decisions are in `docs/decisions/2026-12-29-waxwing-*.md`, from the
-  spikes `spike/native-agent` and `spike/waxwing-loop`. This replaces the earlier note to try
+  come in runs after it. The third agent and its view are in
+  [Workspaces and runs](workspaces-and-runs.md#waxwing); the other decisions are in
+  `docs/decisions/2026-12-29-waxwing-*.md`, from the spikes `spike/native-agent` and
+  `spike/waxwing-loop`. This replaces the earlier note to try
   oh-my-pi's RPC mode, which the first spike weighed against goose and left.
 
 After 1.0:
