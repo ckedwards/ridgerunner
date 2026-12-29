@@ -139,13 +139,26 @@ impl Root {
                         match mark {
                             Mark::Agent => dot(t.accent),
                             Mark::Unsaved => dot(t.text),
+                            // On a backing of its own, so the icon's lines
+                            // don't run through the digits.
                             Mark::Count(n) => div()
                                 .absolute()
-                                .bottom(px(0.))
-                                .right(px(2.))
-                                .text_size(px(9.))
-                                .line_height(px(11.))
-                                .text_color(t.muted)
+                                .bottom(px(-1.))
+                                .right(px(-2.))
+                                .min_w(px(15.))
+                                .h(px(14.))
+                                .px(px(3.))
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .rounded(px(5.))
+                                .border_1()
+                                .border_color(t.chrome)
+                                .bg(t.border)
+                                .text_size(px(10.5))
+                                .line_height(px(12.))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(t.bright)
                                 .child(short_count(n)),
                         }
                     })),
