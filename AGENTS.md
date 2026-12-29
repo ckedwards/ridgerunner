@@ -1,6 +1,6 @@
 # Ridgerunner
 
-Rust, with GPUI for the app. The design, the order of work and the decisions made so far are in `docs/design.md`. The work goes through the spikes listed there, in order; the app is being built in `crates/`, from the seventh on.
+Rust, with GPUI for the app, which is built in `crates/`. The design, the order of work and the decisions made so far are in `docs/design.md`.
 
 ## Before 1.0
 
@@ -17,6 +17,21 @@ The app is small on purpose: the feature list in `docs/design.md` is the product
 - Don't add a feature, setting or panel that isn't there. Say what you'd add and why, and leave it out.
 - That limits what you add on your own, not what the user can choose: a feature they ask for goes in, and onto the feature list in `docs/design.md`.
 - A change that makes or reverses a design decision updates `docs/design.md` in the same pull request, with a row in its decisions table.
+
+## Spikes
+
+A spike answers a question for the real implementation: whether something works, and how it should be built. Its code is throwaway; what it leaves is the answer, written down for the run that builds the real thing. Spend the effort on a clear answer, not on polish.
+
+- **Where:** a project of its own in `experiments/<name>/`, on a `spike/<name>` branch in a run of its own, committed as `test:` with no scope. The branch stays on this machine: no push and no pull request, unless the user asks for one. `master` holds no spikes.
+- **The findings** are the spike's `README.md`, which the implementing run reads with `git show spike/<name>:experiments/<name>/README.md`. It says:
+  - what worked, and what failed and why;
+  - the numbers measured, with the machine and the date;
+  - the steps for the user to run it on their own machine;
+  - a sketch of the real path: where it goes in `crates/`, what to take from the spike and what to write fresh;
+  - what's left open, and the decisions it needs, as questions for the user.
+- **On another machine:** bundle the branch outside the repository, `git bundle create <file> origin/master..spike/<name>`, and give the user the file's path and the commands to run it there, starting with `git fetch <file> spike/<name>:spike/<name>` in a clone with `master` up to date. What they report goes in the README, under the platform it ran on.
+- **Decisions:** a spike's results become a decision in `docs/design.md` only when the user makes it. The README proposes; the user decides.
+- **When it's done:** tell the user the README is ready to read. When they want the real thing built, `start_run` it, with a prompt that names the branch and the README and carries the sketch of the real path. The spike's branch stays until the user deletes it.
 
 ## Commits
 
@@ -58,6 +73,8 @@ Ridgerunner is to be MIT-licensed. Don't add a dependency under the GPL or AGPL:
 
 No secrets in the repository: it's to be public. Betterleaks (`scripts/secrets.sh`) checks what's staged in the pre-commit hook, and the branch's whole history in the pre-push hook and CI; an exception for a test fixture or placeholder goes in `.betterleaks.toml`, limited to its rule and file, with why. When the file moves, the exception keeps the old path too, as earlier commits have it there.
 
+No personal details either, in files, commits, branches or pull requests: not the user's employer, its domains or IDs, nor their machines, accounts or email. Write generically: "a Mac", "another machine", `example.com` in an example (`contoso` only where it needs a company), and no corporate site that isn't needed. The repository's own address, `ckedwards/ridgerunner`, is public already.
+
 ## Workflows
 
 Actions used in `.github/workflows/` are pinned in `.github/workflows/actions.lock`. After adding or changing a workflow, run `gh actions-lock` and commit the lockfile with it; the pre-commit hook refuses a workflow whose actions aren't pinned.
@@ -66,7 +83,6 @@ Actions used in `.github/workflows/` are pinned in `.github/workflows/actions.lo
 
 - The hooks: `scripts/setup.sh` turns them on, once per clone. Worktrees of a clone share them.
 - The hooks' own tests: `scripts/commit-lint.test.sh`.
-- Spikes: each is a project of its own in `experiments/<name>/`, committed as `test:` with no scope.
 - The app: Rust and Zig are pinned (`rust-toolchain.toml`, `mise.toml`; Zig builds libghostty). Build `ridged` for each platform the app carries with `cargo build --release -p daemon --target <target>`, for `x86_64-unknown-linux-musl` and `aarch64-unknown-linux-musl` (a Mac adds `aarch64-apple-darwin`), then run `mise exec -- cargo run --release -p ridgerunner -- [place…]`. `scripts/ridged.sh <folder>` builds the lot into a folder, the layout `RIDGED_DIR` points the app at: a place is a folder, or `<target>:<folder>` such as `ssh:devbox:/srv/api`.
 - The app beside another Ridgerunner, such as the installed one or another worktree's: `scripts/dev.sh [--keep] [place…]` builds and runs this checkout's with its own state, browser profile and `ridged` server, in `target/dev/`, so it touches none of the other's workspaces or terminals. When the app exits, its server on this machine ends too, with the terminals and agents in it; `--keep` leaves them running, to test that they're there when the app starts again.
 - Tests: `cargo test --workspace`.
