@@ -1112,7 +1112,11 @@ fn handle(
             std::thread::spawn(move || stop_server(&server));
         }
         Request::WaxwingOpen(open) => waxwing::open(server, client, tx, open),
-        Request::WaxwingInput { session, input } => waxwing::input(server, tx, session, input),
+        Request::WaxwingInput {
+            session,
+            conversation,
+            input,
+        } => waxwing::input(server, tx, session, conversation, input),
         Request::ProjectFiles { path } => {
             let tx = tx.clone();
             std::thread::spawn(move || {

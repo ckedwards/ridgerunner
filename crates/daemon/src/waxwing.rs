@@ -144,6 +144,7 @@ impl Agent {
         for event in view.snapshot() {
             let _ = tx.send(Event::Waxwing {
                 session: self.name.clone(),
+                conversation: self.conversation.clone(),
                 event: json(event),
             });
         }
@@ -225,6 +226,7 @@ pub fn open(server: &Arc<Server>, client: u64, tx: &Sender<Event>, open: Box<pro
         Err(error) => {
             let _ = tx.send(Event::WaxwingEnded {
                 session: open.session.clone(),
+                conversation: open.conversation.clone(),
                 error: Some(error),
             });
         }
@@ -276,7 +278,10 @@ pub(crate) fn start(
             let terminals = stop(old);
             end_sessions(server, &terminals);
             agents = server.waxwing.lock().unwrap();
-            if let Some(agent) = agents.get(&open.session) {
+            // Started meanwhile, by another open of this conversation.
+            if let Some(agent) = agents.get(&open.session)
+                && agent.conversation == open.conversation
+            {
                 agent.attach(client, tx);
                 return;
             }
@@ -290,6 +295,7 @@ pub(crate) fn start(
         Err(error) => {
             let _ = tx.send(Event::WaxwingEnded {
                 session: open.session.clone(),
+                conversation: open.conversation.clone(),
                 error: Some(error),
             });
         }
@@ -417,6 +423,7 @@ fn spawn(
         }
         agent.tell(Event::WaxwingEnded {
             session: agent.name.clone(),
+            conversation: agent.conversation.clone(),
             error,
         });
     });
@@ -432,6 +439,7 @@ fn heard(server: &Arc<Server>, agent: &Arc<Agent>, output: Output) {
             if let Some((_, tx)) = &view.attached {
                 let _ = tx.send(Event::Waxwing {
                     session: agent.name.clone(),
+                    conversation: agent.conversation.clone(),
                     event: json(&event),
                 });
             }
@@ -525,6 +533,7 @@ fn run(
     }
     agent.tell(Event::WaxwingCommand {
         session: agent.name.clone(),
+        conversation: agent.conversation.clone(),
         call,
         terminal,
     });
@@ -539,9 +548,17 @@ fn run(
     }
 }
 
-/// `WaxwingInput`: passed on to the session's `waxwing`.
-pub fn input(server: &Server, tx: &Sender<Event>, session: String, input: proto::WaxwingInput) {
-    let agent = server.waxwing.lock().unwrap().get(&session).cloned();
+/// `WaxwingInput`: passed on to the session's `waxwing`, if it's in that
+/// conversation.
+pub fn input(
+    server: &Server,
+    tx: &Sender<Event>,
+    session: String,
+    conversation: String,
+    input: proto::WaxwingInput,
+) {
+    let agent = (server.waxwing.lock().unwrap().get(&session).cloned())
+        .filter(|agent| agent.conversation == conversation);
     let input = match input {
         proto::WaxwingInput::Prompt { request, text } => Input::Prompt { request, text },
         proto::WaxwingInput::Resume => Input::Resume,
@@ -561,6 +578,7 @@ pub fn input(server: &Server, tx: &Sender<Event>, session: String, input: proto:
     if !agent.is_some_and(|agent| agent.send(&input)) {
         let _ = tx.send(Event::WaxwingEnded {
             session,
+            conversation,
             error: Some("Waxwing isn't running for this run: open it again".into()),
         });
     }
@@ -787,7 +805,7 @@ for line in sys.stdin:
     }
 
     fn input_to(server: &Server, tx: &Sender<Event>, input: proto::WaxwingInput) {
-        super::input(server, tx, "/w#1/agent".into(), input);
+        super::input(server, tx, "/w#1/agent".into(), "c-1".into(), input);
     }
 
     #[test]
@@ -932,13 +950,38 @@ for line in sys.stdin:
             panic!("{seen:?}")
         };
         assert_eq!(session, "c-2");
+        // Each event says which conversation it's from, so the app can tell
+        // the old one's last from the new one's.
+        assert!(seen.iter().all(|e| match e {
+            Event::Waxwing { conversation, .. } => conversation == "c-2",
+            _ => true,
+        }));
         let gone = until(&first, |e| matches!(e, Event::WaxwingEnded { .. }));
         assert!(matches!(
             gone.last(),
-            Some(Event::WaxwingEnded { error: None, .. })
+            Some(Event::WaxwingEnded { error: None, conversation, .. }) if conversation == "c-1"
         ));
-        let agents = fake.server.waxwing.lock().unwrap();
-        assert_eq!(agents.get("/w#1/agent").unwrap().conversation, "c-2");
+        assert_eq!(
+            fake.server.waxwing.lock().unwrap()["/w#1/agent"].conversation,
+            "c-2"
+        );
+
+        // Input for the old conversation doesn't reach the new one.
+        let (tx, rx) = mpsc::channel();
+        let input = proto::WaxwingInput::Prompt {
+            request: "r".into(),
+            text: "true".into(),
+        };
+        super::input(&fake.server, &tx, "/w#1/agent".into(), "c-1".into(), input);
+        assert!(matches!(
+            rx.try_recv(),
+            Ok(Event::WaxwingEnded { error: Some(_), conversation, .. }) if conversation == "c-1"
+        ));
+        std::thread::sleep(Duration::from_millis(300));
+        assert!(
+            !second.try_iter().any(|e| ended(&e)),
+            "the new conversation took no turn"
+        );
     }
 
     #[test]

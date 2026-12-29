@@ -378,9 +378,11 @@ pub enum Request {
     /// only while the session's `waxwing` runs: after `ridged` restarts, a
     /// session waits for the app to send it again.
     WaxwingOpen(Box<WaxwingOpen>),
-    /// Something for a running Waxwing session to do.
+    /// Something for a running Waxwing session to do: the one in
+    /// conversation `conversation`, as `WaxwingOpen` named it.
     WaxwingInput {
         session: String,
+        conversation: String,
         input: WaxwingInput,
     },
 }
@@ -1003,8 +1005,13 @@ pub enum Event {
     /// as the JSON `waxwing` writes it, since postcard carries neither its
     /// tagged enums nor the tools' JSON inputs. An app that attaches gets an
     /// `opened` event first, with the whole transcript and the state.
+    ///
+    /// These events name the conversation too: a session name is the run's
+    /// agent's whichever conversation it's in, and an old one's last events
+    /// can come after the app has opened the next.
     Waxwing {
         session: String,
+        conversation: String,
         event: String,
     },
     /// Waxwing session `session` runs a command, tool call `call`, in
@@ -1013,6 +1020,7 @@ pub enum Event {
     /// command's of the Commands tab are.
     WaxwingCommand {
         session: String,
+        conversation: String,
         call: String,
         terminal: String,
     },
@@ -1020,6 +1028,7 @@ pub enum Event {
     /// why, if it didn't end as asked. `WaxwingOpen` starts it again.
     WaxwingEnded {
         session: String,
+        conversation: String,
         error: Option<String>,
     },
     PtyOutput {
@@ -1454,6 +1463,7 @@ mod tests {
             &mut bytes,
             &Request::WaxwingInput {
                 session: "w#r".into(),
+                conversation: "0b6f3f1e-58a4-4c55-9d2e-6c3b8f0e2a71".into(),
                 input: input.clone(),
             },
         )
