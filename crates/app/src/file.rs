@@ -241,7 +241,10 @@ struct Gutter {
     /// Where its line numbers end, short of the text by the gutter's other
     /// columns: the fold arrows and change marks.
     numbers: gpui::Pixels,
-    /// How far down its first line starts: its padding.
+    /// How far down its text area starts: under its find bar, while that's
+    /// open, which is drawn above the text area rather than over it.
+    area: gpui::Pixels,
+    /// How far down its text area its first line starts: its padding.
     top: gpui::Pixels,
 }
 
@@ -252,12 +255,14 @@ impl Gutter {
     fn measure(e: &EditorState, area: gpui::Bounds<gpui::Pixels>) -> Option<Self> {
         let bounds = e.text_bounds()?;
         let text = bounds.origin.x + e.text_origin_offset()? - e.scroll_offset().x - area.origin.x;
+        let view = e.input_bounds().origin.y;
         Some(Self {
             text,
             numbers: numbers_end(e, area.origin.x)
                 .unwrap_or(e.line_number_width())
                 .min(text),
-            top: bounds.origin.y - area.origin.y,
+            area: view - area.origin.y,
+            top: bounds.origin.y - view,
         })
     }
 }
@@ -889,8 +894,8 @@ impl FileView {
             }
             return;
         };
-        // Rows scrolled past the top of the editor's area, where the pinned
-        // lines are drawn, rather than past the top of its text: a line
+        // Rows scrolled past the top of the editor's text area, where the
+        // pinned lines are drawn, rather than past the top of its text: a line
         // reaches its place under them when it's drawn there.
         let padding = self.padding();
         let scrolled = ((-e.scroll_y_f64() - padding) / f64::from(f32::from(height))) as f32;
@@ -939,7 +944,7 @@ impl FileView {
         cx.notify();
     }
 
-    /// How far below the top of the editor's area its text starts.
+    /// How far below the top of the editor's text area its text starts.
     fn padding(&self) -> f64 {
         self.gutter
             .get()
@@ -974,6 +979,7 @@ impl FileView {
         let Gutter {
             text: origin,
             numbers,
+            area,
             ..
         } = self.gutter.get()?;
         let bottom = (self.sticky.iter()).fold(0f32, |most, p| most.max(p.at + 1.));
@@ -1016,7 +1022,7 @@ impl FileView {
         Some(
             div()
                 .absolute()
-                .top_0()
+                .top(area)
                 .left_0()
                 .right_0()
                 .h(height * bottom)
@@ -1772,8 +1778,18 @@ impl Render for FileView {
                 .child({
                     // Drawn after the editor, so it's laid out by then.
                     let (gutter, editor) = (self.gutter.clone(), self.editor.clone());
+                    let view = cx.entity_id();
                     gpui::canvas(
-                        move |area, _, cx| gutter.set(Gutter::measure(editor.read(cx), area)),
+                        move |area, _, cx| {
+                            let measured = Gutter::measure(editor.read(cx), area);
+                            let was = gutter.replace(measured);
+                            // The find bar opening or closing moves the text
+                            // area without changing this view: drawn again,
+                            // the pinned lines move with it.
+                            if was.map(|g| g.area) != measured.map(|g| g.area) {
+                                cx.defer(move |cx| cx.notify(view));
+                            }
+                        },
                         |_, _, _, _| {},
                     )
                     .absolute()
