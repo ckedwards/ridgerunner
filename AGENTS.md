@@ -22,7 +22,7 @@ The app is small on purpose: the feature list in `docs/design.md` is the product
 
 A spike answers a question for the real implementation: whether something works, and how it should be built. Its code is throwaway; what it leaves is the answer, written down for the run that builds the real thing. Spend the effort on a clear answer, not on polish.
 
-- **Where:** a project of its own in `experiments/<name>/`, on a `spike/<name>` branch in a run of its own, committed as `test:` with no scope. The branch stays on this machine: no push and no pull request, unless the user asks for one. (`experiments/` on `master` holds the first six spikes, from before this; later ones live on their branches only.)
+- **Where:** a project of its own in `experiments/<name>/`, on a `spike/<name>` branch in a run of its own, committed as `test:` with no scope. The branch stays on this machine: no push and no pull request, unless the user asks for one. `master` holds no spikes.
 - **The findings** are the spike's `README.md`, which the implementing run reads with `git show spike/<name>:experiments/<name>/README.md`. It says:
   - what worked, and what failed and why;
   - the numbers measured, with the machine and the date;
@@ -73,7 +73,7 @@ Ridgerunner is to be MIT-licensed. Don't add a dependency under the GPL or AGPL:
 
 No secrets in the repository: it's to be public. Betterleaks (`scripts/secrets.sh`) checks what's staged in the pre-commit hook, and the branch's whole history in the pre-push hook and CI; an exception for a test fixture or placeholder goes in `.betterleaks.toml`, limited to its rule and file, with why. When the file moves, the exception keeps the old path too, as earlier commits have it there.
 
-No personal details either, in files, commits, branches or pull requests: not the user's employer, its domains or IDs, nor their machines, accounts or email. Write generically: "a Mac", "another machine", `contoso.com` in an example. The repository's own address, `ckedwards/ridgerunner`, is public already.
+No personal details either, in files, commits, branches or pull requests: not the user's employer, its domains or IDs, nor their machines, accounts or email. Write generically: "a Mac", "another machine", `example.com` in an example (`contoso` only where it needs a company), and no corporate site that isn't needed. The repository's own address, `ckedwards/ridgerunner`, is public already.
 
 ## Workflows
 
