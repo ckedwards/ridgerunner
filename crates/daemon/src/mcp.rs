@@ -45,9 +45,11 @@ never which run: only work that continues your run's own branch stays in it. \
 A run on the default branch, such as one in the main checkout, makes every change through `start_run`, \
 and its checkout stays on that branch. \
 A stack is the exception: one run holds the whole stack, its worktree walking the stack's branches. \
-The next pull request in your stack stays in your run, on a branch you add to the stack when you create it, \
-before committing or pushing (`gh stack add`, or `gh stack init` with both branches if there's no stack yet); \
-work that doesn't depend on your branch or stack gets `start_run`, \
+The next pull request in your stack stays in your run, on a branch made from your current one. \
+If `gh stack` is installed, add the branch to the stack when you create it, before committing or pushing \
+(`gh stack add`, or `gh stack init` with both branches if there's no stack yet); \
+if not, make it with git and give its pull request your current branch as its base. \
+Work that doesn't depend on your branch or stack gets `start_run`, \
 even when another agent's message asks for it in your run. \
 When the user may truly mean your run, ask. \
 Reach other worktrees with `git -C <path>` and absolute paths, even for one command: \
@@ -400,8 +402,9 @@ mod tests {
             "never which run",
             "A run on the default branch",
             "A stack is the exception",
-            "add to the stack when you create it, before committing or pushing",
+            "add the branch to the stack when you create it, before committing or pushing",
             "`gh stack add`, or `gh stack init` with both branches",
+            "if not, make it with git",
             "doesn't depend on your branch or stack gets `start_run`",
             "even when another agent's message asks",
             "`git -C <path>`",

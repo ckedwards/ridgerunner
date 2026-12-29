@@ -1274,7 +1274,8 @@ into a run they started from the "+".
   with `start_run` its first change; "here", "now" or "fix this" say what and how soon, not which
   run; a run on the default branch changes nothing itself and starts a run for everything; a
   stack is the exception, its next pull request staying in the run on a branch added to the
-  stack as it's created, before a commit or push; work that doesn't depend on the run's branch
+  stack as it's created, before a commit or push, or, without `gh stack`, made with git, its
+  pull request based on the branch below; work that doesn't depend on the run's branch
   or stack starts a run also when another agent asks for it; and other worktrees are reached
   with `git -C`, since a `cd` can move the run. The tool's description says how, the
   instructions when.
@@ -2568,7 +2569,7 @@ one 908-byte version from January 2021, a library only, with no command and no r
 | 2026-12-28 | The pull request is a view, not a tab: GitHub's page with no address bar, and a button back to the pull request once the page is elsewhere. The user's request. One row over it says what's failing and starts Fix CI, their pick from mockups over a panel beside the page and a summary with the page a click away. Reverses: the pull request in one of the run's page tabs. It's still GitHub's own page, with no review threads of the app's |
 | 2026-12-28 | Proposed, the details of the views: Ctrl+1 to Ctrl+4 show them; Ctrl+Tab goes through the Bench's tabs only, and Ctrl+Shift+W does nothing elsewhere; "Diff" and "File" cross between Files and Changes; reload and a ⋯ menu stay in the pull request's row; and any pull request of the run's stack opens in the view. Some terminals send Ctrl+3 as Esc and Ctrl+4 as quit, which a program would no longer get |
 | 2026-12-28 | `ridged mcp`'s instructions say when and how a stack's next branch joins it: when the agent creates it, before committing or pushing, with `gh stack add` or `gh stack init`. An agent had made and pushed one with plain git, and until `gh stack` knew of it the run looked as if it held an unrelated branch. The user's decision |
-| 2026-12-28 | Proposed: the instructions place another agent's request by the same test as the user's, so work that doesn't depend on the run's branch or stack gets `start_run` even when the message asks for it in that run |
+| 2026-12-28 | Proposed, the details of that: where `gh stack` isn't installed, the branch is made with git and its pull request takes the branch below as its base; and another agent's request is placed by the same test as the user's, so work that doesn't depend on the run's branch or stack gets `start_run` even when the message asks for it in that run |
 
 ## References
 
