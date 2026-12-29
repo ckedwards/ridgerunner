@@ -208,7 +208,7 @@ impl Root {
         }
         let ws = &self.workspaces[w];
         let shown = match (run.view, &run.pull) {
-            (View::PullRequest, Some(p)) if ws.pull_request(&run.path, cx).is_some() => {
+            (View::PullRequest, Some(p)) if ws.shows_pull_page(run, cx) => {
                 out.push_str("Its Pull request view: ");
                 Some((p.number, &p.tab))
             }

@@ -1120,6 +1120,19 @@ pub fn ask_pull_request(
     }
 }
 
+/// The branch a folder is on, if it's on one: `git status` gives a detached
+/// HEAD a name of its own.
+pub fn on_branch(branch: Option<&str>) -> Option<&str> {
+    branch.filter(|b| *b != "(detached)")
+}
+
+/// Whether it isn't known yet if a folder on `branch` has a pull request:
+/// its branch's hasn't been answered, or it's on no branch, as midway through
+/// a rebase, which comes back to one.
+pub fn pull_request_pending(asked: Option<&AskedPullRequest>, branch: Option<&str>) -> bool {
+    on_branch(branch).is_none() || asked.is_none_or(|a| a.branch.as_deref() != branch || a.waiting)
+}
+
 impl Workspace {
     /// A workspace with no runs yet.
     pub fn new(host: Entity<Host>, path: String, devcontainer: bool, cx: &mut App) -> Self {
@@ -1740,6 +1753,15 @@ impl Workspace {
             .and_then(|asked| asked.pull_request.as_ref())
     }
 
+    /// Whether the run's pull request view shows its page: its branch has a
+    /// pull request, or may, and the page it had stays until that's known,
+    /// so a checkout or a rebase doesn't empty the view for a moment.
+    pub fn shows_pull_page(&self, run: &Run, cx: &App) -> bool {
+        let branch = self.host.read(cx).branch(&run.path);
+        self.pull_request(&run.path, cx).is_some()
+            || run.pull.is_some() && pull_request_pending(self.pull_requests.get(&run.path), branch)
+    }
+
     /// The page of the shown run's pull request, if it has one.
     fn shown_pull_url(&self, cx: &App) -> Option<String> {
         let run = self.run()?;
@@ -1812,7 +1834,7 @@ impl Workspace {
     /// the pages an agent is using, told they're on screen while it does.
     pub fn hide_pages(&mut self, shown: bool, awake: &HashSet<gpui::EntityId>, cx: &mut App) {
         let active = self.active_run;
-        let pull = self.shown_pull_url(cx).is_some();
+        let pull = self.run().is_some_and(|run| self.shows_pull_page(run, cx));
         for (r, run) in self.runs.iter_mut().enumerate() {
             let side = run.view.side();
             let files_on = shown && r == active && side.is_some();
@@ -2797,6 +2819,29 @@ mod tests {
         AgentState::Working.report(&mut agent, start + Duration::from_secs(20));
         AgentState::Done.report(&mut agent, start + Duration::from_secs(30));
         assert_eq!(run_state(agent, seen).0, RunState::Done);
+    }
+
+    #[test]
+    fn a_pull_request_is_pending_until_its_branch_is_answered() {
+        let asked = |waiting: bool| AskedPullRequest {
+            at: Instant::now(),
+            branch: Some("a".into()),
+            pull_request: None,
+            waiting,
+        };
+        assert!(pull_request_pending(None, Some("a")));
+        assert!(pull_request_pending(Some(&asked(true)), Some("a")));
+        // Checked out, and not asked for yet.
+        assert!(pull_request_pending(Some(&asked(false)), Some("b")));
+        // Midway through a rebase, answered for or not.
+        assert!(pull_request_pending(Some(&asked(false)), None));
+        let detached = AskedPullRequest {
+            branch: Some("(detached)".into()),
+            ..asked(false)
+        };
+        assert!(pull_request_pending(Some(&detached), Some("(detached)")));
+        // Answered: it has none.
+        assert!(!pull_request_pending(Some(&asked(false)), Some("a")));
     }
 
     #[test]

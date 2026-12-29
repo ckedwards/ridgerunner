@@ -9,6 +9,7 @@ use super::*;
 use crate::clipped::Clipped;
 use crate::commands::Pane;
 use crate::fixes::Task;
+use crate::workspace::{on_branch, pull_request_pending};
 use proto::PullRequest;
 
 /// How a pull request stands, the worst of it only, for the bar's mark.
@@ -184,7 +185,7 @@ impl Root {
     pub(super) fn pull_request_focus(&self, cx: &App) -> Option<FocusHandle> {
         let ws = self.workspace()?;
         let run = ws.run()?;
-        if ws.pull_request(&run.path, cx).is_none() {
+        if !ws.shows_pull_page(run, cx) {
             return Some(self.focus.clone());
         }
         match &run.pull.as_ref()?.tab {
@@ -195,12 +196,13 @@ impl Root {
 
     /// The view under its row: the page, or that there's no pull request.
     pub(super) fn pull_request_view(&self, ws: &Workspace, run: &Run, t: &Theme, cx: &App) -> Div {
-        if ws.pull_request(&run.path, cx).is_none() {
-            let waiting = (ws.pull_requests.get(&run.path)).is_none_or(|asked| asked.waiting);
-            let words = match ws.host.read(cx).branch(&run.path) {
-                _ if waiting => "Looking for the pull request…".to_string(),
-                Some(branch) => format!("No pull request for {branch} yet"),
+        if !ws.shows_pull_page(run, cx) {
+            let branch = ws.host.read(cx).branch(&run.path);
+            let pending = pull_request_pending(ws.pull_requests.get(&run.path), branch);
+            let words = match on_branch(branch) {
                 None => "No branch, so no pull request".to_string(),
+                Some(_) if pending => "Looking for the pull request…".to_string(),
+                Some(branch) => format!("No pull request for {branch} yet"),
             };
             return look::empty(t, 2.1, div().text_color(t.muted).child(words));
         }
@@ -228,19 +230,23 @@ impl Root {
             .pl(px(10.))
             .pr(px(4.))
             .text_size(px(12.));
-        let Some(pr) = ws.pull_request(&run.path, cx).cloned() else {
+        if !ws.shows_pull_page(run, cx) {
             return vec![row.into_any_element()];
-        };
+        }
         let view = run.pull.as_ref().and_then(|p| match &p.tab {
             Tab::Page { view, .. } => view.clone(),
             _ => None,
         });
         let url = (run.pull.as_ref())
             .and_then(|p| p.tab.page_url(cx))
-            .unwrap_or(&pr.url);
-        let row = match on_page(url, &pr.url) {
-            true => self.pull_request_state(ws.id, run, &pr, row, t, cx),
-            false => {
+            .unwrap_or_default();
+        let row = match ws.pull_request(&run.path, cx).cloned() {
+            // Not known yet, the page it had still shown.
+            None => row.child(div().flex_1()),
+            Some(pr) if url.is_empty() || on_page(url, &pr.url) => {
+                self.pull_request_state(ws.id, run, &pr, row, t, cx)
+            }
+            Some(pr) => {
                 let title = view.as_ref().map(|v| v.read(cx).title()).unwrap_or("");
                 let says = match title {
                     "" => site(url).to_string(),

@@ -1585,6 +1585,8 @@ three with a failing check.
 - [x] **Going elsewhere** in the view, to a pull request of the stack too, puts "‹ Return to
       #…" in the row, and it goes back.
 - [x] **Moving the run** along its stack takes the view to that branch's pull request.
+- [x] **No flash of the empty view** on a checkout, or with the run on no branch for a moment, as in a
+      rebase.
 - [x] **A link** clicked with the middle button opens a page tab on the Bench, with its bar.
 - [ ] **Signed in to GitHub,** reviewing and commenting in the view work as in a page tab, and
       GitHub's sign-in pages come back to the pull request.

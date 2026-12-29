@@ -1019,16 +1019,26 @@ impl Root {
         at_once: bool,
         cx: &mut Context<Self>,
     ) {
-        let Some(ws) = self.workspace_by_id(ws) else {
+        let Some(w) = self.workspaces.iter().position(|w| w.id == ws) else {
             return;
         };
+        let ws = &mut self.workspaces[w];
         let branch = ws.host.read(cx).branch(&path).map(str::to_string);
         let asked = ws.pull_requests.get(&path);
         if !crate::workspace::ask_pull_request(asked, branch.as_deref(), at_once, Instant::now()) {
             return;
         }
         let same = asked.is_some_and(|a| a.branch == branch);
-        let known = asked.filter(|_| same).and_then(|a| a.pull_request.clone());
+        // Another branch of its stack has its pull request known already, as
+        // it was last: shown until the answer.
+        let of_stack = || {
+            let mut pulls = self.stack_pulls.get(&path)?.iter();
+            pulls.find(|(b, _)| Some(b) == branch.as_ref())?.1.clone()
+        };
+        let known = match asked.filter(|_| same) {
+            Some(asked) => asked.pull_request.clone(),
+            None => of_stack(),
+        };
         let entry = AskedPullRequest {
             at: Instant::now(),
             branch: branch.clone(),
@@ -3309,6 +3319,9 @@ impl Root {
         self.show_new_run_field(window, cx);
         self.show_save_as_field(window, cx);
         self.fit_agents(cx);
+        // Before what's shown is decided: a branch just checked out is asked
+        // about first.
+        self.refresh_pull_request(cx);
         // The run on screen starts what `ridged` lost, and opens its file.
         if !self.overview {
             let agents = (self.workspace().and_then(|ws| ws.run()))
@@ -3333,7 +3346,6 @@ impl Root {
             ws.hide_pages(!overview && i == active, &awake, cx);
         }
         self.agent_browser.rest_hidden(cx);
-        self.refresh_pull_request(cx);
         self.sync_base(cx);
         self.shown_changed(cx);
         // The run on screen, in a window in front, has been looked at: kept

@@ -1736,7 +1736,8 @@ top branch down to the trunk.
   the "+ run" and "close run" there with one run.
 - **The pull request view follows the run:** when the run's branch changes, up or down the
   stack or a new branch, from the app or the agent, the view goes to the new
-  branch's pull request.
+  branch's pull request. Until that's known the page it had stays, and through a rebase too, when
+  the run is on no branch, so the view is only empty when there's no pull request.
 - **The page doesn't move the run:** going to another pull request of the stack on GitHub's
   page, from its stack menu or Shift+J and Shift+K, only changes the page. The run stays on
   its branch.
