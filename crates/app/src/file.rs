@@ -46,7 +46,7 @@ pub struct SaveAsWanted;
 impl gpui::EventEmitter<SaveAsWanted> for FileView {}
 
 /// The browser's engine, which rendered markdown is a page in: the window
-/// sets it, for the files tab's editors.
+/// sets it, for Files' editors.
 pub struct PageEngine(pub Entity<Engine>);
 
 impl gpui::Global for PageEngine {}
@@ -151,7 +151,7 @@ pub struct FileView {
     _edits: gpui::Subscription,
     _quit: gpui::Subscription,
     _theme: gpui::Subscription,
-    /// The lines changed in the files tab's mode, marked in the gutter: as
+    /// The lines changed in Files' mode, marked in the gutter: as
     /// asked for, and as drawn.
     marked: Vec<(std::ops::Range<u32>, gpui::Hsla)>,
     marks: Option<GutterDecorationCollection>,

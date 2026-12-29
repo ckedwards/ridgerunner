@@ -26,6 +26,7 @@ mod close_run;
 mod commands;
 mod new_run;
 mod page_tools;
+mod run_bar;
 mod run_tools;
 mod save_as;
 mod settings;
@@ -56,7 +57,7 @@ use crate::{
     theme::{self, Theme},
     workspace::{
         AgentKind, AskedPullRequest, Attention, Behind, Credentials, Pending, Place as RunPlace,
-        Run, RunState, Start, Tab, Workspace, container_target,
+        Run, RunState, Start, Tab, View, Workspace, container_target,
     },
 };
 use add_workspace::AddWorkspace;
@@ -99,7 +100,7 @@ pub struct Root {
     overview: bool,
     overview_scroll: ScrollHandle,
     agent_open: bool,
-    /// The agent fills the run, its tabs hidden, rather than being a
+    /// The agent fills the run, its view hidden, rather than being a
     /// sidebar.
     agent_wide: bool,
     /// Holds the keys while no terminal is on screen.
@@ -180,7 +181,7 @@ pub struct Root {
     /// A file with unsaved edits in the active run, asked about before it
     /// closes.
     discard: Option<Discard>,
-    /// Each run's files tab, listened to for what it asks and watched for
+    /// Each run's Files, listened to for what it asks and watched for
     /// changes to save, and its pages and files listened to.
     listening: std::collections::HashMap<gpui::EntityId, Vec<gpui::Subscription>>,
     /// Each page's tab, its bar over it, by the page's entity.
@@ -247,7 +248,7 @@ enum Renaming {
 enum Discard {
     /// A file tab, by index in the run's tabs.
     Tab(usize),
-    /// A file open in the files tab, by its path in the worktree.
+    /// A file open in Files, by its path in the worktree.
     Open(String),
 }
 
@@ -503,10 +504,9 @@ impl Root {
             new_menu: Dropdown::default(),
             edit_new_page: false,
             bars: [
-                tab_bar::TabBar::new(0),
-                tab_bar::TabBar::new(0),
-                // The files tab stays first.
-                tab_bar::TabBar::new(1),
+                tab_bar::TabBar::new(),
+                tab_bar::TabBar::new(),
+                tab_bar::TabBar::new(),
             ],
             store: std::cell::RefCell::new(store),
             unread: Vec::new(),
@@ -778,7 +778,7 @@ impl Root {
         }
     }
 
-    /// Listens to the files tab and file views of each run not yet listened
+    /// Listens to Files and the file views of each run not yet listened
     /// to, for what they ask, and forgets those of runs gone.
     fn listen(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let views: Vec<(gpui::EntityId, u64, u32, Entity<ChangesView>)> = (self.workspaces.iter())
@@ -1170,8 +1170,8 @@ impl Root {
         }
     }
 
-    /// Opens a file of a run in its files tab, at a line and column
-    /// if given, and shows the tab.
+    /// Opens a file of a run in Files, at a line and column
+    /// if given, and shows them.
     fn show_file(
         &mut self,
         ws: u64,
@@ -1189,7 +1189,7 @@ impl Root {
         };
         workspace.active_run = index;
         let run = &mut workspace.runs[index];
-        run.showing_changes = true;
+        run.view = View::Files;
         run.changes.update(cx, |v, cx| v.open_file(file, at, cx));
         self.focus_active(window, cx);
         self.save(cx);
@@ -1259,7 +1259,7 @@ impl Root {
         let Some(run) = self.workspaces.get(self.active).and_then(|ws| ws.run()) else {
             return;
         };
-        if run.showing_changes || run.place.container.is_some() {
+        if run.view != View::Bench || run.place.container.is_some() {
             return;
         }
         let Some(Tab::Terminal(tab)) = run.active() else {
@@ -1333,11 +1333,11 @@ impl Root {
         let Some(run) = run else {
             return Some(self.focus.clone());
         };
-        Some(match (run.showing_changes, run.active()) {
-            (true, _) => run.changes.read(cx).focus.clone(),
-            (false, Some(Tab::Terminal(tab))) => tab.view.read(cx).focus.clone(),
+        Some(match (run.view, run.active()) {
+            (View::Files, _) => run.changes.read(cx).focus.clone(),
+            (View::Bench, Some(Tab::Terminal(tab))) => tab.view.read(cx).focus.clone(),
             (
-                false,
+                View::Bench,
                 Some(
                     Tab::File {
                         view: Some(view), ..
@@ -1348,20 +1348,24 @@ impl Root {
                 ),
             ) => view.read(cx).focus(cx),
             (
-                false,
+                View::Bench,
                 Some(Tab::Page {
                     view: Some(view), ..
                 }),
             ) => view.read(cx).focus_handle(cx),
             (
-                false,
+                View::Bench,
                 Some(
                     Tab::File { view: None, .. }
                     | Tab::Scratch { view: None, .. }
                     | Tab::Page { view: None, .. },
                 ),
             ) => return None,
-            (false, None) => run.agent.view.read(cx).focus.clone(),
+            // The agent's terminal can't have the keys while it isn't drawn.
+            (View::Bench, None) if self.agent_open && run.pane == crate::commands::Pane::Agent => {
+                run.agent.view.read(cx).focus.clone()
+            }
+            (View::Bench, None) => self.focus.clone(),
         })
     }
 
@@ -1626,19 +1630,14 @@ impl Root {
         }
     }
 
-    /// Selects the files tab at 0, else the run's tab before `position`.
-    fn select_position(&mut self, position: usize, window: &mut Window, cx: &mut Context<Self>) {
-        match position {
-            0 => self.select_changes(window, cx),
-            n => self.select_tab(n - 1, window, cx),
-        }
-    }
-
-    fn select_changes(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    /// Shows one of the active run's views, over the agent if it fills the
+    /// run: its icon in the run's bar, or its keys.
+    fn select_view(&mut self, view: View, window: &mut Window, cx: &mut Context<Self>) {
         self.agent_wide = false;
         if let Some(ws) = self.workspaces.get_mut(self.active) {
-            ws.select_changes();
+            ws.select_view(view);
             self.focus_active(window, cx);
+            self.save_soon(cx);
             cx.notify();
         }
     }
@@ -1848,20 +1847,18 @@ impl Root {
     }
 
     /// Moves the active run's tab shown one place along its row, toward
-    /// its end if `later`: not past either end, nor before the files tab,
-    /// which doesn't move.
+    /// its end if `later`: not past either end.
     fn nudge_tab(&mut self, later: bool, window: &mut Window, cx: &mut Context<Self>) {
         let Some(run) = self.workspace().and_then(|ws| ws.run()) else {
             return;
         };
-        if self.overview || run.showing_changes || run.tabs.is_empty() {
+        if self.overview || run.view != View::Bench {
             return;
         }
-        // In the row's places, the files tab first.
-        let from = run.active_tab + 1;
+        let from = run.active_tab;
         let to = match later {
-            true if from < run.tabs.len() => from + 1,
-            false if from > 1 => from - 1,
+            true if from + 1 < run.tabs.len() => from + 1,
+            false if from > 0 => from - 1,
             _ => return,
         };
         self.bar_nudge(Bar::Tabs, from, to, window, cx);
@@ -2616,26 +2613,27 @@ impl Root {
             _ => {}
         }
         let Some(ws) = self.workspace() else { return };
-        let (tabs, current, changes) = ws
+        let (tabs, current, bench) = ws
             .run()
-            .map(|run| (run.tabs.len(), run.active_tab, run.showing_changes))
+            .map(|run| (run.tabs.len(), run.active_tab, run.view == View::Bench))
             .unwrap_or((0, 0, false));
         let has_run = ws.run().is_some();
-        // The next tab goes through the files tab, then the others.
-        let positions = tabs + 1;
-        let at = if changes { 0 } else { current + 1 };
         match id {
             Id::NewShell => self.new_shell(window, cx),
             Id::NewPage => self.new_page(cx),
             Id::NewScratchpad => self.new_scratch(window, cx),
-            Id::CloseTab if tabs > 0 && !changes => self.close_tab(current, window, cx),
+            Id::CloseTab if tabs > 0 && bench => self.close_tab(current, window, cx),
             Id::ToggleAgent => self.toggle_agent(window, cx),
             Id::ToggleCommands => self.toggle_commands(window, cx),
             Id::NewRun => self.open_new_run(window, cx),
-            Id::NextTab if has_run => self.select_position((at + 1) % positions, window, cx),
-            Id::PreviousTab if has_run => {
-                self.select_position((at + positions - 1) % positions, window, cx)
+            // From another view, back to the bench as it was left.
+            Id::NextTab | Id::PreviousTab if has_run && (!bench || tabs == 0) => {
+                self.select_view(View::Bench, window, cx)
             }
+            Id::NextTab if has_run => self.select_tab((current + 1) % tabs, window, cx),
+            Id::PreviousTab if has_run => self.select_tab((current + tabs - 1) % tabs, window, cx),
+            Id::ShowBench if has_run && !self.overview => self.select_view(View::Bench, window, cx),
+            Id::ShowFiles if has_run && !self.overview => self.select_view(View::Files, window, cx),
             // The workspace's runs, as a click in the run strip.
             Id::NextRun | Id::PreviousRun if !self.overview => {
                 if let Some(run) = ws.neighbor_run(id == Id::NextRun) {
@@ -2947,6 +2945,7 @@ impl Root {
         )
     }
 
+    /// The bench's tabs, and the "+" after them.
     fn tab_row(
         &self,
         ws: &Workspace,
@@ -2968,36 +2967,13 @@ impl Root {
                 self.agent_open,
                 Sizes::get(cx).agent.map(f32::to_bits),
             ),
-            match run.showing_changes {
-                true => 0,
-                false => run.active_tab + 1,
-            },
+            run.active_tab,
         );
         let lifted = bar.lifted();
-        let tabs = run.tabs.len() + 1;
+        let tabs = run.tabs.len();
         let mut row = div().id("tabs").min_w_0().h_full().flex();
-        let count = run.changes.read(cx).count();
-        let unsaved = !run.changes.read(cx).unsaved(cx).is_empty();
-        row = row.child(
-            self.bar_tab(
-                Bar::Tabs,
-                0,
-                tabs,
-                tab_button("tab-changes".into(), t, run.showing_changes)
-                    .flex_none()
-                    .gap(px(6.))
-                    .child(if unsaved { "files •" } else { "files" })
-                    .children(count.filter(|n| *n > 0).map(|n| {
-                        div()
-                            .text_size(px(11.))
-                            .text_color(t.muted)
-                            .child(n.to_string())
-                    })),
-                cx,
-            ),
-        );
         for (i, tab) in run.tabs.iter().enumerate() {
-            let selected = i == run.active_tab && !run.showing_changes;
+            let selected = i == run.active_tab;
             let exited = match tab {
                 Tab::Terminal(tab) => (run.place.host.read(cx))
                     .session(&tab.session)
@@ -3088,7 +3064,7 @@ impl Root {
             let item = tab_button(group.clone(), t, selected)
                 .group(group.clone())
                 // Dragged, it's drawn over the tabs it passes.
-                .when(lifted == Some(i + 1), |d| lift(d, selected, t))
+                .when(lifted == Some(i), |d| lift(d, selected, t))
                 .gap(px(6.))
                 .pr(px(6.))
                 // Shown as the mouse went down; a double click renames it.
@@ -3130,15 +3106,13 @@ impl Root {
                             this.close_tab(i, window, cx);
                         })),
                 );
-            row = row.child(self.bar_tab(Bar::Tabs, i + 1, tabs, item, cx));
+            row = row.child(self.bar_tab(Bar::Tabs, i, tabs, item, cx));
         }
         div()
-            .h(px(32.))
-            .flex_none()
+            .flex_1()
+            .min_w_0()
+            .h_full()
             .flex()
-            .bg(t.chrome)
-            .border_b_1()
-            .border_color(t.border)
             .child(self.bar_row(Bar::Tabs, row, t, window, cx))
             .child(
                 div()
@@ -3161,11 +3135,6 @@ impl Root {
                     .child("+")
                     .children(self.new_menu(t, cx)),
             )
-            .child(div().flex_1())
-            .children(self.run_chip(ws, run, t, cx))
-            .when(ws.runs.len() < 2, |row| {
-                row.child(self.run_menu_button(ws, run, t, cx))
-            })
     }
 
     fn agent_bar(
@@ -3411,9 +3380,9 @@ impl Root {
                     .child(add_run_button(&t, "Start a run ›", cx)),
             ));
         };
-        let content = match (run.showing_changes, run.active()) {
-            (true, _) => div().size_full().child(run.changes.clone()),
-            (false, Some(Tab::Terminal(tab))) => div()
+        let content = match (run.view, run.active()) {
+            (View::Files, _) => div().size_full().child(run.changes.clone()),
+            (View::Bench, Some(Tab::Terminal(tab))) => div()
                 .size_full()
                 .flex()
                 .flex_col()
@@ -3422,26 +3391,17 @@ impl Root {
                         .map(|b| behind_bar(&tab.session, b, &t, cx)),
                 )
                 .child(div().flex_1().min_h_0().child(tab.view.clone())),
-            (false, Some(Tab::File { view, .. } | Tab::Scratch { view, .. })) => {
+            (View::Bench, Some(Tab::File { view, .. } | Tab::Scratch { view, .. })) => {
                 div().size_full().children(view.clone())
             }
-            (false, Some(Tab::Page { view: Some(v), .. })) => {
+            (View::Bench, Some(Tab::Page { view: Some(v), .. })) => {
                 match self.page_tabs.get(&v.entity_id()) {
                     Some(tab) => div().size_full().child(tab.clone()),
                     None => div().size_full().child(v.clone()),
                 }
             }
-            (false, Some(Tab::Page { view: None, .. })) => div().size_full(),
-            (false, None) => div()
-                .size_full()
-                .flex()
-                .items_center()
-                .justify_center()
-                .text_color(t.muted)
-                .child(format!(
-                    "No tabs. {} opens a shell.",
-                    cx.global::<Keys>().label(Id::NewShell)
-                )),
+            (View::Bench, Some(Tab::Page { view: None, .. })) => div().size_full(),
+            (View::Bench, None) => self.empty_bench(&t, cx),
         };
         root.children(self.countdown_bar(ws, run, &t, cx)).child(
             div()
@@ -3452,12 +3412,12 @@ impl Root {
                 .on_drag_move(cx.listener(|_, ev: &DragMoveEvent<AgentEdge>, _, cx| {
                     let b = ev.bounds;
                     let width = f32::from(b.right() - ev.event.position.x);
-                    let max = f32::from(b.size.width) - TABS_MIN;
+                    let max = f32::from(b.size.width) - TABS_MIN - run_bar::WIDTH;
                     let width = split::clamp(width, AGENT_MIN, max);
                     Sizes::set(cx, |s| s.agent = Some(width));
                     cx.notify();
                 }))
-                // The tabs, unless the agent fills the run.
+                .child(self.run_bar(run, &t, cx))
                 .when(!(self.agent_open && self.agent_wide), |body| {
                     body.child(
                         div()
@@ -3465,7 +3425,7 @@ impl Root {
                             .min_w_0()
                             .flex()
                             .flex_col()
-                            .child(self.tab_row(ws, run, &t, window, cx))
+                            .child(self.view_row(ws, run, &t, window, cx))
                             .child(div().flex_1().min_h_0().child(content)),
                     )
                 })

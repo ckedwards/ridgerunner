@@ -436,7 +436,7 @@ impl Root {
         let (acting, may) = (page.read(cx).acting(), page.read(cx).agent_may_use());
         let ws = &mut self.workspaces[w];
         let run = &mut ws.runs[r];
-        let seen = on_screen && !run.showing_changes && run.active_tab == t;
+        let seen = on_screen && run.view == View::Bench && run.active_tab == t;
         let agents = (run.tabs[t].agents()).map(|a| AgentsPage {
             mute_set: false,
             ..a.clone()
@@ -522,6 +522,7 @@ impl Root {
         // Keys that went to it go nowhere until the user picks where, rather
         // than into the tab that takes its place.
         let had_keys = self.on_screen(w, r)
+            && run.view == View::Bench
             && run.active_tab == index
             && (self.active_focus(cx)).is_some_and(|f| f.contains_focused(window, cx));
         if self.on_screen(w, r) {

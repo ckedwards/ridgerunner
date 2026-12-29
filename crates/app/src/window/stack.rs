@@ -171,7 +171,7 @@ fn pull_request_marks(pr: &PullRequest, t: &Theme) -> Vec<Div> {
 }
 
 impl Root {
-    /// Gives the shown run's files tab the base it compares with, as its
+    /// Gives the shown run's files the base it compares with, as its
     /// pull request or stack last said.
     pub(super) fn sync_base(&mut self, cx: &mut Context<Self>) {
         if self.overview {
@@ -413,7 +413,7 @@ impl Root {
         true
     }
 
-    /// The chip at the end of the tab row: the branch, its place in its
+    /// The chip at the end of each view's row: the branch, its place in its
     /// stack, counted from the bottom as GitHub counts it, its pull request,
     /// and an amber ⚠ when it needs a rebase or `gh` has a problem. None
     /// when the folder has no branch.
@@ -493,7 +493,7 @@ impl Root {
         )
     }
 
-    /// The ⋯ at the end of the tab row, with one run: New run and Close
+    /// The ⋯ at the end of each view's row, with one run: New run and Close
     /// run.
     pub(super) fn run_menu_button(
         &self,

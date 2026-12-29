@@ -1,4 +1,4 @@
-//! Edges dragged to resize panes: the agent sidebar, the files tab's tree
+//! Edges dragged to resize panes: the agent sidebar, Files' tree
 //! beside the shown file, its open files under the tree, and the Commands
 //! tab's list over its output. The sizes are
 //! the window's, the same in every run, and kept in the state file.
@@ -17,10 +17,10 @@ pub struct Sizes {
     /// The agent sidebar's width.
     #[serde(default)]
     pub agent: Option<f32>,
-    /// The files tab's tree's width.
+    /// The width of Files' tree.
     #[serde(default)]
     pub tree: Option<f32>,
-    /// The height of the files tab's list of open files.
+    /// The height of Files' list of open files.
     #[serde(default)]
     pub open: Option<f32>,
     /// The height of the Commands tab's list, over the output.

@@ -379,10 +379,11 @@ pub struct Run {
     pub kind: AgentKind,
     /// The agent's conversation, to resume it by.
     pub conversation: String,
-    /// The files tab, first among the run's tabs.
+    /// Its files, and what it changed.
     pub changes: Entity<ChangesView>,
-    /// The files tab is shown, rather than the active one of `tabs`.
-    pub showing_changes: bool,
+    /// Which of its views is shown, chosen in its bar.
+    pub view: View,
+    /// The tabs on its bench, and the one shown there.
     pub tabs: Tabs,
     pub active_tab: usize,
     next_shell: u32,
@@ -400,6 +401,30 @@ pub struct Run {
     /// The agent's sidebar's tab shown.
     pub pane: crate::commands::Pane,
     pub commands: crate::commands::Panel,
+}
+
+/// One of a run's views, switched by its bar and kept with it across a
+/// restart.
+#[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Debug, Default, Hash)]
+#[serde(rename_all = "kebab-case")]
+pub enum View {
+    /// Its tabs.
+    Bench,
+    /// Its files, and what it changed.
+    #[default]
+    Files,
+}
+
+impl View {
+    /// In the bar's order.
+    pub const ALL: [View; 2] = [View::Bench, View::Files];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            View::Bench => "Bench",
+            View::Files => "Files",
+        }
+    }
 }
 
 /// A run's name: the branch it started on, kept as its branch changes,
@@ -618,7 +643,7 @@ fn way_back<'a>(path: &str, began: &'a str, removed: &str) -> Option<&'a str> {
     (path == removed && began != removed).then_some(began)
 }
 
-/// One of a run's tabs, after its files tab.
+/// One of the tabs on a run's bench.
 #[derive(Clone)]
 pub enum Tab {
     Terminal(Terminal),
@@ -1129,7 +1154,7 @@ impl Workspace {
     }
 
     /// A run under the id that names its sessions: a new one, with its agent
-    /// and the files tab shown, or a saved one, with its tabs, attaching to
+    /// and its files shown, or a saved one, with its tabs, attaching to
     /// the sessions `ridged` kept. Those it lost start when the run is shown.
     /// A new run's agent is `kind`, and begins with `prompt`, when given; a
     /// saved one's is the one it had.
@@ -1186,7 +1211,7 @@ impl Workspace {
             kind,
             conversation,
             changes,
-            showing_changes: false,
+            view: View::default(),
             tabs: Tabs::default(),
             active_tab: 0,
             next_shell: 1,
@@ -1202,7 +1227,7 @@ impl Workspace {
                 tabs,
                 last_tab,
                 active_tab,
-                showing_changes,
+                view,
                 seen,
                 ..
             }) => {
@@ -1241,10 +1266,10 @@ impl Workspace {
                 }
                 run.tabs.restore_numbers(&numbers, last_tab);
                 run.active_tab = active_tab.min(run.tabs.len().saturating_sub(1));
-                run.showing_changes = showing_changes || run.tabs.is_empty();
+                run.view = view;
                 run.seen = seen.map(from_epoch);
             }
-            None => run.showing_changes = true,
+            None => run.view = View::default(),
         }
         // In the strip's order: runs restored as their containers come up
         // arrive in any order.
@@ -1282,7 +1307,7 @@ impl Workspace {
     }
 
     /// Points the run with `id` at the worktree at `worktree`, where its
-    /// agent went: its files tab, with no files open, as they were the
+    /// agent went: its files, with none open, as they were the
     /// other worktree's, its branch and pull request. Not while a file it has open has
     /// unsaved edits, which belong to the worktree they were made in: then
     /// it stays, and `false` says so.
@@ -1441,7 +1466,7 @@ impl Workspace {
         }
         to.tabs.push(tab);
         to.active_tab = to.tabs.len() - 1;
-        to.showing_changes = false;
+        to.view = View::Bench;
         self.active_run = at;
         true
     }
@@ -1563,7 +1588,7 @@ impl Workspace {
             }
         };
         run.active_tab = index;
-        run.showing_changes = false;
+        run.view = View::Bench;
         if let (Some(spot), Some(Tab::File { view: Some(v), .. })) = (at, run.tabs.get(index)) {
             v.update(cx, |v, cx| v.go_to(spot, cx));
         }
@@ -1620,15 +1645,15 @@ impl Workspace {
             name: None,
         });
         run.active_tab = run.tabs.len() - 1;
-        run.showing_changes = false;
+        run.view = View::Bench;
         let index = run.active_tab;
         self.file_view(index, engine, window, cx);
     }
 
     /// The file view `view` of the run `run` was saved as the file at
-    /// `full`: its tab is named for it, or its place in the files tab is.
-    /// One in the files tab saved outside the worktree moves to a tab of its
-    /// own, as the files tab holds only the worktree's files.
+    /// `full`: its tab is named for it, or its place in Files is. One in Files
+    /// saved outside the worktree moves to a tab of its own on the bench, as
+    /// Files holds only the worktree's.
     pub fn saved_as(&mut self, run: u32, view: &Entity<FileView>, full: &str, cx: &mut App) {
         let Some(run) = self.runs.iter_mut().find(|r| r.id == run) else {
             return;
@@ -1660,7 +1685,7 @@ impl Workspace {
                 name: None,
             });
             run.active_tab = run.tabs.len() - 1;
-            run.showing_changes = false;
+            run.view = View::Bench;
         }
     }
 
@@ -1687,7 +1712,7 @@ impl Workspace {
                 }
             });
         }
-        if run.showing_changes {
+        if run.view != View::Bench {
             return;
         }
         let worktree = run.path.clone();
@@ -1725,10 +1750,10 @@ impl Workspace {
     pub fn hide_pages(&mut self, shown: bool, awake: &HashSet<gpui::EntityId>, cx: &mut App) {
         let active = self.active_run;
         for (r, run) in self.runs.iter_mut().enumerate() {
-            let files_on = shown && r == active && run.showing_changes;
+            let files_on = shown && r == active && run.view == View::Files;
             run.changes
                 .update(cx, |v, cx| v.discard_pages(files_on, cx));
-            let on = shown && r == active && !run.showing_changes;
+            let on = shown && r == active && run.view == View::Bench;
             for (i, tab) in run.tabs.iter_mut().enumerate() {
                 let hidden = !(on && i == run.active_tab);
                 match tab {
@@ -1781,7 +1806,7 @@ impl Workspace {
         };
         run.tabs.push(Tab::page("about:blank".into(), None));
         run.active_tab = run.tabs.len() - 1;
-        run.showing_changes = false;
+        run.view = View::Bench;
     }
 
     /// Shows a page of the user's in the active run: its tab if one has the
@@ -1792,7 +1817,7 @@ impl Workspace {
         };
         let (index, _) = run.page_tab(page, None, cx);
         run.active_tab = index;
-        run.showing_changes = false;
+        run.view = View::Bench;
     }
 
     /// A tab of `run` with unsaved edits: in its view, or kept from before a
@@ -1832,13 +1857,13 @@ impl Workspace {
             && index < run.tabs.len()
         {
             run.active_tab = index;
-            run.showing_changes = false;
+            run.view = View::Bench;
         }
     }
 
-    pub fn select_changes(&mut self) {
+    pub fn select_view(&mut self, view: View) {
         if let Some(run) = self.runs.get_mut(self.active_run) {
-            run.showing_changes = true;
+            run.view = view;
         }
     }
 
@@ -2006,7 +2031,7 @@ impl Run {
     fn add_shell(&mut self, workspace: &str, n: u32, colors: Colors, cx: &mut App) {
         self.open_shell(workspace, (self.id, n), false, colors, cx);
         self.active_tab = self.tabs.len() - 1;
-        self.showing_changes = false;
+        self.view = View::Bench;
     }
 
     /// Shell `n` of the run `owner`, this one or the one its tab moved here
@@ -2088,7 +2113,7 @@ impl Run {
                 .collect(),
             last_tab: self.tabs.last_number(),
             active_tab: self.active_tab,
-            showing_changes: self.showing_changes,
+            view: self.view,
             files,
             file,
             all_files,

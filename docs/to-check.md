@@ -192,7 +192,7 @@ Tested with a hack that typed and saved for the test, so the keys themselves are
       macOS. Unit tests cover the math and a pinch event; nothing was pinched by hand.
 - [ ] **Ctrl and the wheel, or two fingers,** (Cmd on macOS) zoom around the pointer at a
       comfortable speed, and don't scroll the picture.
-- [ ] **Ctrl+=, Ctrl+- and Ctrl+0** zoom a picture in its own tab and in the files tab, also
+- [ ] **Ctrl+=, Ctrl+- and Ctrl+0** zoom a picture in its own tab and in Files, also
       right after opening it, with no click first. An SVG's Source, and a text file, don't
       take them.
 - [ ] **The zoom chip's menu:** its buttons keep it open, its sizes close it, and so do Esc, a
@@ -205,12 +205,12 @@ Tested with a hack that typed and saved for the test, so the keys themselves are
       changes it.
 
 PDFs, seen in the dev build on Linux on 2026-12-26, with scripts run in the viewer standing in
-for clicks and keys: one in the worktree shows in the files tab and one outside it in a file tab;
+for clicks and keys: one in the worktree shows in Files and one outside it in a file tab;
 one changed on disk shows again on the same page, zoom and place, after a half-written version
 too; the viewer dropped and made again opens where it was; one over 32 MiB says so; Ctrl+S,
 Ctrl+P and Ctrl+O do nothing in the viewer, and Ctrl+F opens its find.
 
-- [ ] **Ctrl+click on a PDF's path** in a terminal opens it, in the files tab from the worktree
+- [ ] **Ctrl+click on a PDF's path** in a terminal opens it, in Files from the worktree
       and in a file tab from elsewhere.
 - [ ] **The viewer's own controls:** pages, zoom, find, thumbnails and outline, by mouse and by
       keyboard, and selecting and copying text.
@@ -386,7 +386,7 @@ agent has called it.
 A test pressed Tab and Shift+Tab in a terminal under the editor's root; the real keys, the new
 run and pages weren't tried.
 
-- [ ] **A new run** opens on its files tab, with no shell tab; "+" and Ctrl+Shift+T open one.
+- [ ] **A new run** opens with no shell tab on its Bench; "+" and Ctrl+Shift+T open one.
 - [ ] **Tab completes** in a shell and in the agent, and Shift+Tab reaches programs that use it
       (Claude Code's mode switch).
 - [ ] **Tab and Shift+Tab in a page** move between its fields, not out of the page.
@@ -444,7 +444,7 @@ has no pointer, so a real mouse and touchpad are untried.
 - [ ] **The one shown is kept in view** on each row: choosing a workspace or run that's out of
       sight, by Ctrl+Shift+J or the overview, scrolls it in.
 - [ ] **The fixed items stay put:** the overview's tab and the title bar's "+", the strip's
-      "+", and the run's "+" and controls; the files tab stays first.
+      "+", and the run's "+" and controls.
 - [ ] **The feel of a drag:** the tab follows the mouse along its row only, at the row's
       height, however far the mouse wanders up or down; the others slide aside, smoothly at
       60 Hz, as it passes their middles; let go, it settles into place without a jump. A
@@ -452,13 +452,12 @@ has no pointer, so a real mouse and touchpad are untried.
 - [ ] **A press shows a tab** on each row, the overview's tab too, before the mouse comes up;
       a double click on a run's tab still renames it.
 - [ ] **A clicked tab has the keys** on each row, with a real mouse: typing goes to the shell,
-      file, scratchpad or page shown, the arrows move in the files tab, and Page Down scrolls
+      file, scratchpad or page shown, the arrows move in Files, and Page Down scrolls
       rendered markdown, on a tab's first click after a restart too. Seen in the dev build on
       Linux, in a headless sway with simulated clicks, on 2026-12-28.
 - [ ] **A press on a ×** closes on release without showing or dragging its tab, on each row.
 - [ ] **Ctrl+Alt+PageUp and PageDown** move the run's tab shown one place, sliding, from a
-      terminal and a page as from the files tab; they stop at the ends and never pass the
-      files tab. A test call stood in for the keys.
+      terminal and a page, and stop at the ends. A test call stood in for the keys.
 - [ ] **A dragged tab held near an end** scrolls the row that way, the others still making
       room as new ones pass under it.
 - [ ] **The order after a restart:** reorder workspaces, a workspace's runs and a run's tabs,
@@ -475,17 +474,17 @@ A test checked the wrapping; the keys themselves are untried.
       still change runs, and the program doesn't get them.
 - [ ] **With one run,** and **in the overview,** they do nothing.
 
-## The files tab
+## Files
 
 Built and type-checked, with tests for the gutter's marks and the state file; nothing of it was
 seen or clicked.
 
-- [ ] **The tab reads "files",** with "Changes | All files" over the tree and the open files
+- [ ] **Files has "Changes | All files"** over the tree and the open files
       under it; both headers fold their part.
 - [ ] **One click** shows a file and puts it in the open list in italics; the next click
       replaces it; a double click keeps it and puts the cursor in its editor.
 - [ ] **An edit** keeps a previewed file, and its dot shows in the list, over the file and on
-      the tab.
+      the icon of Files in the run's bar.
 - [ ] **A modified file** is its diff in Changes and itself in All files, with its changed lines
       marked in the gutter: green added, yellow changed, red where lines went. "Diff" switches.
 - [x] **An added file,** a new untracked one or one added on the branch, is itself in the
@@ -496,7 +495,7 @@ seen or clicked.
 - [ ] **Closing** from the ×, a middle click or the right-click menu; a file with unsaved edits
       asks first, and closing its run names it.
 - [ ] **"Open in a tab"** in the right-click menu opens the file in a tab of its own.
-- [ ] **A link** to a file in rendered markdown opens it in the files tab.
+- [ ] **A link** to a file in rendered markdown opens it in Files.
 - [ ] **Keys in the editor** don't reach the tree: typing c, j, k or 1 to 3 in a file edits it.
 - [ ] **After a restart** the open files, the one shown and the tree's mode come back; the file
       tabs you had before stay tabs.
@@ -564,7 +563,7 @@ dialogs use.
 - [ ] **A branch name** refuses a space or other characters git won't take.
 - [ ] **Browse…** on this machine puts the folder picked in the field; Choose in the browser
       does too, and the field then has the keys again.
-- [ ] **The editor in the files tab** still takes ↑ ↓ ← → and Tab as before, with no dialog
+- [ ] **The editor in Files** still takes ↑ ↓ ← → and Tab as before, with no dialog
       open, and its cursor is now blaze orange too.
 
 ## The identity in the window
@@ -683,7 +682,7 @@ worktree and back, also across a restart. The rest needs clicks, GitHub or a rea
 - [ ] **A new shell is kept through a crash:** open a shell, wait a second, `kill -9` the app;
       after reopening, the shell's tab is there with its output, and the next new shell is
       a fresh one.
-- [ ] **The files tab through a crash:** show a file from the tree, edit it so it's kept, open
+- [ ] **Files through a crash:** show a file from the tree, edit it so it's kept, open
       All files, then `kill -9` the app a second later; after reopening, the file is in the
       open list with its edits, and the tree shows every file.
 - [ ] **A logout:** make a change (a tab chosen, a shell closed), wait a second and log out;
@@ -773,7 +772,7 @@ clicked in the real app is untried.
 - [x] **Ctrl over a path** in the agent's output, such as `crates/app/src/main.rs:12`,
       underlines it and shows a hand; letting go of Ctrl takes them away. A word that names no
       file, such as `e.g`, isn't underlined.
-- [x] **Ctrl+click on a file of the worktree** shows it in the files tab, its cursor on the
+- [x] **Ctrl+click on a file of the worktree** shows it in Files, its cursor on the
       line given and that line about a quarter of the way down, both for a file not open yet
       and for one already open. Tried: a file not open didn't scroll to its line, and one
       open left the line on the bottom edge; both fixed, with tests, and then both worked.
@@ -783,7 +782,7 @@ clicked in the real app is untried.
       editor was first drawn waited a frame, and the frame's callback couldn't reach the window;
       fixed again, and then it worked.
 - [x] **Ctrl+click on an image,** such as `/tmp/shot.png`, opens a file tab of its own showing
-      the picture, and one in the worktree, a PNG or an SVG, shows in the files tab.
+      the picture, and one in the worktree, a PNG or an SVG, shows in Files.
 - [ ] **Ctrl+click on an image on a remote host or in a container** opens it in a file tab the
       same way, where it used to say "Can't show a remote host's image".
 - [x] **Ctrl+click on an HTML file,** such as a report under `target/`, opens a page tab showing
@@ -958,7 +957,7 @@ folders one at a time was slow, is untried.
 - [ ] **On a Mac, in the large work repository,** "Can't reach local, trying again" no longer
       flashes under the workspace tabs, while the workspace opens or after.
 - [ ] **Changes still show there:** an edit, a new file in a new folder, and a commit reach
-      the files tab.
+      Files.
 
 ## ridged looking at a folder without changing it
 
@@ -1166,7 +1165,7 @@ cursor couldn't be seen: a test can't read it and a capture of the window doesn'
 - [ ] **No resize cursor mid-drag:** drag a long page's scrollbar thumb, and a selection in the
       page, onto the agent's edge. The cursor stays an arrow and the edge stays unlit, and the
       page keeps scrolling. The same for a terminal's selection dragged onto it.
-- [ ] **The files tab's edges** stay quiet the same way under a drag from the tree, the shown
+- [ ] **Files' edges** stay quiet the same way under a drag from the tree, the shown
       file or the open files.
 - [ ] **A drag of an edge** still shows the resize cursor the whole way, and the edge stays lit
       until it's let go.
@@ -1174,7 +1173,7 @@ cursor couldn't be seen: a test can't read it and a capture of the window doesn'
 ## Markdown coming back where it was
 
 Tried in the dev app in a headless sway, clicked by a virtual pointer and recorded: a long
-markdown file scrolled down, then another workspace shown and this one again, the files tab and
+markdown file scrolled down, then another workspace shown and this one again, Files and
 the file's tab again, and a theme picked while it was hidden, in House dark and light and Black
 Balsam. No frame showed Ladybird's gray or white, the theme's background showed until the page
 was drawn, and the first frame drawn was where it had been. Runs weren't switched, which drops
@@ -1184,7 +1183,7 @@ the page by the same path as a workspace; nor was it seen on a real screen.
       the preview shows the theme's background, then the page, never a flat gray. In a light
       theme too, with no white flash.
 - [ ] **The preview comes back where it was,** with no jump from the top: after switching runs,
-      after switching tabs, and after "Source" and back to "Rendered". The files tab's rendered
+      after switching tabs, and after "Source" and back to "Rendered". Files' rendered
       file keeps its own place.
 - [ ] **A theme changed while it's hidden:** shown again, the preview is in the new theme
       from the first frame.
@@ -1416,7 +1415,7 @@ are untried, and nothing was tried on an SSH host or in a container.
 - [ ] **Replace:** a name that's there turns Save into Replace with a note; Replace writes over
       it, and its permissions stay.
 - [ ] **After saving,** the tab is named for the new file, its edits and undo kept, and the old
-      file is as last saved. From the files tab, saved inside the worktree it stays there
+      file is as last saved. From Files, saved inside the worktree it stays there
       under its new name; saved outside it, it moves to a tab of its own.
 - [ ] **On an SSH host and in a container:** the dialog lists the host's folders, not this
       machine's, and the file is written there.
@@ -1564,3 +1563,18 @@ the link to `ridged` broken and back. Nothing was tried on an SSH host, in a con
 - [ ] **On macOS,** one in your home folder does, saved by an editor and by an agent.
 - [ ] **A handoff doc an agent is rewriting,** open as rendered markdown, keeps up with it and
       stays where you're reading.
+
+## The run's bar
+
+Unit tests cover which mark an icon shows, and dragging tabs to the front of the Bench.
+
+- [ ] **Ctrl+1 and Ctrl+2** show the Bench and Files from a terminal, a page, an editor and the
+      agent, and the view shown has the keys.
+- [ ] **On macOS,** Ctrl+1 and Ctrl+2 do too: the system may have them for switching desktops.
+- [ ] **A program that reads Ctrl+1 or Ctrl+2** in a terminal no longer gets them; other keys for
+      the views in Settings, Shortcuts give them back.
+- [ ] **The dot on the Bench** shows while the agent works in one of its pages, and goes when it
+      stops, whichever view is shown. It needs a real agent.
+- [ ] **The marks are quiet enough** to leave alone for a day, and still seen when wanted.
+- [ ] **The chip** doesn't move as the views are switched.
+- [ ] **A light theme:** the filled icon and the marks stand out in each.

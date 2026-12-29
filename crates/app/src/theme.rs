@@ -102,7 +102,7 @@ pub const FONTS: [(&str, &[u8]); 8] = {
     }
     [
         font!("atkinson-hyperlegible-next-400-normal.ttf"),
-        // For the italic of a preview in the files tab and of a scratchpad
+        // For the italic of a preview in Files and of a scratchpad
         // not saved yet: without it, italic draws upright.
         font!("atkinson-hyperlegible-next-400-italic.ttf"),
         font!("atkinson-hyperlegible-next-600-normal.ttf"),

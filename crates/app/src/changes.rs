@@ -1,4 +1,4 @@
-//! A run's files tab: the three modes, the tree with each mode's changes on
+//! A run's files: the three modes, the tree with each mode's changes on
 //! it, or every file, as the sixth spike settled, and under it the files
 //! open. The file shown is its diff, or the file itself in the editor with
 //! its changed lines marked in the gutter. The tree lives in `ridged`; this
@@ -89,7 +89,7 @@ pub struct ChangesView {
     go_to: Option<(String, Spot)>,
 }
 
-/// What the files tab asks of the window, by a file's path in the worktree.
+/// What Files asks of the window, by a file's path in the worktree.
 pub enum FilesEvent {
     /// Open the file in a tab of its own.
     OpenInTab(String),
@@ -423,13 +423,13 @@ impl ChangesView {
     /// with the lines on screen.
     pub fn viewing(&self, cx: &App) -> String {
         let Some(file) = &self.selected else {
-            return "The files tab, with no file shown.".into();
+            return "Files, with no file shown.".into();
         };
         if self.shows_file() {
             let view = (self.open.iter().find(|o| &o.path == file)).and_then(|o| o.view.as_ref());
             return match view {
-                Some(view) => format!("The files tab, showing {}", view.read(cx).viewing(cx)),
-                None => format!("The files tab, showing the file {file} in {}", self.path),
+                Some(view) => format!("Files, showing {}", view.read(cx).viewing(cx)),
+                None => format!("Files, showing the file {file} in {}", self.path),
             };
         }
         let against = match self.set_mode {
@@ -441,7 +441,7 @@ impl ChangesView {
             },
         };
         let mut out = format!(
-            "The files tab, showing the diff of {file} in {}, against {against}",
+            "Files, showing the diff of {file} in {}, against {against}",
             self.path
         );
         let Some(Ok(lines)) = &self.diff else {
