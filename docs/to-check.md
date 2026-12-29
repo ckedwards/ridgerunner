@@ -47,6 +47,9 @@ The log had the link replaced at 15 s, not 3, and back on the same server once i
       first, each with where it's from and when on its top line; × on one removes it; Close
       all empties it; a click outside, a click on the notice again, or Esc closes it. With a
       dozen notices it scrolls.
+- [ ] **The wheel over the list** scrolls only the list, not the page or terminal under it,
+      with your own mouse and touchpad, at the list's ends too. A virtual wheel did, in the dev
+      build on Linux on 2026-12-28; no touchpad was tried.
 - [ ] **× on the bar** dismisses the newest; the one before it shows next.
 - [ ] **Where it's from:** a close that keeps a branch says "run <its name>"; a container that
       wasn't removed says "container <its name>".
