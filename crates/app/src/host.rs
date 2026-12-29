@@ -1936,6 +1936,9 @@ impl Host {
                     }
                 }
             }
+            // Waxwing's sessions get a view of their own in the app; until
+            // then, nothing asks for them.
+            Event::Waxwing { .. } | Event::WaxwingCommand { .. } | Event::WaxwingEnded { .. } => {}
         }
     }
 }

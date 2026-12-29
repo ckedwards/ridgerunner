@@ -204,9 +204,19 @@ pub const PLATFORMS: &[Platform] = &[
     },
 ];
 
-/// One build of `ridged`, for one platform.
+/// One build of `ridged`, for one platform, and the `waxwing` that goes
+/// beside it there.
 pub struct Build {
     pub platform: &'static Platform,
+    pub bytes: Arc<Vec<u8>>,
+    pub build: String,
+    pub waxwing: Option<Carried>,
+}
+
+/// Another program put on a target beside `ridged`, named by a build of its
+/// own: `waxwing`, which changes apart from `ridged`, so a copy left from
+/// another build is never taken for this one.
+pub struct Carried {
     pub bytes: Arc<Vec<u8>>,
     pub build: String,
 }
@@ -218,19 +228,31 @@ pub struct Daemon {
 }
 
 impl Daemon {
-    /// The builds at the paths `path` gives for each platform, those that
-    /// are there; an error if none is.
-    pub fn load(path: impl Fn(&Platform) -> std::path::PathBuf) -> io::Result<Self> {
+    /// The builds of `ridged` at the paths `path` gives for each platform,
+    /// those that are there, each with the `waxwing` at the path `waxwing`
+    /// gives, if it's there; an error if no `ridged` is.
+    pub fn load(
+        path: impl Fn(&Platform) -> std::path::PathBuf,
+        waxwing: impl Fn(&Platform) -> std::path::PathBuf,
+    ) -> io::Result<Self> {
+        let read = |path: std::path::PathBuf| match std::fs::read(path) {
+            Ok(bytes) => Ok(Some(bytes)),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+            Err(e) => Err(e),
+        };
         let mut builds = Vec::new();
         for platform in PLATFORMS {
-            match std::fs::read(path(platform)) {
-                Ok(bytes) => builds.push(Build {
+            if let Some(bytes) = read(path(platform))? {
+                let waxwing = read(waxwing(platform))?.map(|bytes| Carried {
+                    build: proto::build_id(&bytes),
+                    bytes: Arc::new(bytes),
+                });
+                builds.push(Build {
                     platform,
                     build: proto::build_id(&bytes),
                     bytes: Arc::new(bytes),
-                }),
-                Err(e) if e.kind() == io::ErrorKind::NotFound => {}
-                Err(e) => return Err(e),
+                    waxwing,
+                });
             }
         }
         if builds.is_empty() {
@@ -242,31 +264,34 @@ impl Daemon {
         Ok(Self { builds })
     }
 
-    fn build(&self, id: &str) -> Option<&Build> {
+    pub fn build(&self, id: &str) -> Option<&Build> {
         self.builds.iter().find(|b| b.build == id)
     }
 
-    /// The shell lines that pick the build for the target's system, as `$b`,
-    /// and name its path there, as `$f`; exiting with [`UNSUPPORTED`], and
+    /// The shell lines that pick the build for the target's system, as `$b`
+    /// and its `waxwing`'s as `$w` (empty if it has none), and name their
+    /// paths there, as `$f` and `$x`; exiting with [`UNSUPPORTED`], and
     /// `uname -sm` on stderr, for a system the app has no build for.
     fn path_script(&self) -> String {
         let cases: String = (self.builds.iter())
             .map(|b| {
                 let patterns: Vec<String> =
                     b.platform.uname.iter().map(|u| format!("'{u}'")).collect();
-                format!(" {}) b={};;", patterns.join("|"), b.build)
+                let waxwing = b.waxwing.as_ref().map_or("", |w| &w.build);
+                format!(" {}) b={}; w={waxwing};;", patterns.join("|"), b.build)
             })
             .collect();
         format!(
-            r#"case "$(uname -sm)" in{cases} *) uname -sm >&2; exit {UNSUPPORTED};; esac; {}"#,
-            file_script("$b")
+            r#"case "$(uname -sm)" in{cases} *) uname -sm >&2; exit {UNSUPPORTED};; esac; {}; x="$d/waxwing-$w""#,
+            file_script("ridged-$b")
         )
     }
 }
 
-/// The shell line that names build `build`'s path on a target, as `$f`.
-fn file_script(build: &str) -> String {
-    format!(r#"d="${{XDG_CACHE_HOME:-${{HOME:-/tmp}}/.cache}}/ridgerunner"; f="$d/ridged-{build}""#)
+/// The shell line that names the folder the app's programs go in on a
+/// target, as `$d`, and the path there of the file `name`, as `$f`.
+fn file_script(name: &str) -> String {
+    format!(r#"d="${{XDG_CACHE_HOME:-${{HOME:-/tmp}}/.cache}}/ridgerunner"; f="$d/{name}""#)
 }
 
 /// The exit status meaning the app has no build for the target's system.
@@ -312,7 +337,15 @@ impl Link {
         match Self::start(target, daemon, started, &mut timings, deliver) {
             Err(Missing(build, deliver)) => {
                 let copying = Instant::now();
-                deploy(target, build)?;
+                // Each that's missing: ridged first, then its waxwing.
+                deploy(target, &format!("ridged-{}", build.build), &build.bytes)?;
+                if let Some(waxwing) = &build.waxwing {
+                    deploy(
+                        target,
+                        &format!("waxwing-{}", waxwing.build),
+                        &waxwing.bytes,
+                    )?;
+                }
                 timings.deploy = Some(copying.elapsed());
                 let started = Instant::now();
                 Self::start(target, daemon, started, &mut timings, deliver)
@@ -330,7 +363,7 @@ impl Link {
         deliver: D,
     ) -> Result<io::Result<Self>, Missing<'d, D>> {
         let script = format!(
-            r#"{}; [ -x "$f" ] || {{ echo "ridged-$b missing" >&2; exit {MISSING}; }}; exec "$f" connect"#,
+            r#"{}; [ -x "$f" ] || {{ echo "ridged-$b missing" >&2; exit {MISSING}; }}; [ -z "$w" ] || [ -x "$x" ] || {{ echo "ridged-$b missing its waxwing-$w" >&2; exit {MISSING}; }}; exec "$f" connect"#,
             daemon.path_script()
         );
         let spawned = target
@@ -477,12 +510,13 @@ fn write_all(stdin: ChildStdin, requests: mpsc::Receiver<Request>) {
     }
 }
 
-/// Copies a build of `ridged` to the target: to a temporary name, then
-/// renamed, so a copy cut short is never run.
-pub fn deploy(target: &Target, build: &Build) -> io::Result<()> {
+/// Copies a program to the target as `name`, such as `ridged-<build>`: to
+/// a temporary name, then renamed, so a copy cut short is never run. One
+/// there already is left: its name says its build.
+pub fn deploy(target: &Target, name: &str, bytes: &Arc<Vec<u8>>) -> io::Result<()> {
     let script = format!(
-        r#"set -e; {}; mkdir -p "$d"; t="$f.$$"; cat > "$t"; chmod 755 "$t"; mv "$t" "$f""#,
-        file_script(&build.build)
+        r#"set -e; {}; [ -x "$f" ] && exit 0; mkdir -p "$d"; t="$f.$$"; cat > "$t"; chmod 755 "$t"; mv "$t" "$f""#,
+        file_script(name)
     );
     let mut child = target
         .command(&["sh", "-c", &script])
@@ -491,14 +525,18 @@ pub fn deploy(target: &Target, build: &Build) -> io::Result<()> {
         .stderr(Stdio::piped())
         .spawn()?;
     let mut stdin = child.stdin.take().unwrap();
-    let bytes = build.bytes.clone();
-    let writing = std::thread::spawn(move || stdin.write_all(&bytes));
+    let bytes = bytes.clone();
+    // A copy there already exits before reading: a broken pipe is fine then.
+    let writing = std::thread::spawn(move || match stdin.write_all(&bytes) {
+        Err(e) if e.kind() == io::ErrorKind::BrokenPipe => Ok(()),
+        other => other,
+    });
     let stderr = read_all(child.stderr.take().unwrap());
     let status = child.wait()?;
     let written = writing.join().unwrap();
     if !status.success() {
         return Err(io::Error::other(format!(
-            "copying ridged failed: {}",
+            "copying {name} failed: {}",
             stderr.trim()
         )));
     }
@@ -569,10 +607,15 @@ mod tests {
             .iter()
             .map(|platform| {
                 let bytes = Arc::new(platform.name.as_bytes().to_vec());
+                let waxwing = Arc::new(format!("waxwing {}", platform.name).into_bytes());
                 Build {
                     platform,
                     build: proto::build_id(&bytes),
                     bytes,
+                    waxwing: Some(Carried {
+                        build: proto::build_id(&waxwing),
+                        bytes: waxwing,
+                    }),
                 }
             })
             .collect();
@@ -630,6 +673,24 @@ mod tests {
                 "{system}"
             );
         }
+    }
+
+    #[test]
+    fn each_system_gets_its_waxwing_beside_its_ridged() {
+        let daemon = daemon();
+        let script = format!(r#"{}; echo "$x""#, daemon.path_script());
+        let output = with_uname("Linux aarch64", &script);
+        let build = daemon
+            .builds
+            .iter()
+            .find(|b| b.platform.name == "linux-aarch64");
+        assert_eq!(
+            String::from_utf8_lossy(&output.stdout).trim(),
+            format!(
+                "/home/me/.cache/ridgerunner/waxwing-{}",
+                build.unwrap().waxwing.as_ref().unwrap().build
+            ),
+        );
     }
 
     #[test]
