@@ -42,11 +42,13 @@ Read and diagnose it in your run, to write the new run's prompt well; then `star
 and the new run makes the edits. \
 Words such as \"here\", \"now\", \"in this repo\" or \"fix this\" say what to work on and how soon, \
 never which run: only work that continues your run's own branch stays in it. \
-A run on the default branch, such as one in the main checkout, has no line of work of its own: \
-everything it would change goes through `start_run`, and its checkout stays on the default branch. \
+A run on the default branch, such as one in the main checkout, makes every change through `start_run`, \
+and its checkout stays on that branch. \
 A stack is the exception: one run holds the whole stack, its worktree walking the stack's branches. \
-The next pull request in your stack stays in your run, on a branch added to the stack; \
-work that doesn't depend on the stack gets a new run. \
+The next pull request in your stack stays in your run, on a branch you add to the stack when you create it, \
+before committing or pushing (`gh stack add`, or `gh stack init` with both branches if there's no stack yet); \
+work that doesn't depend on your branch or stack gets `start_run`, \
+even when another agent's message asks for it in your run. \
 When the user may truly mean your run, ask. \
 Reach other worktrees with `git -C <path>` and absolute paths, even for one command: \
 a `cd` can move your run there, as Claude Code's `CwdChanged` hook does.\n\n\
@@ -398,6 +400,10 @@ mod tests {
             "never which run",
             "A run on the default branch",
             "A stack is the exception",
+            "add to the stack when you create it, before committing or pushing",
+            "`gh stack add`, or `gh stack init` with both branches",
+            "doesn't depend on your branch or stack gets `start_run`",
+            "even when another agent's message asks",
             "`git -C <path>`",
         ] {
             assert!(instructions.contains(part), "no {part:?} in {instructions}");
