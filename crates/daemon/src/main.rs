@@ -1073,9 +1073,17 @@ fn handle(
         // sessions stay after an update until restarted.
         Request::PtyClose { session, owner } => {
             (server.elsewhere.lock().unwrap()).remove(&(client, session.clone()));
+            // A Waxwing session is taken out now, in order, so an open that
+            // follows, as when the run switches agents, starts afresh, and
+            // isn't ended by this.
+            let agents = waxwing::take(server, std::slice::from_ref(&session));
             let server = server.clone();
             std::thread::spawn(move || {
-                end_sessions(&server, std::slice::from_ref(&session));
+                if agents.is_empty() {
+                    end_sessions(&server, std::slice::from_ref(&session));
+                } else {
+                    end_sessions(&server, &waxwing::stop(agents));
+                }
                 end_elsewhere(&server, &owner, &session);
             });
         }

@@ -41,6 +41,8 @@ const STDERR_KEPT: usize = 8 * 1024;
 /// One session's `waxwing`, while it runs.
 pub struct Agent {
     name: String,
+    /// The run agent's conversation it is: an open for another one ends it.
+    conversation: String,
     owner: String,
     pid: u32,
     /// Lines for its stdin, written in order by a thread of their own, as a
@@ -214,7 +216,7 @@ fn program(build: &str) -> Result<PathBuf, String> {
 
 /// `WaxwingOpen`: attaches to the session if it runs, else starts it.
 pub fn open(server: &Arc<Server>, client: u64, tx: &Sender<Event>, open: Box<proto::WaxwingOpen>) {
-    if attach(server, client, tx, &open.session) {
+    if attach(server, client, tx, &open.session, &open.conversation) {
         return;
     }
     let (server, tx) = (server.clone(), tx.clone());
@@ -229,15 +231,22 @@ pub fn open(server: &Arc<Server>, client: u64, tx: &Sender<Event>, open: Box<pro
     });
 }
 
-/// Shows client `client` the session `name` if it runs.
-fn attach(server: &Server, client: u64, tx: &Sender<Event>, name: &str) -> bool {
+/// Shows client `client` the session `name` if it runs, in conversation
+/// `conversation`.
+fn attach(
+    server: &Server,
+    client: u64,
+    tx: &Sender<Event>,
+    name: &str,
+    conversation: &str,
+) -> bool {
     let agent = server.waxwing.lock().unwrap().get(name).cloned();
     match agent {
-        Some(agent) => {
+        Some(agent) if agent.conversation == conversation => {
             agent.attach(client, tx);
             true
         }
-        None => false,
+        _ => false,
     }
 }
 
@@ -255,9 +264,24 @@ pub(crate) fn start(
     // two can't write one log, and Waxwing refuses a second.
     end_elsewhere(server, &open.owner, &open.session);
     let mut agents = server.waxwing.lock().unwrap();
-    if let Some(agent) = agents.get(&open.session) {
-        agent.attach(client, tx);
-        return;
+    match agents.get(&open.session) {
+        Some(agent) if agent.conversation == open.conversation => {
+            agent.attach(client, tx);
+            return;
+        }
+        // The run's agent before this one, still running: it ends first.
+        Some(_) => {
+            let old = agents.remove(&open.session).into_iter().collect();
+            drop(agents);
+            let terminals = stop(old);
+            end_sessions(server, &terminals);
+            agents = server.waxwing.lock().unwrap();
+            if let Some(agent) = agents.get(&open.session) {
+                agent.attach(client, tx);
+                return;
+            }
+        }
+        None => {}
     }
     match spawn(server, &open, program, Some((client, tx.clone()))) {
         Ok(agent) => {
@@ -341,6 +365,7 @@ fn spawn(
 
     let agent = Arc::new(Agent {
         name: open.session.clone(),
+        conversation: open.conversation.clone(),
         owner: open.owner.clone(),
         pid: child.id(),
         input: Mutex::new(Some(input)),
@@ -554,10 +579,19 @@ pub fn detach(server: &Server, client: u64) {
 /// Ends the sessions named, returning once their `waxwing`s have, with the
 /// terminals of the commands they were running, for the caller to end.
 pub fn end(server: &Server, names: &[String]) -> Vec<String> {
-    let ended: Vec<Arc<Agent>> = {
-        let mut agents = server.waxwing.lock().unwrap();
-        names.iter().filter_map(|n| agents.remove(n)).collect()
-    };
+    stop(take(server, names))
+}
+
+/// Takes the sessions named out of those running, so nothing attaches to
+/// them, or ends them, by name again: for [`stop`] to end.
+pub fn take(server: &Server, names: &[String]) -> Vec<Arc<Agent>> {
+    let mut agents = server.waxwing.lock().unwrap();
+    names.iter().filter_map(|n| agents.remove(n)).collect()
+}
+
+/// Ends sessions taken out, returning once their `waxwing`s have, with the
+/// terminals of the commands they were running, for the caller to end.
+pub fn stop(ended: Vec<Arc<Agent>>) -> Vec<String> {
     let terminals = ended.iter().flat_map(|a| a.terminals()).collect();
     let stopping: Vec<_> = (ended.into_iter())
         .map(|agent| std::thread::spawn(move || agent.stop()))
@@ -673,10 +707,14 @@ for line in sys.stdin:
         }
 
         fn open(&self, client: u64) -> mpsc::Receiver<Event> {
+            self.open_in(client, "c-1")
+        }
+
+        fn open_in(&self, client: u64, conversation: &str) -> mpsc::Receiver<Event> {
             let (tx, rx) = mpsc::channel();
             let open = proto::WaxwingOpen {
                 session: "/w#1/agent".into(),
-                conversation: "c-1".into(),
+                conversation: conversation.into(),
                 dir: self.dir.join("work").to_string_lossy().into_owned(),
                 owner: "me".into(),
                 build: "0".into(),
@@ -814,7 +852,11 @@ for line in sys.stdin:
             "nothing of Waxwing's went to the app that left"
         );
         let (tx, again) = mpsc::channel();
-        assert!(attach(&fake.server, 2, &tx, "/w#1/agent"));
+        assert!(attach(&fake.server, 2, &tx, "/w#1/agent", "c-1"));
+        assert!(
+            !attach(&fake.server, 2, &tx, "/w#1/agent", "c-9"),
+            "another conversation"
+        );
         let Some(waxwing_wire::Event::Opened { entries, state, .. }) =
             waxwing_event(&again.recv_timeout(Duration::from_secs(5)).unwrap())
         else {
@@ -871,6 +913,32 @@ for line in sys.stdin:
             said.recv_timeout(Duration::from_secs(5)).unwrap(),
             Event::WaxwingEnded { error: Some(_), .. }
         ));
+    }
+
+    #[test]
+    fn a_new_conversation_ends_the_old_one_and_starts_afresh() {
+        let fake = Fake::new("again");
+        let opened =
+            |e: &Event| matches!(waxwing_event(e), Some(waxwing_wire::Event::Opened { .. }));
+        let first = fake.open_in(1, "c-1");
+        until(&first, opened);
+        let second = fake.open_in(1, "c-2");
+        let seen = until(&second, opened);
+        let Some(waxwing_wire::Event::Opened { session, .. }) = seen
+            .iter()
+            .filter_map(waxwing_event)
+            .find(|e| matches!(e, waxwing_wire::Event::Opened { .. }))
+        else {
+            panic!("{seen:?}")
+        };
+        assert_eq!(session, "c-2");
+        let gone = until(&first, |e| matches!(e, Event::WaxwingEnded { .. }));
+        assert!(matches!(
+            gone.last(),
+            Some(Event::WaxwingEnded { error: None, .. })
+        ));
+        let agents = fake.server.waxwing.lock().unwrap();
+        assert_eq!(agents.get("/w#1/agent").unwrap().conversation, "c-2");
     }
 
     #[test]
