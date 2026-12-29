@@ -117,6 +117,9 @@ impl gpui::EventEmitter<TabAsk> for PageTab {}
 
 pub struct PageTab {
     page: Entity<PageView>,
+    /// Its bar is over it: not in the pull request view, whose row has what
+    /// it needs of it.
+    bar: bool,
     /// In the agent's own profile, with none of the user's sign-ins.
     agents: bool,
     address: Entity<InputState>,
@@ -237,6 +240,7 @@ impl PageTab {
         page.update(cx, |p, _| p.set_stop_at_sign_in(on));
         Self {
             page,
+            bar: true,
             agents,
             address,
             shown: url,
@@ -253,6 +257,18 @@ impl PageTab {
             handoff_name: None,
             _subscriptions: subscriptions,
         }
+    }
+
+    /// As the pull request view's: with no bar over it. See
+    /// [`PageTab::row_buttons`].
+    pub fn without_bar(mut self) -> Self {
+        self.bar = false;
+        self
+    }
+
+    /// How much of the top its bar takes.
+    fn bar_height(&self) -> f32 {
+        if self.bar { BAR } else { 0. }
     }
 
     /// Ctrl+F: the find box, its text selected, finding it again.
@@ -371,7 +387,7 @@ impl PageTab {
         let in_page = !in_address && !in_find;
         match id {
             Id::Find => self.open_find(window, cx),
-            Id::EditAddress => self.edit_address(window, cx),
+            Id::EditAddress if self.bar => self.edit_address(window, cx),
             Id::ZoomIn => self.page.update(cx, |p, cx| p.step_zoom(1, cx)),
             Id::ZoomOut => self.page.update(cx, |p, cx| p.step_zoom(-1, cx)),
             Id::ZoomReset => self.page.update(cx, |p, cx| p.set_zoom(1., cx)),
@@ -474,21 +490,108 @@ impl PageTab {
         }
     }
 
+    /// What the pull request view's row has at its end for its page: the
+    /// chips of what's not at its default, the agent's button while the page
+    /// is handed over, reload, and the ⋯ menu, which has the rest of the bar.
+    pub fn row_buttons(&self, t: &Theme, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let handed = self.page.read(cx).agent_may_use();
+        let mut out = self.chips(t, cx);
+        out.extend(handed.then(|| self.agent_button(t, cx).into_any_element()));
+        out.push(self.reload_button(t, cx).into_any_element());
+        out.push(
+            div()
+                .relative()
+                .flex_none()
+                .child(self.more_button(t, cx))
+                .children(self.render_menu(t, cx).map(deferred))
+                .into_any_element(),
+        );
+        out
+    }
+
+    fn reload_button(&self, t: &Theme, cx: &mut Context<Self>) -> Stateful<Div> {
+        if self.page.read(cx).loading() {
+            return button(t, "page-stop", "icons/close.svg", "Stop", true)
+                .on_click(cx.listener(|this, _, _, cx| this.page.read(cx).stop()));
+        }
+        let key = cx.global::<Keys>().label(Id::Reload);
+        button(
+            t,
+            "page-reload",
+            "icons/rotate-cw.svg",
+            format!("Reload  {key} · Shift: skip the cache"),
+            true,
+        )
+        .on_click(cx.listener(|this, event: &gpui::ClickEvent, _, cx| {
+            let page = this.page.read(cx);
+            if event.modifiers().shift {
+                page.reload_without_cache();
+            } else {
+                page.reload();
+            }
+        }))
+    }
+
+    /// The zoom and the size, while they aren't at their defaults, each
+    /// going back to it with a click.
+    fn chips(&self, t: &Theme, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let page = self.page.read(cx);
+        let (zoom, forced) = (page.zoom(), page.forced_size());
+        let key = cx.global::<Keys>().label(Id::ZoomReset);
+        let reset_tip = SharedString::from(format!("Reset the zoom  {key}"));
+        let zoom = (zoom != 1.).then(|| {
+            chip(t, "page-zoom", format!("{}%", (zoom * 100.).round()))
+                .tooltip(move |window, cx| Tooltip::new(reset_tip.clone()).build(window, cx))
+                .on_click(
+                    cx.listener(|this, _, _, cx| this.page.update(cx, |p, cx| p.set_zoom(1., cx))),
+                )
+        });
+        let size = forced.map(|(w, h)| {
+            chip(t, "page-size", format!("{w} × {h}"))
+                .tooltip(|window, cx| Tooltip::new("Back to fitting the tab").build(window, cx))
+                .on_click(cx.listener(|this, _, _, cx| this.force(None, cx)))
+        });
+        (zoom.into_iter().chain(size))
+            .map(IntoElement::into_any_element)
+            .collect()
+    }
+
+    fn agent_button(&self, t: &Theme, cx: &mut Context<Self>) -> Stateful<Div> {
+        let handed = self.page.read(cx).agent_may_use();
+        let tip = match (handed, self.agents) {
+            (true, _) => "Stop letting the agent use this page",
+            (false, true) => "Let the agent use this page",
+            (false, false) => "Let the agent use this page. It would act with your sign-ins",
+        };
+        lit_button(t, "page-agent", "icons/bot.svg", tip, handed)
+            .on_click(cx.listener(|this, _, _, cx| this.toggle_agent(cx)))
+    }
+
+    fn toggle_agent(&mut self, cx: &mut Context<Self>) {
+        self.page.update(cx, |p, cx| {
+            let may = !p.agent_may_use();
+            p.set_agent_may_use(may, cx)
+        })
+    }
+
+    fn more_button(&self, t: &Theme, cx: &mut Context<Self>) -> Stateful<Div> {
+        button(t, "page-more", "icons/ellipsis.svg", "More", true)
+            .when(
+                self.menu.is_open() && !self.bar || self.menu.shows(Menu::More),
+                |b| b.bg(t.hover),
+            )
+            .on_click(
+                cx.listener(|this, ev, window, cx| this.toggle_menu(Menu::More, ev, window, cx)),
+            )
+    }
+
     fn render_bar(&self, t: &Theme, window: &mut Window, cx: &mut Context<Self>) -> Div {
         let page = self.page.read(cx);
-        let (back, forward, loading, zoom) = (
-            page.can_go_back(),
-            page.can_go_forward(),
-            page.loading(),
-            page.zoom(),
-        );
+        let (back, forward, loading) = (page.can_go_back(), page.can_go_forward(), page.loading());
         let favicon = page.favicon();
-        let handed = page.agent_may_use();
         let forced = page.forced_size();
         let focused = self.address.read(cx).focus_handle(cx).is_focused(window);
         let keys = cx.global::<Keys>().clone();
-        let reset_tip =
-            SharedString::from(format!("Reset the zoom  {}", keys.label(Id::ZoomReset)));
         let address = div()
             .flex_1()
             .min_w_0()
@@ -579,47 +682,9 @@ impl PageTab {
                 )
                 .on_click(cx.listener(|this, _, _, cx| this.page.read(cx).forward())),
             )
-            .child(if loading {
-                button(t, "page-stop", "icons/close.svg", "Stop", true)
-                    .on_click(cx.listener(|this, _, _, cx| this.page.read(cx).stop()))
-            } else {
-                button(
-                    t,
-                    "page-reload",
-                    "icons/rotate-cw.svg",
-                    format!("Reload  {} · Shift: skip the cache", keys.label(Id::Reload)),
-                    true,
-                )
-                .on_click(cx.listener(|this, event: &gpui::ClickEvent, _, cx| {
-                    let page = this.page.read(cx);
-                    if event.modifiers().shift {
-                        page.reload_without_cache();
-                    } else {
-                        page.reload();
-                    }
-                }))
-            })
+            .child(self.reload_button(t, cx))
             .child(address)
-            .when(zoom != 1., |bar| {
-                bar.child(
-                    chip(t, "page-zoom", format!("{}%", (zoom * 100.).round()))
-                        .tooltip(move |window, cx| {
-                            Tooltip::new(reset_tip.clone()).build(window, cx)
-                        })
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.page.update(cx, |p, cx| p.set_zoom(1., cx))
-                        })),
-                )
-            })
-            .when_some(forced, |bar, (w, h)| {
-                bar.child(
-                    chip(t, "page-size", format!("{w} × {h}"))
-                        .tooltip(|window, cx| {
-                            Tooltip::new("Back to fitting the tab").build(window, cx)
-                        })
-                        .on_click(cx.listener(|this, _, _, cx| this.force(None, cx))),
-                )
-            })
+            .children(self.chips(t, cx))
             .child(
                 lit_button(
                     t,
@@ -635,34 +700,8 @@ impl PageTab {
                     }),
                 ),
             )
-            .child(
-                lit_button(
-                    t,
-                    "page-agent",
-                    "icons/bot.svg",
-                    match (handed, self.agents) {
-                        (true, _) => "Stop letting the agent use this page",
-                        (false, true) => "Let the agent use this page",
-                        (false, false) => {
-                            "Let the agent use this page. It would act with your sign-ins"
-                        }
-                    },
-                    handed,
-                )
-                .on_click(cx.listener(|this, _, _, cx| {
-                    this.page.update(cx, |p, cx| {
-                        let may = !p.agent_may_use();
-                        p.set_agent_may_use(may, cx)
-                    })
-                })),
-            )
-            .child(
-                button(t, "page-more", "icons/ellipsis.svg", "More", true)
-                    .when(self.menu.shows(Menu::More), |b| b.bg(t.hover))
-                    .on_click(cx.listener(|this, ev, window, cx| {
-                        this.toggle_menu(Menu::More, ev, window, cx)
-                    })),
-            )
+            .child(self.agent_button(t, cx))
+            .child(self.more_button(t, cx))
             .child(
                 // The line under the bar while the page loads.
                 div()
@@ -692,7 +731,9 @@ impl PageTab {
         Some(
             div()
                 .absolute()
-                .top(px(BAR + 4. + if self.told.is_some() { TOLD } else { 0. }))
+                .top(px(self.bar_height()
+                    + 4.
+                    + if self.told.is_some() { TOLD } else { 0. }))
                 .right(px(12.))
                 .flex()
                 .items_center()
@@ -813,11 +854,14 @@ impl PageTab {
         )
     }
 
-    /// A menu's box, under the bar; how far along it is the menu's to say.
-    fn menu_box(&self, t: &Theme, cx: &mut Context<Self>) -> Div {
+    /// A menu's box, under the bar, with its right edge `right` from the
+    /// tab's; or, with no bar, hung from the ⋯.
+    fn menu_box(&self, right: f32, t: &Theme, cx: &mut Context<Self>) -> Div {
         div()
             .absolute()
             .top(px(BAR - 2.))
+            .right(px(right))
+            .when(!self.bar, |d| d.top(px(28.)).right_0())
             .p(px(4.))
             .flex()
             .flex_col()
@@ -877,8 +921,7 @@ impl PageTab {
             "page-size-desktop",
         ];
         // The size button sits left of ⋯ and the robot.
-        self.menu_box(t, cx)
-            .right(px(66.))
+        self.menu_box(66., t, cx)
             .w(px(230.))
             .child(
                 item(
@@ -935,7 +978,8 @@ impl PageTab {
 
     /// What the agent's profile is, and the way out of it.
     fn render_profile_menu(&self, t: &Theme, cx: &mut Context<Self>) -> AnyElement {
-        self.menu_box(t, cx)
+        self.menu_box(0., t, cx)
+            .right_auto()
             .left(px(ADDRESS_LEFT))
             .w(px(270.))
             .child(
@@ -1034,9 +1078,67 @@ impl PageTab {
                     ),
             );
         let menu = self
-            .menu_box(t, cx)
-            .right(px(6.))
+            .menu_box(6., t, cx)
             .w(px(270.))
+            .when(!self.bar, |menu| {
+                let page = self.page.read(cx);
+                let (back, forward) = (page.can_go_back(), page.can_go_forward());
+                let handed = page.agent_may_use();
+                let gray = |d: Stateful<Div>, on: bool| {
+                    d.when(!on, |d| {
+                        d.text_color(t.faint)
+                            .cursor_default()
+                            .hover(|s| s.bg(gpui::transparent_black()).text_color(t.faint))
+                    })
+                };
+                menu.child(
+                    gray(
+                        item("page-menu-back", "Back", Some(keys.label(Id::Back))),
+                        back,
+                    )
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.menu.close();
+                        this.page.read(cx).back();
+                        cx.notify();
+                    })),
+                )
+                .child(
+                    gray(
+                        item(
+                            "page-menu-forward",
+                            "Forward",
+                            Some(keys.label(Id::Forward)),
+                        ),
+                        forward,
+                    )
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.menu.close();
+                        this.page.read(cx).forward();
+                        cx.notify();
+                    })),
+                )
+                .child(item("page-menu-size", "Page size…", None).on_click(
+                    cx.listener(|this, ev, window, cx| {
+                        this.toggle_menu(Menu::Size, ev, window, cx)
+                    }),
+                ))
+                .child(
+                    item(
+                        "page-menu-agent",
+                        match handed {
+                            true => "Stop letting the agent use this page",
+                            false => "Let the agent use this page",
+                        },
+                        None,
+                    )
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.menu.close();
+                        this.toggle_agent(cx);
+                        cx.notify();
+                    })),
+                )
+                .child(rule(t))
+            })
             .child(
                 item("page-find", "Find in page", Some(keys.label(Id::Find)))
                     .on_click(cx.listener(|this, _, window, cx| this.open_find(window, cx))),
@@ -1123,14 +1225,15 @@ impl Render for PageTab {
                 .update(cx, |s, cx| s.set_value(url, window, cx));
         }
         let t = Theme::get(cx);
-        let handed = self.page.read(cx).agent_may_use();
+        let page = self.page.read(cx);
+        let (handed, loading) = (page.agent_may_use(), page.loading());
         div()
             .relative()
             .size_full()
             .flex()
             .flex_col()
             .capture_key_down(cx.listener(Self::capture_key))
-            .child(self.render_bar(&t, window, cx))
+            .when(self.bar, |d| d.child(self.render_bar(&t, window, cx)))
             .children(self.render_strip(&t, cx))
             .children(self.render_told(&t, cx))
             .child(
@@ -1152,7 +1255,19 @@ impl Render for PageTab {
                     }),
             )
             .children(self.render_find(&t, cx))
-            .children(self.render_menu(&t, cx))
+            .map(|d| match self.bar {
+                true => d.children(self.render_menu(&t, cx)),
+                // The line the bar would have under it.
+                false => d.child(
+                    div()
+                        .absolute()
+                        .top_0()
+                        .left_0()
+                        .right_0()
+                        .h(px(2.))
+                        .when(loading, |d| d.child(loading_line(&t))),
+                ),
+            })
             .children(self.render_context(&t, cx))
     }
 }

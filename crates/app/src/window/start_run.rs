@@ -75,7 +75,7 @@ impl Root {
         let caller = Caller {
             name: ws.run_name(run),
             branch: ws_host.branch(&run.path).map(String::from),
-            pull_request: stack::shown_pull_request(ws, &run.path, cx).map(|pr| pr.number),
+            pull_request: ws.pull_request(&run.path, cx).map(|pr| pr.number),
         };
         let prompt = opening(&caller, &wanted.why, &wanted.prompt);
         if plain_container(&ws_host.target) {

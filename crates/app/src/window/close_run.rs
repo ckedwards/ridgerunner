@@ -70,7 +70,7 @@ impl Root {
                 "; its agent: {}",
                 run.state(cx).0.label().to_lowercase()
             ));
-            if let Some(pr) = stack::shown_pull_request(ws, &run.path, cx) {
+            if let Some(pr) = ws.pull_request(&run.path, cx) {
                 line.push_str(&format!(
                     "; pull request #{}, {}",
                     pr.number,

@@ -204,7 +204,7 @@ impl Root {
         if let Ok(target) = &target {
             // Where its tab would draw it, as other pages are, or were.
             let shown = self.workspaces.iter().flat_map(|ws| ws.runs.iter());
-            let mut boxes = shown.flat_map(|r| r.tabs.iter()).filter_map(|t| match t {
+            let mut boxes = shown.flat_map(|r| r.all_tabs()).filter_map(|t| match t {
                 Tab::Page { view: Some(v), .. } => v.read(cx).drawn_in(),
                 _ => None,
             });
@@ -347,9 +347,9 @@ impl Root {
             ));
         }
         let engine = self.engine_for(agents.as_ref(), cx);
-        let tabs = &mut self.workspaces[w].runs[r].tabs;
-        let index = tabs.numbered(number).ok_or("The tab closed.")?;
-        target(&mut tabs[index], number, false, false, &engine, window, cx)
+        let run = &mut self.workspaces[w].runs[r];
+        let tab = run.numbered_mut(number).ok_or("The tab closed.")?;
+        target(tab, number, false, false, &engine, window, cx)
     }
 
     /// Where the hidden page is that `tab` names, if it's one of the agent's
@@ -425,24 +425,33 @@ impl Root {
         let id = page.entity_id();
         let found = self.workspaces.iter().enumerate().find_map(|(w, ws)| {
             ws.runs.iter().enumerate().find_map(|(r, run)| {
-                let t = run.tabs.iter().position(|t| t.view_id() == Some(id))?;
-                Some((w, r, t))
+                run.all_tabs().find(|t| t.view_id() == Some(id))?;
+                Some((w, r))
             })
         });
-        let Some((w, r, t)) = found else {
+        let Some((w, r)) = found else {
             return;
         };
         let on_screen = self.on_screen(w, r);
         let (acting, may) = (page.read(cx).acting(), page.read(cx).agent_may_use());
         let ws = &mut self.workspaces[w];
         let run = &mut ws.runs[r];
-        let seen = on_screen && run.view == View::Bench && run.active_tab == t;
-        let agents = (run.tabs[t].agents()).map(|a| AgentsPage {
+        let is_it = |tab: Option<&Tab>| tab.and_then(Tab::view_id) == Some(id);
+        let seen = on_screen
+            && match run.view {
+                View::Bench => is_it(run.active()),
+                View::PullRequest => is_it(run.pull.as_ref().map(|p| &p.tab)),
+                View::Files | View::Changes => false,
+            };
+        let Some(from) = run.all_tabs().find(|t| is_it(Some(t))) else {
+            return;
+        };
+        let agents = (from.agents()).map(|a| AgentsPage {
             mute_set: false,
             ..a.clone()
         });
         let own = agents.is_some();
-        let web_by_agent = run.tabs[t].web_by_agent(cx);
+        let web_by_agent = from.web_by_agent(cx);
         let (index, new) = run.page_tab(url.clone(), agents, cx);
         if let (
             true,
@@ -470,6 +479,7 @@ impl Root {
         }
         if seen && !acting {
             run.active_tab = index;
+            run.view = View::Bench;
             self.refocus = true;
         }
         self.save(cx);

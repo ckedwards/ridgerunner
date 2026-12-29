@@ -6,7 +6,7 @@
 //! "Closing a run once it's merged".
 
 use super::auto_close::switch;
-use super::stack::{note_button, shown_pull_request};
+use super::stack::note_button;
 use super::*;
 use gpui_kit::component::tooltip::Tooltip;
 use proto::{AutoMerge, AutoMerged, MergeMethod, MergeOptions, PullRequest};
@@ -193,7 +193,8 @@ impl Root {
         else {
             return;
         };
-        let Some(number) = shown_pull_request(workspace, &path, cx)
+        let Some(number) = workspace
+            .pull_request(&path, cx)
             .filter(|pr| pr.state == "OPEN")
             .map(|pr| pr.number)
         else {
@@ -223,7 +224,7 @@ impl Root {
         if !(workspace.runs.iter()).any(|r| r.id == opened.run && r.path == path) {
             return;
         }
-        let number = shown_pull_request(workspace, path, cx).map(|pr| pr.number);
+        let number = workspace.pull_request(path, cx).map(|pr| pr.number);
         if number.is_some_and(|n| self.merge_options_of(path, n).is_none()) {
             self.ask_merge_options(ws, opened.run, cx);
         }
@@ -243,7 +244,7 @@ impl Root {
         let Some(r) = workspace.runs.iter().find(|r| r.id == run) else {
             return;
         };
-        let Some(pr) = shown_pull_request(workspace, &r.path, cx).cloned() else {
+        let Some(pr) = workspace.pull_request(&r.path, cx).cloned() else {
             return;
         };
         let options = self.merge_options_of(&r.path, pr.number).cloned();
@@ -375,7 +376,9 @@ impl Root {
         t: &Theme,
         cx: &mut Context<Self>,
     ) -> Option<Stateful<Div>> {
-        let pr = shown_pull_request(ws, &run.path, cx).filter(|pr| pr.state == "OPEN")?;
+        let pr = ws
+            .pull_request(&run.path, cx)
+            .filter(|pr| pr.state == "OPEN")?;
         let options = self.merge_options_of(&run.path, pr.number);
         let state = switch_of(pr, options);
         let queue = options.is_some_and(|o| o.as_ref().is_ok_and(|o| o.merge_queue));
@@ -494,6 +497,7 @@ mod tests {
             draft,
             review: None,
             checks: (0, 0, 0),
+            failed: None,
             base: "main".into(),
             auto_merge,
         }

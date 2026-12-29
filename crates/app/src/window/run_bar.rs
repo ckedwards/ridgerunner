@@ -2,6 +2,7 @@
 //! views, with a small mark on those that have something to say; and the row
 //! over each view, with the run's chip at its end.
 
+use super::pull_request::{Standing, checks_say, standing};
 use super::*;
 
 /// The bar's width.
@@ -16,6 +17,8 @@ enum Mark {
     Unsaved,
     /// How many files changed.
     Count(usize),
+    /// How the pull request stands, and that in words.
+    Pull(Standing, String),
 }
 
 impl Mark {
@@ -26,6 +29,7 @@ impl Mark {
             Mark::Unsaved => "unsaved edits".into(),
             Mark::Count(1) => "1 file changed".into(),
             Mark::Count(n) => format!("{n} files changed"),
+            Mark::Pull(_, says) => says.clone(),
         }
     }
 }
@@ -38,11 +42,55 @@ fn short_count(n: usize) -> String {
     }
 }
 
+/// A mark's digits, outlined in the color `behind` them, so the icon's lines
+/// stop short of them. `hovered` is the color there under the pointer.
+fn outlined(text: String, behind: Hsla, hovered: Hsla, t: &Theme) -> Div {
+    let text = SharedString::from(text);
+    let outline = |color: Hsla| {
+        let text = text.clone();
+        let around = [
+            (-1., -1.),
+            (0., -1.),
+            (1., -1.),
+            (-1., 0.),
+            (1., 0.),
+            (-1., 1.),
+            (0., 1.),
+            (1., 1.),
+        ];
+        div()
+            .absolute()
+            .inset_0()
+            .children(around.map(move |(x, y)| {
+                div()
+                    .absolute()
+                    .left(px(x))
+                    .top(px(y))
+                    .text_color(color)
+                    .child(text.clone())
+            }))
+    };
+    div()
+        .text_size(px(10.5))
+        .line_height(px(12.))
+        .font_weight(FontWeight::SEMIBOLD)
+        .whitespace_nowrap()
+        .child(outline(behind))
+        // A hover doesn't recolor text, so this one shows over the other.
+        .child(
+            outline(hovered)
+                .opacity(0.)
+                .group_hover("view", |s| s.opacity(1.)),
+        )
+        .child(div().relative().text_color(t.bright).child(text.clone()))
+}
+
 fn icon_path(view: View) -> &'static str {
     match view {
         View::Bench => "icons/panel-top.svg",
         View::Files => "icons/files.svg",
         View::Changes => "icons/file-diff.svg",
+        View::PullRequest => "icons/git-pull-request.svg",
     }
 }
 
@@ -51,11 +99,12 @@ fn shortcut(view: View) -> Id {
         View::Bench => Id::ShowBench,
         View::Files => Id::ShowFiles,
         View::Changes => Id::ShowChanges,
+        View::PullRequest => Id::ShowPullRequest,
     }
 }
 
 impl Root {
-    fn mark(&self, run: &Run, view: View, cx: &App) -> Option<Mark> {
+    fn mark(&self, ws: &Workspace, run: &Run, view: View, cx: &App) -> Option<Mark> {
         match view {
             View::Bench => (run.tabs.iter())
                 .any(|tab| {
@@ -67,12 +116,28 @@ impl Root {
             View::Changes => (run.changes.read(cx).count())
                 .filter(|n| *n > 0)
                 .map(Mark::Count),
+            View::PullRequest => {
+                let pr = ws.pull_request(&run.path, cx)?;
+                let stands = standing(pr)?;
+                let says = match (stands, pr.checks.1) {
+                    (Standing::Merged, _) => "merged".into(),
+                    (Standing::Failing, 0) => "changes asked for".into(),
+                    _ => checks_say(pr),
+                };
+                Some(Mark::Pull(stands, format!("#{}, {says}", pr.number)))
+            }
         }
     }
 
     /// The bar. With the agent filling the run no icon is filled, and a click
     /// on one brings its view back.
-    pub(super) fn run_bar(&self, run: &Run, t: &Theme, cx: &mut Context<Self>) -> Div {
+    pub(super) fn run_bar(
+        &self,
+        ws: &Workspace,
+        run: &Run,
+        t: &Theme,
+        cx: &mut Context<Self>,
+    ) -> Div {
         let hidden = self.agent_open && self.agent_wide;
         let mut bar = div()
             .w(px(WIDTH))
@@ -87,13 +152,15 @@ impl Root {
             .border_color(t.border);
         for view in View::ALL {
             let selected = !hidden && run.view == view;
-            let mark = self.mark(run, view, cx);
+            let mark = self.mark(ws, run, view, cx);
             let keys = cx.global::<Keys>().label(shortcut(view));
             let tip = SharedString::from(match &mark {
                 Some(mark) => format!("{}: {}  {keys}", view.name(), mark.says()),
                 None => format!("{}  {keys}", view.name()),
             });
             let color = if selected { t.bright } else { t.muted };
+            let behind = if selected { t.raised } else { t.chrome };
+            let hovered = if selected { t.raised } else { t.hover };
             let dot = |color| {
                 div()
                     .absolute()
@@ -106,6 +173,7 @@ impl Root {
             bar = bar.child(
                 div()
                     .id(SharedString::from(format!("view-{}", view.name())))
+                    .group("view")
                     .relative()
                     .size(px(32.))
                     .flex()
@@ -132,27 +200,29 @@ impl Root {
                         match mark {
                             Mark::Agent => dot(t.accent),
                             Mark::Unsaved => dot(t.text),
-                            // On a backing of its own, so the icon's lines
-                            // don't run through the digits.
-                            Mark::Count(n) => div()
+                            Mark::Count(n) => outlined(short_count(n), behind, hovered, t)
                                 .absolute()
                                 .bottom(px(-1.))
-                                .right(px(-2.))
-                                .min_w(px(15.))
-                                .h(px(14.))
-                                .px(px(3.))
-                                .flex()
-                                .items_center()
-                                .justify_center()
-                                .rounded(px(5.))
-                                .border_1()
-                                .border_color(t.chrome)
-                                .bg(t.border)
-                                .text_size(px(10.5))
-                                .line_height(px(12.))
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(t.bright)
-                                .child(short_count(n)),
+                                .right(px(1.)),
+                            // Drawn, not typed, to be sharp.
+                            Mark::Pull(stands, _) => match stands.icon() {
+                                Some(path) => div().absolute().bottom(px(0.)).right(px(0.)).child(
+                                    svg().path(path).size(px(11.)).text_color(stands.color(t)),
+                                ),
+                                // Against the icon, the hair between them its outline.
+                                None => div()
+                                    .absolute()
+                                    .bottom(px(2.))
+                                    .right(px(2.))
+                                    .size(px(9.))
+                                    .rounded_full()
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .bg(behind)
+                                    .group_hover("view", move |s| s.bg(hovered))
+                                    .child(div().size(px(7.)).rounded_full().bg(stands.color(t))),
+                            },
                         }
                     })),
             );
@@ -175,6 +245,7 @@ impl Root {
             View::Files | View::Changes => {
                 (run.changes).update(cx, |v, cx| v.top_row(t, cx)).into()
             }
+            View::PullRequest => self.pull_request_row(ws, run, t, cx),
         };
         div()
             .h(px(32.))

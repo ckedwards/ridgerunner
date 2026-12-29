@@ -1659,7 +1659,7 @@ checks and, for a stack, its place in the stack.
     passed, with the review's state. Both buttons open the command's options in
     [Commands](#commands), and start nothing by themselves.
   - **Anywhere else,** "‹ Return to #42" in its place, with the page's title and site, whose
-    tooltip is the full address. The pull request's own tabs (Commits, Checks, Files changed) aren't
+    tooltip gives the title and the full address. The pull request's own tabs (Commits, Checks, Files changed) aren't
     elsewhere; another pull request is, one of the stack's too, as the run stays on its branch.
   - **At its end,** reload and a ⋯ menu with the rest of a page tab's bar: back, forward, find, page size, "Let the
     agent use this page", copy the address, and open in the system's browser. The keys for them
@@ -1736,7 +1736,8 @@ top branch down to the trunk.
   the "+ run" and "close run" there with one run.
 - **The pull request view follows the run:** when the run's branch changes, up or down the
   stack or a new branch, from the app or the agent, the view goes to the new
-  branch's pull request.
+  branch's pull request. Until that's known the page it had stays, and through a rebase too, when
+  the run is on no branch, so the view is only empty when there's no pull request.
 - **The page doesn't move the run:** going to another pull request of the stack on GitHub's
   page, from its stack menu or Shift+J and Shift+K, only changes the page. The run stays on
   its branch.

@@ -122,7 +122,7 @@ impl Root {
                 ));
             }
         }
-        match stack::shown_pull_request(ws, &run.path, cx) {
+        match ws.pull_request(&run.path, cx) {
             Some(pr) => {
                 let (passed, failed, pending) = pr.checks;
                 let state = match (pr.state.as_str(), pr.draft) {
@@ -173,6 +173,13 @@ impl Root {
             let number = run.tabs.number(i);
             out.push_str(&format!("\n  {number}  {what}{}", mark(i)));
         }
+        if let Some(pull) = &run.pull {
+            let number = pull.number;
+            out.push_str(&format!(
+                "\nThe page in its Pull request view, by its number:\n  {number}  {}",
+                page_says(&pull.tab, cx)
+            ));
+        }
         let mut hidden = (self.agent_browser.hidden_of(&run.agent.session)).peekable();
         if hidden.peek().is_some() {
             out.push_str("\nYour hidden pages, with no tab, by their numbers:");
@@ -199,11 +206,22 @@ impl Root {
             out.push_str(&run.changes.read(cx).viewing(side, cx));
             return out;
         }
-        let Some(tab) = run.tabs.get(run.active_tab) else {
+        let ws = &self.workspaces[w];
+        let shown = match (run.view, &run.pull) {
+            (View::PullRequest, Some(p)) if ws.shows_pull_page(run, cx) => {
+                out.push_str("Its Pull request view: ");
+                Some((p.number, &p.tab))
+            }
+            (View::PullRequest, _) => {
+                out.push_str("Its Pull request view, with no pull request.");
+                return out;
+            }
+            _ => (run.tabs.get(run.active_tab)).map(|t| (run.tabs.number(run.active_tab), t)),
+        };
+        let Some((number, tab)) = shown else {
             out.push_str("Its Bench, with no tab.");
             return out;
         };
-        let number = run.tabs.number(run.active_tab);
         out.push_str(&match tab {
             Tab::Terminal(t) => {
                 let view = t.view.read(cx);
@@ -366,6 +384,8 @@ impl Root {
             _ => None,
         };
         let tabs = self.workspaces[w].runs[r].tabs.len();
+        let sent = |run: &Run| run.pull.as_ref().map(|p| p.sent);
+        let pull = sent(&self.workspaces[w].runs[r]);
         self.open_reference(ws, run, opening, false, window, cx);
         // One the user had open is as they left it.
         let run_ = &mut self.workspaces[w].runs[r];
@@ -374,6 +394,15 @@ impl Root {
             if let Tab::Page { by_agent, .. } = &mut run_.tabs[index] {
                 *by_agent = true;
             }
+        }
+
+        // Nor is the pull request view's page the agent's to read where the
+        // agent sent it.
+        if sent(run_) != pull
+            && let Some(p) = &mut run_.pull
+            && let Tab::Page { by_agent, .. } = &mut p.tab
+        {
+            *by_agent = true;
         }
 
         self.workspaces[w].active_run = shown;
@@ -389,16 +418,22 @@ impl Root {
         let run = &self.workspaces[w].runs[r];
         let tab = match run.view {
             View::Files | View::Changes => run.view.name().to_string(),
+            View::PullRequest => "the Pull request view".to_string(),
             View::Bench => format!("tab {}", run.tabs.number(run.active_tab)),
         };
         // As it is now: one open already may be on its source.
-        let shown_as = match (&in_worktree, run.active()) {
+        let on_bench = run.active().filter(|_| run.view == View::Bench);
+        let shown_as = match (&in_worktree, on_bench) {
             (Some(file), _) => run.changes.read(cx).shown_as(file, cx).says(),
             (None, Some(Tab::File { view: Some(v), .. })) => v.read(cx).shown_as().says(),
             (None, _) => "as a web page",
         };
         let mut out = format!("Opened {path} in {tab} of your run, {shown_as}.");
-        if in_worktree.is_none() && run.active().is_some_and(|t| t.withheld(cx)) {
+        let withheld = match (run.view, &run.pull) {
+            (View::PullRequest, Some(p)) => p.tab.withheld(cx),
+            _ => on_bench.is_some_and(|t| t.withheld(cx)),
+        };
+        if withheld {
             out.push_str(
                 " It has the user's sign-ins, so you can't read it unless they turn on \"Let the \
                  agent use this page\".",
@@ -514,9 +549,9 @@ fn to_show(arguments: &Value, place: &terminal_link::RunPaths) -> Result<ToShow,
 /// The tab a tool's `tab` names, with its number, as `run` lists them.
 pub(super) fn tab_named<'a>(arguments: &Value, run: &'a Run) -> Result<(u32, &'a Tab), String> {
     let number = (arguments["tab"].as_u64()).ok_or("`tab` is missing: `run` lists the tabs.")?;
-    let index = (u32::try_from(number).ok()).and_then(|n| Some((n, run.tabs.numbered(n)?)));
-    match index {
-        Some((number, index)) => Ok((number, &run.tabs[index])),
+    let found = (u32::try_from(number).ok()).and_then(|n| Some((n, run.numbered(n)?)));
+    match found {
+        Some(found) => Ok(found),
         None => Err(format!(
             "The run has no tab {number}, or it was closed: `run` lists the tabs."
         )),

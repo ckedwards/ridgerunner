@@ -385,6 +385,8 @@ pub struct Run {
     pub view: View,
     /// The tabs on its bench, and the one shown there.
     pub tabs: Tabs,
+    /// The pull request view's page, once shown.
+    pub pull: Option<PullPage>,
     pub active_tab: usize,
     next_shell: u32,
     /// When the run was last on screen, for "done until you look".
@@ -403,6 +405,35 @@ pub struct Run {
     pub commands: crate::commands::Panel,
 }
 
+/// The pull request view's page: GitHub's, in the user's profile.
+pub struct PullPage {
+    /// Its number, from the same count as the tabs', for the agent it's
+    /// handed to to name it by.
+    pub number: u32,
+    /// The page of the run's pull request it was last sent to.
+    pub of: String,
+    /// How many times the app sent it somewhere.
+    pub sent: u32,
+    /// The page, as a tab's.
+    pub tab: Tab,
+}
+
+impl PullPage {
+    /// Goes to `to`, or will when it loads: for the user, unless the caller
+    /// says the agent asked.
+    pub fn go(&mut self, to: &str, cx: &App) {
+        self.sent += 1;
+        if let Tab::Page { by_agent, .. } = &mut self.tab {
+            *by_agent = false;
+        }
+        match &mut self.tab {
+            Tab::Page { view: Some(v), .. } => v.read(cx).load(to),
+            Tab::Page { url, .. } => *url = to.to_string(),
+            _ => {}
+        }
+    }
+}
+
 /// One of a run's views, switched by its bar and kept with it across a
 /// restart.
 #[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Debug, Default, Hash)]
@@ -415,24 +446,27 @@ pub enum View {
     /// What it changed.
     #[default]
     Changes,
+    /// GitHub's page for its branch's pull request.
+    PullRequest,
 }
 
 impl View {
     /// In the bar's order.
-    pub const ALL: [View; 3] = [View::Bench, View::Files, View::Changes];
+    pub const ALL: [View; 4] = [View::Bench, View::Files, View::Changes, View::PullRequest];
 
     pub fn name(self) -> &'static str {
         match self {
             View::Bench => "Bench",
             View::Files => "Files",
             View::Changes => "Changes",
+            View::PullRequest => "Pull request",
         }
     }
 
     /// The side of the run's files it shows, if it shows them.
     pub fn side(self) -> Option<Side> {
         match self {
-            View::Bench => None,
+            View::Bench | View::PullRequest => None,
             View::Files => Some(Side::Files),
             View::Changes => Some(Side::Changes),
         }
@@ -1062,9 +1096,6 @@ pub struct AskedPullRequest {
     /// The branch checked out when it was asked for.
     pub branch: Option<String>,
     pub pull_request: Option<PullRequest>,
-    /// The page of the pull request last known for the folder, whatever
-    /// its branch: a tab on it follows the run to the next one's.
-    pub last_page: Option<String>,
     /// Asked for and not yet answered.
     pub waiting: bool,
 }
@@ -1087,6 +1118,19 @@ pub fn ask_pull_request(
     } else {
         now.duration_since(asked.at) >= std::time::Duration::from_secs(60)
     }
+}
+
+/// The branch a folder is on, if it's on one: `git status` gives a detached
+/// HEAD a name of its own.
+pub fn on_branch(branch: Option<&str>) -> Option<&str> {
+    branch.filter(|b| *b != "(detached)")
+}
+
+/// Whether it isn't known yet if a folder on `branch` has a pull request:
+/// its branch's hasn't been answered, or it's on no branch, as midway through
+/// a rebase, which comes back to one.
+pub fn pull_request_pending(asked: Option<&AskedPullRequest>, branch: Option<&str>) -> bool {
+    on_branch(branch).is_none() || asked.is_none_or(|a| a.branch.as_deref() != branch || a.waiting)
 }
 
 impl Workspace {
@@ -1225,6 +1269,7 @@ impl Workspace {
             conversation,
             changes,
             view: View::default(),
+            pull: None,
             tabs: Tabs::default(),
             active_tab: 0,
             next_shell: 1,
@@ -1700,6 +1745,29 @@ impl Workspace {
         }
     }
 
+    /// The pull request of the branch checked out at `path`, as last asked.
+    pub fn pull_request(&self, path: &str, cx: &App) -> Option<&PullRequest> {
+        let branch = self.host.read(cx).branch(path);
+        (self.pull_requests.get(path))
+            .filter(|asked| asked.branch.as_deref() == branch)
+            .and_then(|asked| asked.pull_request.as_ref())
+    }
+
+    /// Whether the run's pull request view shows its page: its branch has a
+    /// pull request, or may, and the page it had stays until that's known,
+    /// so a checkout or a rebase doesn't empty the view for a moment.
+    pub fn shows_pull_page(&self, run: &Run, cx: &App) -> bool {
+        let branch = self.host.read(cx).branch(&run.path);
+        self.pull_request(&run.path, cx).is_some()
+            || run.pull.is_some() && pull_request_pending(self.pull_requests.get(&run.path), branch)
+    }
+
+    /// The page of the shown run's pull request, if it has one.
+    fn shown_pull_url(&self, cx: &App) -> Option<String> {
+        let run = self.run()?;
+        Some(self.pull_request(&run.path, cx)?.url.clone())
+    }
+
     /// The active run is on screen: the sessions `ridged` lost start again,
     /// and the shown file tab gets its view.
     pub fn show_active(
@@ -1709,6 +1777,7 @@ impl Workspace {
         cx: &mut App,
     ) {
         let host = self.host.clone();
+        let pull = self.shown_pull_url(cx);
         let Some(run) = self.runs.get_mut(self.active_run) else {
             return;
         };
@@ -1722,6 +1791,11 @@ impl Workspace {
                     h.wake(session);
                 }
             });
+        }
+        if run.view == View::PullRequest
+            && let Some(url) = pull
+        {
+            run.pull_page(&url, cx).tab.load(engine, window, cx);
         }
         if run.view != View::Bench {
             return;
@@ -1760,6 +1834,7 @@ impl Workspace {
     /// the pages an agent is using, told they're on screen while it does.
     pub fn hide_pages(&mut self, shown: bool, awake: &HashSet<gpui::EntityId>, cx: &mut App) {
         let active = self.active_run;
+        let pull = self.run().is_some_and(|run| self.shows_pull_page(run, cx));
         for (r, run) in self.runs.iter_mut().enumerate() {
             let side = run.view.side();
             let files_on = shown && r == active && side.is_some();
@@ -1769,9 +1844,13 @@ impl Workspace {
                 }
                 v.discard_pages(files_on, cx)
             });
-            let on = shown && r == active && run.view == View::Bench;
-            for (i, tab) in run.tabs.iter_mut().enumerate() {
-                let hidden = !(on && i == run.active_tab);
+            let on = |view| shown && r == active && run.view == view;
+            let (bench, pull) = (on(View::Bench), on(View::PullRequest) && pull);
+            let tabs = (run.tabs.iter_mut().enumerate())
+                .map(|(i, tab)| (tab, bench && i == run.active_tab))
+                .chain(run.pull.iter_mut().map(|p| (&mut p.tab, pull)));
+            for (tab, on) in tabs {
+                let hidden = !on;
                 match tab {
                     // A page stays loaded, told whether it's on screen, or
                     // told it is while an agent uses it: a hidden page draws
@@ -1794,23 +1873,23 @@ impl Workspace {
         }
     }
 
-    /// Each loaded page, by its run's and tab's index.
-    pub fn pages(&self) -> impl Iterator<Item = (usize, usize, &Entity<PageView>)> {
-        self.runs.iter().enumerate().flat_map(|(r, run)| {
-            run.tabs
-                .iter()
-                .enumerate()
-                .filter_map(move |(i, tab)| match tab {
-                    Tab::Page { view: Some(v), .. } => Some((r, i, v)),
-                    _ => None,
-                })
-        })
+    /// Each loaded page, the pull request views' among them.
+    pub fn pages(&self) -> impl Iterator<Item = &Entity<PageView>> {
+        (self.runs.iter())
+            .flat_map(Run::all_tabs)
+            .filter_map(|tab| match tab {
+                Tab::Page { view: Some(v), .. } => Some(v),
+                _ => None,
+            })
     }
 
     /// Drops a hidden page to free its memory, keeping its URL; it loads
     /// again when shown.
-    pub fn drop_page(&mut self, run: usize, tab: usize, cx: &App) {
-        if let Some(tab) = self.runs.get_mut(run).and_then(|r| r.tabs.get_mut(tab)) {
+    pub fn drop_page(&mut self, page: gpui::EntityId, cx: &App) {
+        let tab = (self.runs.iter_mut())
+            .flat_map(|r| (r.tabs.iter_mut()).chain(r.pull.iter_mut().map(|p| &mut p.tab)))
+            .find(|t| t.view_id() == Some(page));
+        if let Some(tab) = tab {
             tab.unload(cx);
         }
     }
@@ -2088,6 +2167,48 @@ impl Run {
             format!("shell {n}")
         };
         self.tabs.push(Tab::Terminal(tab));
+    }
+
+    /// Its tabs, and the pull request view's page, which is one but for its
+    /// place in the row.
+    pub fn all_tabs(&self) -> impl Iterator<Item = &Tab> {
+        self.tabs.iter().chain(self.pull.iter().map(|p| &p.tab))
+    }
+
+    /// The tab, or the pull request view's page, numbered `number`.
+    pub fn numbered(&self, number: u32) -> Option<&Tab> {
+        match &self.pull {
+            Some(p) if p.number == number => Some(&p.tab),
+            _ => self.tabs.numbered(number).map(|i| &self.tabs[i]),
+        }
+    }
+
+    pub fn numbered_mut(&mut self, number: u32) -> Option<&mut Tab> {
+        match &mut self.pull {
+            Some(p) if p.number == number => Some(&mut p.tab),
+            _ => self.tabs.numbered(number).map(|i| &mut self.tabs[i]),
+        }
+    }
+
+    /// The pull request view's page, for the run's pull request at `url`:
+    /// made, or sent there when it was another's, so it follows the run up
+    /// and down its stack; else left where the user has it.
+    pub fn pull_page(&mut self, url: &str, cx: &App) -> &mut PullPage {
+        let number = match &self.pull {
+            Some(p) => p.number,
+            None => self.tabs.take_number(),
+        };
+        let page = self.pull.get_or_insert_with(|| PullPage {
+            number,
+            of: url.to_string(),
+            sent: 0,
+            tab: Tab::page(url.to_string(), None),
+        });
+        if page.of != url {
+            page.of = url.to_string();
+            page.go(url, cx);
+        }
+        page
     }
 
     /// The tab of the page at `url` in the profile `agents` names, or the
@@ -2701,13 +2822,35 @@ mod tests {
     }
 
     #[test]
+    fn a_pull_request_is_pending_until_its_branch_is_answered() {
+        let asked = |waiting: bool| AskedPullRequest {
+            at: Instant::now(),
+            branch: Some("a".into()),
+            pull_request: None,
+            waiting,
+        };
+        assert!(pull_request_pending(None, Some("a")));
+        assert!(pull_request_pending(Some(&asked(true)), Some("a")));
+        // Checked out, and not asked for yet.
+        assert!(pull_request_pending(Some(&asked(false)), Some("b")));
+        // Midway through a rebase, answered for or not.
+        assert!(pull_request_pending(Some(&asked(false)), None));
+        let detached = AskedPullRequest {
+            branch: Some("(detached)".into()),
+            ..asked(false)
+        };
+        assert!(pull_request_pending(Some(&detached), Some("(detached)")));
+        // Answered: it has none.
+        assert!(!pull_request_pending(Some(&asked(false)), Some("a")));
+    }
+
+    #[test]
     fn a_pull_request_is_asked_for_once_a_minute_or_at_once() {
         let at = Instant::now();
         let asked = |branch: &str, waiting: bool| AskedPullRequest {
             at,
             branch: Some(branch.into()),
             pull_request: None,
-            last_page: None,
             waiting,
         };
         let soon = at + std::time::Duration::from_secs(10);

@@ -4,7 +4,6 @@
 //! keeps it. What's in the list, and what's said of a command that ran, is
 //! worked out in `crate::commands`.
 
-use super::stack::shown_pull_request;
 use super::*;
 use crate::checks;
 use crate::clipped::{self, Clipped};
@@ -533,14 +532,16 @@ impl Root {
 
     /// Asks how many of the run's pull request's review threads aren't
     /// resolved, when it has one open.
-    fn refresh_threads(&mut self, ws: u64, run: u32, cx: &mut Context<Self>) {
+    pub(super) fn refresh_threads(&mut self, ws: u64, run: u32, cx: &mut Context<Self>) {
         let Some(workspace) = self.workspaces.iter().find(|w| w.id == ws) else {
             return;
         };
         let Some(r) = workspace.runs.iter().find(|r| r.id == run) else {
             return;
         };
-        let Some(pr) = shown_pull_request(workspace, &r.path, cx).filter(|pr| pr.state == "OPEN")
+        let Some(pr) = workspace
+            .pull_request(&r.path, cx)
+            .filter(|pr| pr.state == "OPEN")
         else {
             return;
         };
@@ -559,25 +560,29 @@ impl Root {
     }
 
     /// A pull request was asked again: its review threads are counted again
-    /// for the runs at `path` whose Commands tab has loaded.
+    /// for the runs at `path` whose Commands tab has loaded, or that
+    /// show the pull request.
     pub(super) fn pull_request_known(&mut self, ws: u64, path: &str, cx: &mut Context<Self>) {
         let Some(workspace) = self.workspaces.iter().find(|w| w.id == ws) else {
             return;
         };
         let runs: Vec<u32> = (workspace.runs.iter())
-            .filter(|r| r.path == path && r.commands.loaded)
+            .filter(|r| r.path == path)
+            .filter(|r| r.commands.loaded || r.view == View::PullRequest)
             .map(|r| r.id)
             .collect();
         for run in runs {
             self.refresh_threads(ws, run, cx);
         }
+        self.know_stack_pulls(ws, path, cx);
     }
 
     /// The run's open pull request, as last asked.
     fn open_pull_request(&self, ws: u64, run: u32, cx: &App) -> Option<proto::PullRequest> {
         let workspace = self.workspaces.iter().find(|w| w.id == ws)?;
         let r = workspace.runs.iter().find(|r| r.id == run)?;
-        shown_pull_request(workspace, &r.path, cx)
+        workspace
+            .pull_request(&r.path, cx)
             .filter(|pr| pr.state == "OPEN")
             .cloned()
     }
@@ -653,7 +658,13 @@ impl Root {
 
     /// Opens Fix CI's or Address review comments' options in place of the
     /// output, asking what they'd give the agent.
-    fn open_fix_options(&mut self, ws: u64, run: u32, task: Task, cx: &mut Context<Self>) {
+    pub(super) fn open_fix_options(
+        &mut self,
+        ws: u64,
+        run: u32,
+        task: Task,
+        cx: &mut Context<Self>,
+    ) {
         let Some((_, r)) = self.command_run(ws, run) else {
             return;
         };
@@ -2345,7 +2356,8 @@ impl Root {
                 cx.notify();
             }
         };
-        let pr = shown_pull_request(ws, &run.path, cx)
+        let pr = ws
+            .pull_request(&run.path, cx)
             .filter(|pr| pr.state == "OPEN")
             .cloned();
         let muted = |text: String| div().text_color(t.muted).child(text);
@@ -3145,7 +3157,10 @@ fn fix_notes(
     t: &Theme,
     cx: &App,
 ) -> ((String, Hsla, bool), (String, Hsla, bool)) {
-    let Some(pr) = shown_pull_request(ws, &run.path, cx).filter(|pr| pr.state == "OPEN") else {
+    let Some(pr) = ws
+        .pull_request(&run.path, cx)
+        .filter(|pr| pr.state == "OPEN")
+    else {
         let none = ("No open pull request".to_string(), t.muted, true);
         return (none.clone(), none);
     };

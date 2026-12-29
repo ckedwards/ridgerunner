@@ -26,6 +26,7 @@ mod close_run;
 mod commands;
 mod new_run;
 mod page_tools;
+mod pull_request;
 mod run_bar;
 mod run_tools;
 mod save_as;
@@ -790,14 +791,7 @@ impl Root {
             .collect();
         self.make_page_tabs(window, cx);
         let pages: Vec<(gpui::EntityId, Entity<PageView>)> = (self.workspaces.iter())
-            .flat_map(|ws| {
-                ws.runs.iter().flat_map(move |r| {
-                    r.tabs.iter().filter_map(move |t| match t {
-                        Tab::Page { view: Some(v), .. } => Some((v.entity_id(), v.clone())),
-                        _ => None,
-                    })
-                })
-            })
+            .flat_map(|ws| ws.pages().map(|v| (v.entity_id(), v.clone())))
             .collect();
         let app: &App = cx;
         let files: Vec<(gpui::EntityId, u64, u32, Entity<FileView>)> = (self.workspaces.iter())
@@ -928,9 +922,13 @@ impl Root {
     /// page gone; and no browser for an agent with no page left.
     fn make_page_tabs(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.end_agent_browsers();
+        let pulls: std::collections::HashSet<gpui::EntityId> = (self.workspaces.iter())
+            .flat_map(|ws| ws.runs.iter())
+            .filter_map(|r| r.pull.as_ref()?.tab.view_id())
+            .collect();
         let views: Vec<(Entity<PageView>, bool, bool)> = (self.workspaces.iter())
             .flat_map(|ws| ws.runs.iter())
-            .flat_map(|r| r.tabs.iter())
+            .flat_map(|r| r.all_tabs())
             .filter_map(|t| match t {
                 Tab::Page {
                     view: Some(v),
@@ -950,8 +948,13 @@ impl Root {
             if self.page_tabs.contains_key(&id) {
                 continue;
             }
-            let tab =
-                cx.new(|cx| crate::page_tab::PageTab::new(view.clone(), agents, popup, window, cx));
+            let tab = cx.new(|cx| {
+                let tab = crate::page_tab::PageTab::new(view.clone(), agents, popup, window, cx);
+                match pulls.contains(&id) {
+                    true => tab.without_bar(),
+                    false => tab,
+                }
+            });
             let events =
                 cx.subscribe(
                     &tab,
@@ -971,8 +974,12 @@ impl Root {
         }
     }
 
-    /// Shows a page of the user's in a run's tab.
+    /// Shows a page of the user's in a run: in a tab on its bench, or, a
+    /// pull request of its stack, in its pull request view.
     fn open_page(&mut self, ws: u64, run: u32, url: String, cx: &mut Context<Self>) {
+        if self.show_pull_request(ws, run, &url, cx) {
+            return;
+        }
         let Some(workspace) = self.workspace_by_id(ws) else {
             return;
         };
@@ -1012,26 +1019,30 @@ impl Root {
         at_once: bool,
         cx: &mut Context<Self>,
     ) {
-        let Some(ws) = self.workspace_by_id(ws) else {
+        let Some(w) = self.workspaces.iter().position(|w| w.id == ws) else {
             return;
         };
+        let ws = &mut self.workspaces[w];
         let branch = ws.host.read(cx).branch(&path).map(str::to_string);
         let asked = ws.pull_requests.get(&path);
         if !crate::workspace::ask_pull_request(asked, branch.as_deref(), at_once, Instant::now()) {
             return;
         }
         let same = asked.is_some_and(|a| a.branch == branch);
-        let known = asked.filter(|_| same).and_then(|a| a.pull_request.clone());
-        // The page last known, for a tab on it to follow the run to the
-        // next branch's.
-        let last_page = asked.and_then(|a| {
-            (a.pull_request.as_ref().map(|p| p.url.clone())).or_else(|| a.last_page.clone())
-        });
+        // Another branch of its stack has its pull request known already, as
+        // it was last: shown until the answer.
+        let of_stack = || {
+            let mut pulls = self.stack_pulls.get(&path)?.iter();
+            pulls.find(|(b, _)| Some(b) == branch.as_ref())?.1.clone()
+        };
+        let known = match asked.filter(|_| same) {
+            Some(asked) => asked.pull_request.clone(),
+            None => of_stack(),
+        };
         let entry = AskedPullRequest {
             at: Instant::now(),
             branch: branch.clone(),
             pull_request: known,
-            last_page: last_page.clone(),
             waiting: true,
         };
         ws.pull_requests.insert(path.clone(), entry);
@@ -1045,21 +1056,14 @@ impl Root {
                     };
                     match result {
                         Ok(pr) => {
-                            let page = pr.as_ref().map(|p| p.url.clone());
                             let entry = AskedPullRequest {
                                 at: Instant::now(),
                                 branch,
                                 pull_request: pr,
-                                last_page: last_page.clone(),
                                 waiting: false,
                             };
                             ws.pull_requests.insert(path.clone(), entry);
                             root.pull_request_known(ws_id, &path, cx);
-                            if let (Some(old), Some(new)) = (last_page, page)
-                                && old != new
-                            {
-                                root.follow_pull_request(ws_id, &path, &old, &new, cx);
-                            }
                             root.pull_request_told(ws_id, &path, cx);
                         }
                         Err(e) => {
@@ -1299,23 +1303,23 @@ impl Root {
     /// Drops the hidden pages `memory::pages_to_drop` picks.
     fn drop_idle_pages(&mut self, cx: &mut Context<Self>) {
         let app: &App = cx;
-        let pages: Vec<(usize, usize, usize, Option<Duration>, bool)> = (self.workspaces.iter())
+        let pages: Vec<(usize, gpui::EntityId, Option<Duration>, bool)> = (self.workspaces.iter())
             .enumerate()
             .flat_map(|(w, ws)| {
-                ws.pages().map(move |(r, t, v)| {
-                    let v = v.read(app);
-                    (w, r, t, v.hidden_for(), v.typed())
+                ws.pages().map(move |page| {
+                    let v = page.read(app);
+                    (w, page.entity_id(), v.hidden_for(), v.typed())
                 })
             })
             .collect();
-        if pages.iter().all(|p| p.3.is_none()) {
+        if pages.iter().all(|p| p.2.is_none()) {
             return;
         }
-        let summary: Vec<_> = pages.iter().map(|p| (p.3, p.4)).collect();
+        let summary: Vec<_> = pages.iter().map(|p| (p.2, p.3)).collect();
         let drop = crate::memory::pages_to_drop(&summary, crate::memory::low());
         for &i in &drop {
-            let (w, r, t, ..) = pages[i];
-            self.workspaces[w].drop_page(r, t, cx);
+            let (w, page, ..) = pages[i];
+            self.workspaces[w].drop_page(page, cx);
         }
         if !drop.is_empty() {
             cx.notify();
@@ -1344,6 +1348,7 @@ impl Root {
         };
         Some(match (run.view, run.active()) {
             (View::Files | View::Changes, _) => run.changes.read(cx).focus.clone(),
+            (View::PullRequest, _) => return self.pull_request_focus(cx),
             (View::Bench, Some(Tab::Terminal(tab))) => tab.view.read(cx).focus.clone(),
             (
                 View::Bench,
@@ -1645,6 +1650,9 @@ impl Root {
         self.agent_wide = false;
         if let Some(ws) = self.workspaces.get_mut(self.active) {
             ws.select_view(view);
+            if view == View::PullRequest {
+                self.pull_request_shown(cx);
+            }
             self.focus_active(window, cx);
             self.save_soon(cx);
             cx.notify();
@@ -2643,6 +2651,9 @@ impl Root {
             Id::PreviousTab if has_run => self.select_tab((current + tabs - 1) % tabs, window, cx),
             Id::ShowBench if has_run && !self.overview => self.select_view(View::Bench, window, cx),
             Id::ShowFiles if has_run && !self.overview => self.select_view(View::Files, window, cx),
+            Id::ShowPullRequest if has_run && !self.overview => {
+                self.select_view(View::PullRequest, window, cx)
+            }
             Id::ShowChanges if has_run && !self.overview => {
                 self.select_view(View::Changes, window, cx)
             }
@@ -3308,9 +3319,13 @@ impl Root {
         self.show_new_run_field(window, cx);
         self.show_save_as_field(window, cx);
         self.fit_agents(cx);
+        // Before what's shown is decided: a branch just checked out is asked
+        // about first.
+        self.refresh_pull_request(cx);
         // The run on screen starts what `ridged` lost, and opens its file.
         if !self.overview {
             let agents = (self.workspace().and_then(|ws| ws.run()))
+                .filter(|run| run.view == View::Bench)
                 .and_then(|run| run.active()?.agents().cloned());
             let engine = self.engine_for(agents.as_ref(), cx);
             if let Some(ws) = self.workspaces.get_mut(self.active) {
@@ -3331,7 +3346,6 @@ impl Root {
             ws.hide_pages(!overview && i == active, &awake, cx);
         }
         self.agent_browser.rest_hidden(cx);
-        self.refresh_pull_request(cx);
         self.sync_base(cx);
         self.shown_changed(cx);
         // The run on screen, in a window in front, has been looked at: kept
@@ -3394,6 +3408,7 @@ impl Root {
         };
         let content = match (run.view, run.active()) {
             (View::Files | View::Changes, _) => div().size_full().child(run.changes.clone()),
+            (View::PullRequest, _) => self.pull_request_view(ws, run, &t, cx),
             (View::Bench, Some(Tab::Terminal(tab))) => div()
                 .size_full()
                 .flex()
@@ -3429,7 +3444,7 @@ impl Root {
                     Sizes::set(cx, |s| s.agent = Some(width));
                     cx.notify();
                 }))
-                .child(self.run_bar(run, &t, cx))
+                .child(self.run_bar(ws, run, &t, cx))
                 .when(!(self.agent_open && self.agent_wide), |body| {
                     body.child(
                         div()

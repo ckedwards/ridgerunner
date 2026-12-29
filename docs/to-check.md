@@ -229,7 +229,7 @@ place of the click on the pull request.
 
 - [ ] **A real pull request:** in a run whose branch has one, the tab row shows its number,
       review and checks within a minute of showing the run, and they match GitHub.
-- [ ] **A click on it** opens the page in a tab; a second click shows that tab again.
+- [x] **A click on its number** in the chip's panel opens the page in the pull request view.
 - [ ] **A checkout** in a run's shell changes its branch in the run strip, and its pull request
       in the tab row (or takes it away, for a branch with none), within a second or two.
 - [ ] **Signing in to GitHub** in a page tab, passkey prompts included, and still signed in
@@ -1566,13 +1566,31 @@ the link to `ridged` broken and back. Nothing was tried on an SSH host, in a con
 
 Unit tests cover dragging tabs to the front of the Bench.
 
-- [ ] **Ctrl+1 to Ctrl+3** show the Bench, Files and Changes from a terminal, a page, an editor and the
+- [ ] **Ctrl+1 to Ctrl+4** show the Bench, Files, Changes and the pull request from a terminal, a page, an editor and the
       agent, and the view shown has the keys.
 - [ ] **On macOS,** they do too: the system may have them for switching desktops.
-- [ ] **A program that reads Ctrl+1 to Ctrl+3** in a terminal, Ctrl+3 being Esc in some, no longer
+- [ ] **A program that reads Ctrl+1 to Ctrl+4** in a terminal, Ctrl+3 being Esc and Ctrl+4 quit in some, no longer
       gets them; other keys for the views in Settings, Shortcuts give them back.
 - [ ] **The dot on the Bench** shows while the agent works in one of its pages, and goes when it
       stops, whichever view is shown. It needs a real agent.
 - [ ] **The marks are quiet enough** to leave alone for a day, and still seen when wanted.
 - [ ] **The chip** doesn't move as the views are switched.
 - [ ] **A light theme:** the filled icon and the marks stand out in each.
+
+The pull request view was seen in a dev build, signed out, on a public repository's stack of
+three with a failing check.
+
+- [x] **The row over GitHub's page** has the failed check's name, Fix CI, the review and the
+      comments; both buttons open their options in Commands and start nothing.
+- [x] **Going elsewhere** in the view, to a pull request of the stack too, puts "‹ Return to
+      #…" in the row, and it goes back.
+- [x] **Moving the run** along its stack takes the view to that branch's pull request.
+- [x] **No flash of the empty view** on a checkout, or with the run on no branch for a moment, as in a
+      rebase.
+- [x] **A link** clicked with the middle button opens a page tab on the Bench, with its bar.
+- [ ] **Signed in to GitHub,** reviewing and commenting in the view work as in a page tab, and
+      GitHub's sign-in pages come back to the pull request.
+- [ ] **The mark** on the icon goes from ● to ✓ or ✗ as checks finish, and is purple once merged.
+- [ ] **"Let the agent use this page"** in the ⋯ menu lets the agent use it, by the number `run`
+      gives; a pull request the agent opened itself with `show` it can't read before that.
+- [ ] **A narrow window:** the row cuts the checks' words short, and the buttons stay in it.

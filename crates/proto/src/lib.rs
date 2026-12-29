@@ -1097,6 +1097,8 @@ pub struct PullRequest {
     pub review: Option<String>,
     /// Its checks: passed, failed, and still running or waiting.
     pub checks: (u32, u32, u32),
+    /// The name of a failed check, the first by name.
+    pub failed: Option<String>,
     /// The branch it merges into: in a stack, the one below.
     pub base: String,
     /// How it merges while GitHub's auto-merge is on for it, however it was
