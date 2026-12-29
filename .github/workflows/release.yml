@@ -51,13 +51,16 @@ jobs:
       id-token: write
       attestations: write
 
-  # every package carries all three, and a Mac builds all three; it stays on
-  # while macOS is paused, as the Linux packages carry ridged-macos-aarch64 too
+  # every package carries all three of ridged and of waxwing, and a Mac builds
+  # all three; it stays on while macOS is paused, as the Linux packages carry
+  # the macos-aarch64 builds too
   ridged:
     name: ridged
     runs-on: macos-15
     steps:
       - uses: actions/checkout@v7.0.1
+      # Zig, pinned in mise.toml: zig cc compiles waxwing's C for musl
+      - uses: jdx/mise-action@v5.6.2
       - name: Install Rust
         run: rustup toolchain install
       - uses: Swatinem/rust-cache@v2.9.3
