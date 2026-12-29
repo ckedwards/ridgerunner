@@ -6,7 +6,7 @@
 #   ghcr.io/<owner>/ridgerunner-ladybird:<platform>-<install name>
 #
 # named, as build.py names the install, by Ladybird's release and a hash of
-# the host's source. Only a push to master publishes one, and attests it, so
+# the host's source. Only a run on master publishes one, and attests it, so
 # `gh attestation verify ladybird-<platform>.tar.gz -R <owner>/ridgerunner`
 # says which run built it. A run whose install is there pulls it and builds
 # nothing, but only if its attestation says master's run of this workflow
@@ -15,8 +15,9 @@
 # doesn't verify counts as missing. A pull request, or a release's tag, that
 # finds none builds its own and keeps it as the artifact, without publishing
 # it: a release then ships what it built from its own tag, and the next push
-# to master that changes the engine publishes it. When there's none to pull,
-# two caches speed the build, each kept by platform:
+# to master that changes the engine publishes it. A run by hand on a branch
+# doesn't publish its own either. When there's none to pull, two caches speed
+# the build, each kept by platform:
 #
 #   vcpkg's ports by Ladybird's release: a change to the host rebuilds none
 #   ccache        Ladybird's C++ (it uses ccache when it's there), so a change
@@ -25,13 +26,20 @@
 # They're saved even when the build fails or is canceled, and restored from
 # the newest entry when there's no exact one.
 #
-# Each platform's job is a required check on master, so it runs on every pull
+# Each Linux job is a required check on master, so it runs on every pull
 # request: one that changes neither the engine nor this file passes it at once,
 # on a Linux runner, without pulling or building anything. A skipped job won't
 # do for that, as a matrix job skipped by its `if:` reports one check under the
 # unexpanded name rather than one for each platform. A push to master runs it
 # only for such a change, and a workflow that calls it, as release.yml does,
 # always gets the install, whatever its pull request changed.
+#
+# macOS is slow to build, so it isn't on pull requests, nor in a release's
+# call while its package is paused: it runs on those pushes to master, nightly,
+# and by hand, as for a branch that changes Mac code
+# (`gh workflow run ladybird.yml --ref <branch>`). It's not a required check.
+# A nightly run finds the install published, checks it and builds nothing,
+# unless master's last build failed: then it builds and publishes it.
 name: Ladybird
 
 on:
@@ -41,6 +49,9 @@ on:
     paths:
       - crates/browser/engine/**
       - .github/workflows/ladybird.yml
+  schedule:
+    - cron: "53 7 * * *"
+  workflow_dispatch:
   workflow_call:
     inputs:
       always:
@@ -52,7 +63,7 @@ permissions:
   contents: read
 
 # A pull request's newer run cancels its older one, which could otherwise build
-# for hours. A push gets a group of its own, by its run's ID, so it's never
+# for hours. Any other run gets a group of its own, by its ID, so it's never
 # canceled, nor replaced while it waits. In a workflow that calls this one,
 # github.workflow is the caller's name, which keeps its call apart from this
 # workflow's own run for the same pull request; the caller's own group must
@@ -99,15 +110,19 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - platform: linux-x86_64
-            os: ubuntu-24.04
-          - platform: linux-aarch64
-            os: ubuntu-24.04-arm
-          # macOS is paused (2026-12-23): uncomment to bring it back
-          # # Ladybird needs Xcode 26
-          # - platform: macos-aarch64
-          #   os: macos-26
+        # Linux on a pull request and in another workflow's call, all three on
+        # a push to master, and macOS alone nightly and by hand. An entry left
+        # out makes no check at all. Ladybird needs Xcode 26, so macos-26.
+        include: >-
+          ${{ fromJSON(
+          (github.event_name == 'pull_request' || inputs.always) &&
+          '[{"platform": "linux-x86_64", "os": "ubuntu-24.04"},
+          {"platform": "linux-aarch64", "os": "ubuntu-24.04-arm"}]' ||
+          github.event_name == 'push' &&
+          '[{"platform": "linux-x86_64", "os": "ubuntu-24.04"},
+          {"platform": "linux-aarch64", "os": "ubuntu-24.04-arm"},
+          {"platform": "macos-aarch64", "os": "macos-26"}]' ||
+          '[{"platform": "macos-aarch64", "os": "macos-26"}]') }}
     runs-on: ${{ needs.changes.outputs.build == 'false' && 'ubuntu-24.04' || matrix.os }}
     timeout-minutes: 330
     permissions:
@@ -259,7 +274,7 @@ jobs:
       - name: Push the install
         if: >-
           env.BUILD == 'true' && steps.cached.outputs.cache-hit != 'true' &&
-          github.event_name == 'push' && github.ref == 'refs/heads/master'
+          github.ref == 'refs/heads/master'
         env:
           REF: ${{ steps.install.outputs.ref }}
         run: |
@@ -272,7 +287,7 @@ jobs:
       - name: Attest the install
         if: >-
           env.BUILD == 'true' && steps.cached.outputs.cache-hit != 'true' &&
-          github.event_name == 'push' && github.ref == 'refs/heads/master'
+          github.ref == 'refs/heads/master'
         uses: actions/attest-build-provenance@v4.2.2
         with:
           subject-path: ladybird-${{ matrix.platform }}.tar.gz

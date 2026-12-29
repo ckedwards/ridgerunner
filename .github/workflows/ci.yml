@@ -1,17 +1,25 @@
 # Checks every pull request, whatever branch it's on (a stack's pull requests
-# are on the branch below), and each push to master.
+# are on the branch below), and each push to master. macOS is slow, so its job
+# isn't on pull requests: it runs on each push to master, nightly, and when the
+# workflow is run by hand, as for a branch that changes Mac code
+# (`gh workflow run ci.yml --ref <branch>`). It's not a required check.
 name: CI
 
 on:
   pull_request:
   push:
     branches: [master]
+  schedule:
+    - cron: "23 7 * * *"
+  workflow_dispatch:
 
 permissions:
   contents: read
 
+# a pull request's newer run cancels its older one; any other run has a group
+# of its own, by its ID, so it neither waits for another nor is replaced by one
 concurrency:
-  group: ci-${{ github.ref }}
+  group: ci-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
@@ -23,14 +31,19 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - name: Linux x86_64
-            os: ubuntu-24.04
-          - name: Linux aarch64
-            os: ubuntu-24.04-arm
-          # macOS is paused (2026-12-23): uncomment to bring it back
-          # - name: macOS arm64
-          #   os: macos-15
+        # Linux on a pull request, all three on a push to master, and macOS
+        # alone nightly and by hand. An entry left out makes no check at all,
+        # where a job skipped by its `if:` would leave a skipped one.
+        include: >-
+          ${{ fromJSON(
+          github.event_name == 'pull_request' &&
+          '[{"name": "Linux x86_64", "os": "ubuntu-24.04"},
+          {"name": "Linux aarch64", "os": "ubuntu-24.04-arm"}]' ||
+          github.event_name == 'push' &&
+          '[{"name": "Linux x86_64", "os": "ubuntu-24.04"},
+          {"name": "Linux aarch64", "os": "ubuntu-24.04-arm"},
+          {"name": "macOS arm64", "os": "macos-15"}]' ||
+          '[{"name": "macOS arm64", "os": "macos-15"}]') }}
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v7.0.1

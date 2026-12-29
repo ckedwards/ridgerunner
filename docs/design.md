@@ -1990,8 +1990,13 @@ Apple silicon. The install script checks the attestation when gh is installed.
   `build.py` use a published install only if its attestation says master's run of
   `ladybird.yml` built it, and otherwise build their own: a pull request runs the workflow as
   its branch has it, with a token that can push to the registry, so pull requests never
-  publish. A tag that finds none verified builds its own from the tag and ships it, rather than
-  failing, as the release is built from the tag anyway; only master publishes.
+  publish, and nor does a run started by hand on a branch. A tag that finds none verified builds its
+  own from the tag and ships it, rather than failing, as the release is built from the tag
+  anyway; only master publishes.
+- **macOS in CI:** its jobs, the app's build and tests and Ladybird's build, run on pushes to
+  master, nightly, and by hand on a branch that changes Mac code, not on every pull request, as
+  they're slow. They aren't required checks. The nightly Ladybird job builds only when master has
+  published no install for its engine.
 - **The browser extension's releases** are its own, as it's versioned apart from the app: a tag
   `extension-v<version>`, which has to be the manifest's version, builds the stores' packages in
   `extension-release.yml` and publishes them as, say, "Browser extension 0.1.0", with checksums and
@@ -2570,6 +2575,7 @@ one 908-byte version from January 2021, a library only, with no command and no r
 | 2026-12-28 | Proposed, the details of the views: Ctrl+1 to Ctrl+4 show them; Ctrl+Tab goes through the Bench's tabs only, and Ctrl+Shift+W does nothing elsewhere; "Diff" and "File" cross between Files and Changes; reload and a ⋯ menu stay in the pull request's row; and any pull request of the run's stack opens in the view. Some terminals send Ctrl+3 as Esc and Ctrl+4 as quit, which a program would no longer get |
 | 2026-12-28 | `ridged mcp`'s instructions say when and how a stack's next branch joins it: when the agent creates it, before committing or pushing, with `gh stack add` or `gh stack init`. An agent had made and pushed one with plain git, and until `gh stack` knew of it the run looked as if it held an unrelated branch. The user's decision |
 | 2026-12-28 | Proposed, the details of that: where `gh stack` isn't installed, the branch is made with git and its pull request takes the branch below as its base; and another agent's request is placed by the same test as the user's, so work that doesn't depend on the run's branch or stack gets `start_run` even when the message asks for it in that run |
+| 2026-12-28 | CI's macOS jobs run on pushes to master, nightly and by hand, not on every pull request, and aren't required checks: they were slow, often timed out and held up merging. Whether to require them is decided once they've been green for a week or two. The release's macOS package isn't part of this, and stays paused. The user's decision |
 
 ## References
 
