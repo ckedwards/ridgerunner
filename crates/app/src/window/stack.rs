@@ -368,7 +368,7 @@ impl Root {
         else {
             return;
         };
-        agent.update(cx, |v, cx| v.send_message(request, cx));
+        agent.send_message(request, cx);
         self.show_pane(Pane::Agent, window, cx);
     }
 

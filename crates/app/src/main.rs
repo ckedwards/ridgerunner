@@ -36,6 +36,7 @@ mod sync;
 mod tabs;
 mod terminal_link;
 mod theme;
+mod waxwing;
 mod window;
 mod workspace;
 mod zoom;

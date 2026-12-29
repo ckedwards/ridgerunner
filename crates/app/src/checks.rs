@@ -140,7 +140,7 @@ pub const HOW_TO_RUN: &str = "Run each exactly as written, one at a time, with n
 /// Claude Code reads of itself and Copilot is pointed at.
 pub fn instructions(agent: AgentKind) -> &'static str {
     match agent {
-        AgentKind::Claude => {
+        AgentKind::Claude | AgentKind::Waxwing => {
             "Follow the repository's own instructions (CLAUDE.md, AGENTS.md) for its commit \
              rules."
         }

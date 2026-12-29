@@ -20,6 +20,8 @@ only the ones its own components use. The others the app draws are here, served 
   license.
 - `panel-top.svg`, `files.svg`, `file-diff.svg` and `git-pull-request.svg`: the run's bar, its
   Bench, Files, Changes and pull request, from the same Lucide release under the same license.
+- `bird.svg`: Waxwing's mark, for the agent of Ridgerunner's own, from the same Lucide release
+  under the same license.
 - `claude.svg`: Claude's mark, for Claude Code, from Simple Icons 16.41.0, under CC0 1.0.
   Drawn in its brand color, `#D97757`.
 - `github-copilot.svg`: GitHub Copilot's mark, Primer Octicons' `copilot-24` as Simple Icons

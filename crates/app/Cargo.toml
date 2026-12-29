@@ -11,6 +11,8 @@ path = "src/main.rs"
 
 [dependencies]
 proto = { path = "../proto" }
+# Waxwing's events, and its config, read here for the key a session starts with.
+waxwing-wire = { path = "../waxwing-wire", features = ["config"] }
 term = { path = "../term" }
 browser = { path = "../browser" }
 extension = { path = "../extension" }

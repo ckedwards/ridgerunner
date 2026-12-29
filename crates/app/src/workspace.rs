@@ -8,6 +8,7 @@ use crate::host::{AgentMoved, Host};
 use crate::link::{Hop, Target};
 use crate::state::{SavedKind, SavedPage, SavedRun, SavedTab, from_epoch, to_epoch};
 use crate::tabs::Tabs;
+use crate::waxwing::WaxwingView;
 use browser::PageView;
 use gpui::{App, AppContext, Entity};
 use proto::{AgentState, Container, PullRequest, ShellWorktrees};
@@ -25,23 +26,27 @@ pub enum AgentKind {
     #[default]
     Claude,
     Copilot,
+    /// Ridgerunner's own, drawn by the app: `ridged` runs its sessions.
+    Waxwing,
 }
 
 impl AgentKind {
-    pub const ALL: [AgentKind; 2] = [AgentKind::Claude, AgentKind::Copilot];
+    pub const ALL: [AgentKind; 3] = [AgentKind::Claude, AgentKind::Copilot, AgentKind::Waxwing];
 
     pub fn name(self) -> &'static str {
         match self {
             AgentKind::Claude => "Claude Code",
             AgentKind::Copilot => "GitHub Copilot",
+            AgentKind::Waxwing => "Waxwing",
         }
     }
 
-    /// The command that starts it.
+    /// The command that starts it: Waxwing's is the app's, beside `ridged`.
     pub fn command_name(self) -> &'static str {
         match self {
             AgentKind::Claude => "claude",
             AgentKind::Copilot => "copilot",
+            AgentKind::Waxwing => "waxwing",
         }
     }
 
@@ -50,15 +55,28 @@ impl AgentKind {
         match self {
             AgentKind::Claude => "Claude",
             AgentKind::Copilot => "Copilot",
+            AgentKind::Waxwing => "Waxwing",
         }
     }
 
     /// The command the agent sidebar runs for this agent, in conversation
-    /// `id`, beginning with `prompt` when it's new.
-    pub fn command(self, id: &str, prompt: Option<&str>) -> String {
+    /// `id`, beginning with `prompt` when it's new; none for Waxwing, which
+    /// the app draws rather than a terminal.
+    pub fn command(self, id: &str, prompt: Option<&str>) -> Option<String> {
         match self {
-            AgentKind::Claude => agent_command(id, prompt),
-            AgentKind::Copilot => copilot_command(id, prompt),
+            AgentKind::Claude => Some(agent_command(id, prompt)),
+            AgentKind::Copilot => Some(copilot_command(id, prompt)),
+            AgentKind::Waxwing => None,
+        }
+    }
+
+    /// The agent a separate agent of the run's is, as Fix CI's and Sync
+    /// stack's run as a command: its own, but for Waxwing, which has no
+    /// command for one yet, so Claude Code takes it.
+    pub fn separate(self) -> AgentKind {
+        match self {
+            AgentKind::Waxwing => AgentKind::Claude,
+            kind => kind,
         }
     }
 }
@@ -374,7 +392,7 @@ pub struct Run {
     /// its worktree.
     pub path: String,
     pub place: Place,
-    pub agent: Terminal,
+    pub agent: Agent,
     /// Which agent it is.
     pub kind: AgentKind,
     /// The agent's conversation, to resume it by.
@@ -594,6 +612,59 @@ impl RunState {
 }
 
 /// A terminal: a session in `ridged` and its view.
+/// A run's agent: its session in `ridged`, and what draws it.
+pub struct Agent {
+    pub session: String,
+    pub view: AgentView,
+}
+
+/// What draws a run's agent: its terminal, or Waxwing's own view.
+#[derive(Clone)]
+pub enum AgentView {
+    Terminal(Entity<TerminalView>),
+    Waxwing(Entity<WaxwingView>),
+}
+
+impl AgentView {
+    pub fn focus(&self, cx: &App) -> gpui::FocusHandle {
+        match self {
+            AgentView::Terminal(v) => v.read(cx).focus.clone(),
+            AgentView::Waxwing(v) => v.read(cx).focus.clone(),
+        }
+    }
+
+    /// Gives the agent a message of the app's, such as Fix CI's: typed into
+    /// its terminal, or sent to Waxwing, which keeps it until its turn ends.
+    pub fn send_message(&self, text: &str, cx: &mut App) {
+        match self {
+            AgentView::Terminal(v) => v.update(cx, |v, cx| v.send_message(text, cx)),
+            AgentView::Waxwing(v) => v.update(cx, |v, cx| v.tell(text, cx)),
+        }
+    }
+
+    pub fn terminal(&self) -> Option<&Entity<TerminalView>> {
+        match self {
+            AgentView::Terminal(v) => Some(v),
+            AgentView::Waxwing(_) => None,
+        }
+    }
+
+    pub fn waxwing(&self) -> Option<&Entity<WaxwingView>> {
+        match self {
+            AgentView::Waxwing(v) => Some(v),
+            AgentView::Terminal(_) => None,
+        }
+    }
+
+    pub fn element(&self) -> gpui::AnyElement {
+        use gpui::IntoElement;
+        match self {
+            AgentView::Terminal(v) => v.clone().into_any_element(),
+            AgentView::Waxwing(v) => v.clone().into_any_element(),
+        }
+    }
+}
+
 #[derive(Clone)]
 pub struct Terminal {
     pub title: String,
@@ -1237,13 +1308,13 @@ impl Workspace {
             self.host
                 .update(cx, |host, _| host.watch_branch(path.clone()));
         }
-        let agent = open(
+        let agent = open_agent(
             &place,
-            std::slice::from_ref(&place.cwd),
             &self.path,
             id,
-            "agent",
-            Some(kind.command(&conversation, prompt)),
+            kind,
+            &conversation,
+            prompt,
             restoring,
             colors,
             cx,
@@ -1782,13 +1853,11 @@ impl Workspace {
             return;
         };
         let sessions = run.sessions();
-        let asleep = sessions
-            .iter()
-            .any(|s| run.place.host.read(cx).session(s).is_some_and(|s| s.asleep));
+        let asleep = (sessions.iter()).any(|s| run.place.host.read(cx).asleep(s));
         if asleep {
-            run.place.host.update(cx, |h, _| {
+            run.place.host.update(cx, |h, cx| {
                 for session in &sessions {
-                    h.wake(session);
+                    h.wake(session, cx);
                 }
             });
         }
@@ -2014,15 +2083,13 @@ impl Run {
         (self.place.host).update(cx, |host, _| host.close_session(&session));
         self.kind = kind;
         self.conversation = new_conversation();
-        let command = kind.command(&self.conversation, None);
-        let cwd = vec![self.place.cwd.clone()];
-        self.agent = open(
+        self.agent = open_agent(
             &self.place,
-            &cwd,
             workspace,
             self.id,
-            "agent",
-            Some(command),
+            kind,
+            &self.conversation,
+            None,
             false,
             colors,
             cx,
@@ -2267,6 +2334,12 @@ impl Run {
     /// The run's state, from its agent's hooks, and since when.
     pub fn state(&self, cx: &App) -> (RunState, Option<Instant>) {
         let host = self.place.host.read(cx);
+        if let Some(native) = host.waxwing(&self.agent.session) {
+            return match native.asleep {
+                true => (RunState::Idle, None),
+                false => run_state(native.agent, self.seen),
+            };
+        }
         let Some(session) = host.session(&self.agent.session) else {
             return (RunState::Idle, None);
         };
@@ -2297,6 +2370,53 @@ fn run_state(
 /// A terminal at a run's place, in the first folder of `cwd` there is,
 /// named by workspace folder, run and terminal, so opening the app again
 /// attaches to the sessions `ridged` kept.
+/// A run's agent, in conversation `conversation`, beginning with `prompt`
+/// when new: in a terminal, or Waxwing's own view, whose session `ridged`
+/// keeps under the same name, and resumes from its log by it.
+#[allow(clippy::too_many_arguments)]
+fn open_agent(
+    place: &Place,
+    workspace: &str,
+    run: u32,
+    kind: AgentKind,
+    conversation: &str,
+    prompt: Option<&str>,
+    restoring: bool,
+    colors: Colors,
+    cx: &mut App,
+) -> Agent {
+    let Some(command) = kind.command(conversation, prompt) else {
+        let session = format!("{workspace}#{run}/agent");
+        let view = place.host.update(cx, |host, cx| {
+            let (dir, conversation) = (place.cwd.clone(), conversation.to_string());
+            host.open_waxwing(session.clone(), dir, conversation, restoring, cx)
+        });
+        if let Some(prompt) = prompt {
+            view.update(cx, |v, cx| v.tell(prompt, cx));
+        }
+        return Agent {
+            session,
+            view: AgentView::Waxwing(view),
+        };
+    };
+    let cwd = std::slice::from_ref(&place.cwd);
+    let terminal = open(
+        place,
+        cwd,
+        workspace,
+        run,
+        "agent",
+        Some(command),
+        restoring,
+        colors,
+        cx,
+    );
+    Agent {
+        session: terminal.session,
+        view: AgentView::Terminal(terminal.view),
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn open(
     place: &Place,

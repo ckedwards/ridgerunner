@@ -59,7 +59,7 @@ impl Root {
         }
         run.pane = pane;
         let focus = match pane {
-            Pane::Agent => Some(run.agent.view.read(cx).focus.clone()),
+            Pane::Agent => Some(run.agent.view.focus(cx)),
             Pane::Commands => shown_terminal(run, cx).map(|v| v.read(cx).focus.clone()),
         };
         self.agent_open = true;
@@ -308,7 +308,13 @@ impl Root {
 
     /// A session ended: if one of a run's commands, its run reads how.
     pub(super) fn command_ended(&mut self, ev: &SessionEnded, cx: &mut Context<Self>) {
-        let Some((prefix, _)) = ev.session.rsplit_once("/cmd-") else {
+        self.command_changed(&ev.session, cx);
+    }
+
+    /// A command of a run's started or ended, as one Waxwing runs: its run
+    /// reads its commands again, attaching to the new one.
+    pub(super) fn command_changed(&mut self, session: &str, cx: &mut Context<Self>) {
+        let Some((prefix, _)) = session.rsplit_once("/cmd-") else {
             return;
         };
         let found = (self.workspaces.iter()).find_map(|ws| {
@@ -613,7 +619,7 @@ impl Root {
             whole: options.whole,
             push: options.push,
             check_clean: options.check_clean,
-            agent: run.kind,
+            agent: run.kind.separate(),
             model: options.model.clone(),
             checks: project_checks(run),
         })
@@ -638,6 +644,10 @@ impl Root {
         let Some((_, r)) = self.command_run(ws, run) else {
             return;
         };
+        // Waxwing's model isn't a separate agent's: Claude Code takes one.
+        if r.kind == AgentKind::Waxwing {
+            return;
+        }
         let (host, agent, conversation) = (
             r.place.host.clone(),
             r.kind.command_name().to_string(),
@@ -712,7 +722,7 @@ impl Root {
         let workspace = self.workspaces.iter().find(|w| w.id == ws)?;
         let r = workspace.runs.iter().find(|r| r.id == run)?;
         let project = project_checks(r);
-        let separate = separate.then_some(r.kind);
+        let separate = separate.then_some(r.kind.separate());
         match task {
             Task::Ci => match &r.commands.failed_checks {
                 Some(Ok(checks)) if !checks.is_empty() => {
@@ -744,9 +754,7 @@ impl Root {
         };
         r.commands.fix = None;
         if !options.separate {
-            r.agent
-                .view
-                .update(cx, |v, cx| v.send_message(&message, cx));
+            r.agent.view.clone().send_message(&message, cx);
             self.show_pane(Pane::Agent, window, cx);
             return;
         }
@@ -754,11 +762,12 @@ impl Root {
             .model
             .clone()
             .or_else(|| r.commands.agent_model.clone());
-        let agent = fixes::agent_command(r.kind, model.as_deref(), &project_checks(r));
+        let kind = r.kind.separate();
+        let agent = fixes::agent_command(kind, model.as_deref(), &project_checks(r));
         let command = Command {
             key: options.task.key().into(),
             name: options.task.name().into(),
-            run: format!("{} -p, a separate agent", r.kind.command_name()),
+            run: format!("{} -p, a separate agent", kind.command_name()),
             folder: None,
             env: vec![(sync::PROMPT_VARIABLE.into(), message)],
             long_running: false,
@@ -766,7 +775,7 @@ impl Root {
             next_free_port: false,
             source: Source::BuiltIn,
         };
-        let script = fixes::script(r.kind, &agent);
+        let script = fixes::script(kind, &agent);
         self.stop_short_lived(ws, run, cx);
         self.launch_line(ws, run, command, None, script, cx);
     }
@@ -922,9 +931,7 @@ impl Root {
             r.commands.hand_over = Some(message);
             return cx.notify();
         }
-        r.agent
-            .view
-            .update(cx, |v, cx| v.send_message(&message, cx));
+        r.agent.view.clone().send_message(&message, cx);
         self.show_pane(Pane::Agent, window, cx);
     }
 
@@ -935,15 +942,13 @@ impl Root {
             return;
         };
         if let Some(message) = run.commands.hand_over.take() {
-            run.agent
-                .view
-                .update(cx, |v, cx| v.send_message(&message, cx));
+            run.agent.view.clone().send_message(&message, cx);
             cx.notify();
         }
     }
 
     /// Shows an earlier command's output, from the ▾ list.
-    fn show_command(
+    pub(super) fn show_command(
         &mut self,
         ws: u64,
         run: u32,
@@ -965,7 +970,8 @@ impl Root {
     }
 
     /// Ask Claude: sends the run's agent the command, its code and where
-    /// its output is, at once, and shows the agent.
+    /// its output is, at once, and shows the agent. Waxwing, whose tools
+    /// reach only the worktree, gets the end of the output itself, once read.
     fn ask_agent_about(
         &mut self,
         ws: u64,
@@ -977,12 +983,24 @@ impl Root {
         let Some((_, r)) = self.command_run(ws, run) else {
             return;
         };
-        let Some(message) = r.commands.entry(session).and_then(cmds::ask_message) else {
+        let Some(entry) = r.commands.entry(session).cloned() else {
             return;
         };
-        r.agent
-            .view
-            .update(cx, |v, cx| v.send_message(&message, cx));
+        let agent = r.agent.view.clone();
+        if r.kind == AgentKind::Waxwing {
+            let host = r.place.host.clone();
+            host.update(cx, |host, _| {
+                host.command_output(entry.output.clone(), move |result, cx| {
+                    let output =
+                        result.unwrap_or_else(|e| format!("(its output can't be read: {e})"));
+                    if let Some(message) = cmds::ask_message_with_output(&entry, &output) {
+                        agent.send_message(&message, cx);
+                    }
+                })
+            });
+        } else if let Some(message) = cmds::ask_message(&entry) {
+            agent.send_message(&message, cx);
+        }
         self.show_pane(Pane::Agent, window, cx);
     }
 

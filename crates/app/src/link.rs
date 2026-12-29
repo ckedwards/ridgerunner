@@ -322,6 +322,9 @@ pub struct Link {
     writer: mpsc::Sender<Request>,
     pub server_pid: u32,
     pub timings: Timings,
+    /// The build of the `waxwing` beside the `ridged` reached, which its
+    /// sessions run; none if this app carries none for its platform.
+    pub waxwing: Option<String>,
 }
 
 impl Link {
@@ -383,9 +386,11 @@ impl Link {
 
         let hello =
             write_frame(&mut stdin, &Request::Hello).and_then(|_| read_frame::<Event>(&mut stdout));
-        let server_pid = match hello {
+        let (server_pid, waxwing) = match hello {
             Ok(Some(Event::Hello { build, server_pid })) if daemon.build(&build).is_some() => {
-                server_pid
+                let waxwing = (daemon.build(&build).and_then(|b| b.waxwing.as_ref()))
+                    .map(|w| w.build.clone());
+                (server_pid, waxwing)
             }
             Ok(Some(Event::Hello { build, .. })) => {
                 let _ = child.kill();
@@ -459,6 +464,7 @@ impl Link {
             writer,
             server_pid,
             timings: timings.clone(),
+            waxwing,
         }))
     }
 

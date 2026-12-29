@@ -145,7 +145,8 @@ pub fn agent_command(agent: AgentKind, model: Option<&str>, checks: &[Check]) ->
         .map(|m| format!(" --model {}", quote(m)))
         .unwrap_or_default();
     match agent {
-        AgentKind::Claude => format!(
+        // Waxwing's separate agent is Claude Code's (`AgentKind::separate`).
+        AgentKind::Claude | AgentKind::Waxwing => format!(
             "claude -p \"${PROMPT_VARIABLE}\"{model} --output-format stream-json --verbose \
              --permission-mode acceptEdits --allowedTools 'Bash(git:*)' \
              'Bash(gh run view:*)' 'Bash(gh pr checks:*)' 'Bash(gh pr view:*)' \
@@ -165,7 +166,7 @@ pub fn agent_command(agent: AgentKind, model: Option<&str>, checks: &[Check]) ->
 /// made steps by `ridged steps`, ending as the agent does.
 pub fn script(agent: AgentKind, command: &str) -> String {
     let kind = match agent {
-        AgentKind::Claude => "claude",
+        AgentKind::Claude | AgentKind::Waxwing => "claude",
         AgentKind::Copilot => "copilot",
     };
     // The agent's exit comes out on 3, past the pipe, which would end as

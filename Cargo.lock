@@ -7397,6 +7397,7 @@ dependencies = [
  "term",
  "url",
  "uuid",
+ "waxwing-wire",
 ]
 
 [[package]]
