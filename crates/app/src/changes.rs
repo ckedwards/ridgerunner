@@ -503,6 +503,14 @@ impl ChangesView {
             Side::Changes => ("Changes", &self.change),
         };
         let Some(file) = file else {
+            if let (Side::Changes, Some(Ok(set))) = (side, &self.set)
+                && let Some(unrelated) = &set.unrelated
+            {
+                return format!(
+                    "{name}, in Branch mode: {}",
+                    unrelated_note(&set.against, unrelated)
+                );
+            }
             return format!("{name}, with no file shown.");
         };
         if side == Side::Files || is_added(self.change_of(file)) {
@@ -650,7 +658,7 @@ impl ChangesView {
     /// How many files changed in the mode shown, once known.
     pub fn count(&self) -> Option<usize> {
         match &self.set {
-            Some(Ok(set)) => Some(set.files.len()),
+            Some(Ok(set)) if set.unrelated.is_none() => Some(set.files.len()),
             _ => None,
         }
     }
@@ -1428,10 +1436,16 @@ impl ChangesView {
         }
         let item = || div().mr(px(6.));
         let summary = match &self.set {
-            Some(Err(e)) if self.set_mode == self.mode => Clipped::new(e.clone())
+            Some(Err(e)) if self.set_mode == self.mode => Clipped::new(said(e))
                 .el("set-error")
                 .text_color(t.error)
                 .into_any_element(),
+            Some(Ok(set)) if self.set_mode == self.mode && set.unrelated.is_some() => {
+                Clipped::new(format!("No history shared with {}", set.against))
+                    .el("set-unrelated")
+                    .text_color(t.muted)
+                    .into_any_element()
+            }
             Some(Ok(set)) if self.set_mode == self.mode => {
                 let (add, del) = set
                     .files
@@ -1971,20 +1985,61 @@ impl Render for ChangesView {
 }
 
 impl ChangesView {
+    /// Branch mode with no history shared with its base: why there's
+    /// nothing to compare, and the modes that still show what's changed.
+    fn unrelated_pane(
+        &self,
+        t: &Theme,
+        against: &str,
+        unrelated: &proto::Unrelated,
+        cx: &mut Context<Self>,
+    ) -> gpui::AnyElement {
+        let offer = |mode: Mode| {
+            div()
+                .id(SharedString::from(format!("unrelated-{}", mode.name())))
+                .px(px(10.))
+                .py(px(4.))
+                .rounded(px(5.))
+                .border_1()
+                .border_color(t.border)
+                .text_color(t.text)
+                .cursor_pointer()
+                .hover(|s| s.bg(t.hover))
+                .on_click(cx.listener(move |v, _, _, cx| v.set_mode(mode, cx)))
+                .child(format!("Show {}", mode.name()))
+        };
+        div()
+            .p(px(16.))
+            .flex()
+            .flex_col()
+            .gap(px(10.))
+            .text_color(t.muted)
+            .child(unrelated_note(against, unrelated))
+            .child(
+                div()
+                    .flex()
+                    .gap(px(8.))
+                    .child(offer(Mode::Uncommitted))
+                    .child(offer(Mode::Unstaged)),
+            )
+            .into_any_element()
+    }
+
     /// The shown file's diff, or why there is none.
     fn diff_pane(&mut self, t: &Theme, cx: &mut Context<Self>) -> gpui::AnyElement {
         let diff = match (&self.change, &self.diff) {
-            (None, _) => placeholder(
-                t,
-                match &self.set {
-                    Some(Ok(set)) if set.files.is_empty() => {
-                        format!("No changes in {} mode.", self.mode.name())
+            (None, _) => match &self.set {
+                Some(Ok(set)) if self.set_mode == self.mode => match &set.unrelated {
+                    Some(unrelated) => self.unrelated_pane(t, &set.against, unrelated, cx),
+                    None if set.files.is_empty() => {
+                        placeholder(t, format!("No changes in {} mode.", self.mode.name()))
                     }
-                    _ => String::new(),
+                    None => placeholder(t, String::new()),
                 },
-            ),
+                _ => placeholder(t, String::new()),
+            },
             (Some(_), None) => placeholder(t, String::new()),
-            (Some(_), Some(Err(e))) => placeholder(t, e.clone()),
+            (Some(_), Some(Err(e))) => placeholder(t, said(e)),
             (Some(file), Some(Ok(lines))) => {
                 let deleted = matches!(
                     &self.set,
@@ -2174,6 +2229,31 @@ fn marks(lines: &[DiffLine]) -> Vec<(std::ops::Range<u32>, Mark)> {
     out
 }
 
+/// What Branch mode says when `HEAD` shares no history with `against`.
+fn unrelated_note(against: &str, unrelated: &proto::Unrelated) -> String {
+    let who = match &unrelated.branch {
+        Some(branch) => branch.clone(),
+        None => "The commit checked out".to_string(),
+    };
+    let mut note =
+        format!("{who} shares no history with {against}, so there's nothing to compare it with.");
+    if unrelated.shallow {
+        note.push_str(
+            " This is a shallow clone, so the history they share may not have been fetched.",
+        );
+    }
+    note.push_str(" Uncommitted and Unstaged still show what's changed in the worktree.");
+    note
+}
+
+/// An error to show: never empty, as git's can be when it says nothing.
+fn said(e: &str) -> String {
+    match e.trim() {
+        "" => "Something went wrong, with no reason given.".to_string(),
+        e => e.to_string(),
+    }
+}
+
 fn placeholder(t: &Theme, text: String) -> gpui::AnyElement {
     div()
         .p(px(16.))
@@ -2241,6 +2321,24 @@ mod tests {
                 (6..7, Mark::Added),
             ]
         );
+    }
+
+    #[test]
+    fn no_shared_history_is_said_plainly() {
+        let on = |branch: Option<&str>, shallow| proto::Unrelated {
+            branch: branch.map(String::from),
+            shallow,
+        };
+        assert_eq!(
+            unrelated_note("master", &on(Some("spike/native-agent"), false)),
+            "spike/native-agent shares no history with master, so there's nothing to compare \
+             it with. Uncommitted and Unstaged still show what's changed in the worktree."
+        );
+        let shallow = unrelated_note("main", &on(None, true));
+        assert!(shallow.starts_with("The commit checked out shares no history with main"));
+        assert!(shallow.contains("shallow clone"));
+        assert_eq!(said(""), "Something went wrong, with no reason given.");
+        assert_eq!(said("git diff: bad"), "git diff: bad");
     }
 
     #[test]

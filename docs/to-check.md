@@ -513,6 +513,9 @@ the new file's field were tried in the dev build on Linux, on a display of its o
 - [ ] **The Diff view's scrollbar** looks and behaves like the source view's: as wide, in the
       same colors, shown at the same times; its thumb drags, a click on the track moves it, and
       a diff wider than the pane has the sideways one too, the pinned `@@` line following it.
+- [ ] **A branch with no shared history** with its base: Changes in Branch mode says so in a
+      sentence, with Show Uncommitted and Show Unstaged buttons that switch modes, and the run's
+      icon has no count; Files still has every file, unbadged. Check a shallow clone's note too.
 
 ## Sticky lines
 

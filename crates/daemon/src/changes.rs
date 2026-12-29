@@ -25,17 +25,31 @@ type Result<T> = std::result::Result<T, String>;
 /// What the last look at a folder found: the changes, what they're against,
 /// and the tree, for the children and diffs asked for after.
 pub struct Look {
-    /// The commit compared with: none for the index.
-    base: Option<String>,
+    base: Base,
     files: Vec<Changed>,
     untracked: HashSet<String>,
     tree: Tree,
 }
 
+/// What a look's diffs are against.
+enum Base {
+    /// The index, in Unstaged mode.
+    Index,
+    /// A commit: `HEAD`, or Branch mode's merge-base.
+    Commit(String),
+    /// Nothing: Branch mode had no merge-base, or the comparison failed.
+    /// The tree is there, with no changes on it.
+    Nothing,
+}
+
 /// A mode's changes in the checkout or worktree at `path`, and the look kept
 /// for what is asked next. The diff, after the merge-base in Branch mode,
 /// runs alongside the listings of untracked and tracked files.
-pub fn look(path: &str, mode: Mode, base: Option<&str>) -> Result<(ChangeSet, Look)> {
+///
+/// The look holds the tree of every file whenever they can be listed, so
+/// Files has it even when the comparison fails: then it has no changes on
+/// it, and the error is the change set's.
+pub fn look(path: &str, mode: Mode, base: Option<&str>) -> (Result<ChangeSet>, Option<Look>) {
     let repo = Repo::new(path);
     let (diffed, untracked, tracked) = std::thread::scope(|scope| {
         let untracked = scope.spawn(|| repo.list(&["--others", "--exclude-standard"]));
@@ -48,8 +62,17 @@ pub fn look(path: &str, mode: Mode, base: Option<&str>) -> Result<(ChangeSet, Lo
                     let branch = repo
                         .base_branch(base)
                         .ok_or("no base branch: no origin/HEAD, main or master")?;
-                    let fork = repo.fork_point(&branch)?;
-                    (Some(fork), branch)
+                    match repo.fork_point(&branch)? {
+                        Some(fork) => (Some(fork), branch),
+                        None => {
+                            let set = ChangeSet {
+                                against: branch,
+                                files: Vec::new(),
+                                unrelated: Some(repo.unrelated()),
+                            };
+                            return Ok((Base::Nothing, set));
+                        }
+                    }
                 }
             };
             let mut args = vec!["diff", "-z", "-M", "--no-ext-diff"];
@@ -78,35 +101,45 @@ pub fn look(path: &str, mode: Mode, base: Option<&str>) -> Result<(ChangeSet, Lo
                     change,
                 })
                 .collect();
-            Ok::<_, String>((base, against, files))
+            let set = ChangeSet {
+                against,
+                files,
+                unrelated: None,
+            };
+            Ok::<_, String>((base.map_or(Base::Index, Base::Commit), set))
         })();
         (diffed, untracked.join().unwrap(), tracked.join().unwrap())
     });
-    let (base, against, mut files) = diffed?;
-    let untracked = untracked?;
-    let tracked = tracked?;
-    files.extend(untracked.iter().map(|file| Changed {
-        lines: count_lines(&repo.path.join(file)).map(|n| (n, 0)),
-        path: file.clone(),
-        change: Change::Added,
-    }));
-    files.sort_by(|a, b| a.path.cmp(&b.path));
+    let (tracked, untracked) = match tracked.and_then(|t| untracked.map(|u| (t, u))) {
+        Ok(listed) => listed,
+        Err(e) => return (Err(diffed.err().unwrap_or(e)), None),
+    };
+    let (base, set) = match diffed {
+        Ok((base, mut set)) => {
+            // Untracked files are added, unless there's nothing to compare.
+            if set.unrelated.is_none() {
+                set.files.extend(untracked.iter().map(|file| Changed {
+                    lines: count_lines(&repo.path.join(file)).map(|n| (n, 0)),
+                    path: file.clone(),
+                    change: Change::Added,
+                }));
+                set.files.sort_by(|a, b| a.path.cmp(&b.path));
+            }
+            (base, Ok(set))
+        }
+        Err(e) => (Base::Nothing, Err(e)),
+    };
+    let files = set.as_ref().map(|s| s.files.clone()).unwrap_or_default();
     let mut all = tracked;
     all.extend(untracked.iter().cloned());
     let tree = Tree::build(&all, &files);
-    let set = ChangeSet {
-        against,
-        files: files.clone(),
+    let look = Look {
+        base,
+        files,
+        untracked: untracked.into_iter().collect(),
+        tree,
     };
-    Ok((
-        set,
-        Look {
-            base,
-            files,
-            untracked: untracked.into_iter().collect(),
-            tree,
-        },
-    ))
+    (set, Some(look))
 }
 
 impl Look {
@@ -136,7 +169,7 @@ impl Look {
     /// nothing.
     pub fn diff(&self, path: &str, file: &str) -> Result<Vec<DiffLine>> {
         let repo = Repo::new(path);
-        let out = if self.untracked.contains(file) {
+        let out = if self.untracked.contains(file) && !matches!(self.base, Base::Nothing) {
             let full = repo.path.join(file);
             repo.run(
                 &[
@@ -152,8 +185,11 @@ impl Look {
             )?
         } else {
             let mut args = vec!["diff", "--no-ext-diff", "--no-color", "-M"];
-            if let Some(base) = &self.base {
-                args.push(base);
+            match &self.base {
+                Base::Index => {}
+                Base::Commit(base) => args.push(base),
+                // No marks: there's nothing it's changed from.
+                Base::Nothing => return Ok(Vec::new()),
             }
             args.push("--");
             let changed = self.files.iter().find(|f| f.path == file);
@@ -359,14 +395,11 @@ impl Repo {
             .stdin(Stdio::null())
             .output()
             .map_err(|e| format!("git: {e}"))?;
-        match output.status.code() {
-            Some(code) if code == 0 || ok.contains(&code) => Ok(output.stdout),
-            _ => Err(format!(
-                "git {}: {}",
-                args.join(" "),
-                String::from_utf8_lossy(&output.stderr).trim()
-            )),
+        let code = output.status.code();
+        if code.is_some_and(|code| code == 0 || ok.contains(&code)) {
+            return Ok(output.stdout);
         }
+        Err(failed(args, code, &output.stderr))
     }
 
     /// `git ls-files`, with `args`.
@@ -422,23 +455,58 @@ impl Repo {
     /// below is often ahead of what was pushed, and the branch above was
     /// restacked on it; the trunk is the other way round, the remote's
     /// ahead of a local copy not pulled. Diverged, the local one wins.
-    fn fork_point(&self, branch: &str) -> Result<String> {
-        let mut forks = Vec::new();
-        for r in self.copies(branch) {
-            let out = self.run(&["merge-base", "HEAD", &r], &[])?;
-            forks.push(String::from_utf8_lossy(&out).trim().to_string());
+    /// None when `HEAD` shares no history with either copy.
+    fn fork_point(&self, branch: &str) -> Result<Option<String>> {
+        let copies = self.copies(branch);
+        if copies.is_empty() {
+            return Err(format!("there's no branch {branch}"));
         }
-        match forks.as_slice() {
-            [] => Err(format!("no branch {branch}")),
-            [one] => Ok(one.clone()),
+        let mut forks = Vec::new();
+        for r in copies {
+            // With no commit in common it exits 1, saying nothing.
+            let out = self.run(&["merge-base", "HEAD", &r], &[1])?;
+            let fork = String::from_utf8_lossy(&out).trim().to_string();
+            if !fork.is_empty() {
+                forks.push(fork);
+            }
+        }
+        Ok(match forks.as_slice() {
+            [] => None,
+            [one] => Some(one.clone()),
             [local, remote, ..] => {
                 let remote_nearer = local != remote
                     && self
                         .run(&["merge-base", "--is-ancestor", local, remote], &[])
                         .is_ok();
-                Ok(if remote_nearer { remote } else { local }.clone())
+                Some(if remote_nearer { remote } else { local }.clone())
             }
+        })
+    }
+
+    /// Why there's no fork point: the branch checked out, and whether the
+    /// shared history may just not have been fetched.
+    fn unrelated(&self) -> proto::Unrelated {
+        let said = |args: &[&str]| {
+            (self.run(args, &[]).ok())
+                .map(|out| String::from_utf8_lossy(&out).trim().to_string())
+                .filter(|s| !s.is_empty())
+        };
+        proto::Unrelated {
+            branch: said(&["symbolic-ref", "--short", "-q", "HEAD"]),
+            shallow: said(&["rev-parse", "--is-shallow-repository"]).as_deref() == Some("true"),
         }
+    }
+}
+
+/// Why git failed: what it said, or else a sentence, never a bare command.
+fn failed(args: &[&str], code: Option<i32>, stderr: &[u8]) -> String {
+    let said = String::from_utf8_lossy(stderr);
+    let said = said.trim();
+    let command = format!("git {}", args.join(" "));
+    match (said.is_empty(), code) {
+        (false, _) => format!("{command}: {said}"),
+        (true, Some(code)) => format!("{command} failed with exit code {code}, giving no reason"),
+        (true, None) => format!("{command} was stopped before it finished"),
     }
 }
 
@@ -789,7 +857,7 @@ mod tests {
         git(&["commit", "-q", "-m", "c"]);
 
         let names = |base| {
-            let (set, _) = look(path, Mode::Branch, base).unwrap();
+            let set = look(path, Mode::Branch, base).0.unwrap();
             let mut names: Vec<_> = set.files.iter().map(|f| f.path.clone()).collect();
             names.sort();
             (set.against, names)
@@ -825,6 +893,140 @@ mod tests {
         git(&["commit", "-q", "-m", "f"]);
         assert_eq!(names(Some("main")).1, vec!["f"]);
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_branch_with_no_shared_history_has_nothing_to_compare_and_its_files_listed() {
+        let dir =
+            std::env::temp_dir().join(format!("ridged-no-shared-history-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.to_str().unwrap();
+        let git = |args: &[&str]| {
+            let ok = std::process::Command::new("git")
+                .args(["-c", "user.name=t", "-c", "user.email=t@example.com"])
+                .args(args)
+                .current_dir(&dir)
+                .output()
+                .unwrap()
+                .status
+                .success();
+            assert!(ok, "git {args:?}");
+        };
+        git(&["init", "-q", "-b", "main"]);
+        std::fs::write(dir.join("a"), "a\n").unwrap();
+        git(&["add", "a"]);
+        git(&["commit", "-q", "-m", "a"]);
+        // A branch from an orphan checkout, as after the base's history
+        // was re-made: no commit in common with main.
+        git(&["checkout", "-q", "--orphan", "apart"]);
+        git(&["rm", "-q", "--cached", "a"]);
+        std::fs::remove_file(dir.join("a")).unwrap();
+        std::fs::create_dir_all(dir.join("src")).unwrap();
+        std::fs::write(dir.join("src/b"), "b\n").unwrap();
+        git(&["add", "src/b"]);
+        git(&["commit", "-q", "-m", "b"]);
+        std::fs::write(dir.join("new"), "new\n").unwrap();
+
+        let (set, look) = look(path, Mode::Branch, None);
+        assert_eq!(
+            set,
+            Ok(ChangeSet {
+                against: "main".into(),
+                files: Vec::new(),
+                unrelated: Some(proto::Unrelated {
+                    branch: Some("apart".into()),
+                    shallow: false,
+                }),
+            })
+        );
+        // Every file is listed, with no changes on any.
+        let look = look.unwrap();
+        let top = look.children("").unwrap();
+        let names: Vec<_> = top.iter().map(|e| (e.name.as_str(), e.dir)).collect();
+        assert_eq!(names, vec![("src", true), ("new", false)]);
+        assert!(top.iter().all(|e| e.change.is_none() && e.changed == 0));
+        assert_eq!(look.children("src").unwrap()[0].name, "b");
+        assert_eq!(look.diff(path, "src/b"), Ok(Vec::new()));
+        assert_eq!(look.diff(path, "new"), Ok(Vec::new()));
+
+        // The other modes still compare.
+        let set = super::look(path, Mode::Uncommitted, None).0.unwrap();
+        assert_eq!(set.unrelated, None);
+        assert_eq!(set.files.len(), 1);
+        assert_eq!(set.files[0].path, "new");
+
+        // A comparison that fails keeps the tree too, with the error.
+        git(&["branch", "-q", "-D", "main"]);
+        let (set, look) = super::look(path, Mode::Branch, None);
+        assert!(set.unwrap_err().starts_with("no base branch"));
+        let top = look.unwrap().children("").unwrap();
+        assert_eq!(top.len(), 2);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_shallow_clone_may_lack_the_history_shared() {
+        let dir = std::env::temp_dir().join(format!("ridged-shallow-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let git = |at: &Path, args: &[&str]| {
+            let ok = std::process::Command::new("git")
+                .args(["-c", "user.name=t", "-c", "user.email=t@example.com"])
+                .args(args)
+                .current_dir(at)
+                .output()
+                .unwrap()
+                .status
+                .success();
+            assert!(ok, "git {args:?}");
+        };
+        let origin = dir.join("origin");
+        std::fs::create_dir_all(&origin).unwrap();
+        git(&origin, &["init", "-q", "-b", "main"]);
+        for name in ["a", "b"] {
+            std::fs::write(origin.join(name), "x\n").unwrap();
+            git(&origin, &["add", name]);
+            git(&origin, &["commit", "-q", "-m", name]);
+            if name == "a" {
+                git(&origin, &["branch", "side"]);
+            }
+        }
+        let url = format!("file://{}", origin.display());
+        git(
+            &dir,
+            &[
+                "clone",
+                "-q",
+                "--depth",
+                "1",
+                "--no-single-branch",
+                &url,
+                "clone",
+            ],
+        );
+        let clone = dir.join("clone");
+        git(&clone, &["checkout", "-q", "side"]);
+        let set = look(clone.to_str().unwrap(), Mode::Branch, None).0.unwrap();
+        assert_eq!(
+            set.unrelated,
+            Some(proto::Unrelated {
+                branch: Some("side".into()),
+                shallow: true,
+            })
+        );
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_failure_says_why_even_when_git_says_nothing() {
+        let quiet = failed(&["merge-base", "HEAD", "main"], Some(1), b"  \n");
+        assert_eq!(
+            quiet,
+            "git merge-base HEAD main failed with exit code 1, giving no reason"
+        );
+        let said = failed(&["diff"], Some(128), b"fatal: bad revision\n");
+        assert_eq!(said, "git diff: fatal: bad revision");
     }
 
     #[test]
@@ -895,7 +1097,7 @@ mod tests {
         let tree = Tree::build(&files, &changes);
         assert_eq!(tree.nodes[0].changed, 1);
         let look = Look {
-            base: None,
+            base: Base::Index,
             files: changes.to_vec(),
             untracked: HashSet::new(),
             tree,

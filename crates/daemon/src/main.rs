@@ -1187,10 +1187,13 @@ fn handle(
             let (tx, looks) = (tx.clone(), looks.clone());
             let key = format!("changes {path}\0{mode:?}\0{base:?}");
             coalesced(running, key, move || {
-                let result = changes::look(&path, mode, base.as_deref()).map(|(set, look)| {
-                    looks.lock().unwrap().insert(path.clone(), Arc::new(look));
-                    set
-                });
+                // The tree is kept even when the comparison fails, so Files
+                // still lists every file.
+                let (result, look) = changes::look(&path, mode, base.as_deref());
+                match look {
+                    Some(look) => looks.lock().unwrap().insert(path.clone(), Arc::new(look)),
+                    None => looks.lock().unwrap().remove(&path),
+                };
                 let path = path.clone();
                 let _ = tx.send(Event::Changes { path, mode, result });
             });
