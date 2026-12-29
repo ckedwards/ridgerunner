@@ -1,6 +1,6 @@
 //! A page tab's cookie handoff: asking the extension in the user's browser
 //! for the site's session, through its helper, and the strip under the bar
-//! that says how it's going. See "Cookie handoff" in `docs/design.md`.
+//! that says how it's going. See "Cookie handoff" in `docs/design/pages.md`.
 
 use std::sync::{Arc, Mutex};
 use std::time::Duration;

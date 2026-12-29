@@ -3,7 +3,7 @@
 //! from, cut short to fit with the whole of it in a tooltip; a click opens
 //! the list of them all above the bar, each in full with its own ×, and
 //! Close all. At its right end, the link to the workspace's host, whose
-//! words change length without moving the notices. See `docs/design.md`,
+//! words change length without moving the notices. See `docs/design/layout.md`,
 //! "The status bar".
 
 use super::*;

@@ -6,7 +6,7 @@
 //! ended with the last, its profile with it. A page is a tab of the run, or
 //! hidden, with no tab, for what the user has no need to see. The agent may
 //! use them from the start; a page of the user's only once they hand it over.
-//! See "The agent and the browser" in `docs/design.md`.
+//! See "The agent and the browser" in `docs/design/architecture.md`.
 
 use super::run_tools::tab_named;
 use super::*;

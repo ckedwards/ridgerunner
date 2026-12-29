@@ -2,7 +2,7 @@
 //! a sentence or two in its tooltip. Plain words: the machine by its name,
 //! or "this Mac" ("this computer" off macOS) for the one the app runs on,
 //! never the app's own name for it. And when the link counts as slow, and
-//! when as gone. See `docs/design.md`, "The status bar".
+//! when as gone. See `docs/design/layout.md`, "The status bar".
 
 use std::time::Duration;
 

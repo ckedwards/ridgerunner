@@ -4,7 +4,7 @@
 //! closes only if all of it is safe to delete, as a close without asking
 //! would; otherwise it's no longer set, and its ◷ turns amber and says why.
 //! On screen, a countdown gives a moment to keep it open. See
-//! `docs/design.md`, "Closing a run once it's merged".
+//! `docs/design/workspaces-and-runs.md`, "Closing a run once it's merged".
 
 use super::*;
 use gpui_kit::component::tooltip::Tooltip;

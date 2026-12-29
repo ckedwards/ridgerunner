@@ -1,6 +1,6 @@
 # Ridgerunner
 
-Rust, with GPUI for the app, which is built in `crates/`. The design, the order of work and the decisions made so far are in `docs/design.md`.
+Rust, with GPUI for the app, which is built in `crates/`. The design is in `docs/design/`, one file per area, indexed by its `README.md`; decisions not yet written into it are in `docs/decisions/`.
 
 ## Before 1.0
 
@@ -12,11 +12,12 @@ Nothing has shipped, so there's no backward compatibility to keep.
 
 ## Scope
 
-The app is small on purpose: the feature list in `docs/design.md` is the product.
+The app is small on purpose: the feature list in `docs/design/README.md` is the product.
 
 - Don't add a feature, setting or panel that isn't there. Say what you'd add and why, and leave it out.
-- That limits what you add on your own, not what the user can choose: a feature they ask for goes in, and onto the feature list in `docs/design.md`.
-- A change that makes or reverses a design decision updates `docs/design.md` in the same pull request, with a row in its decisions table.
+- That limits what you add on your own, not what the user can choose: a feature they ask for goes in, and onto the feature list in `docs/design/README.md`.
+- A change that makes or reverses a design decision updates its area's file in `docs/design/` in the same pull request.
+- A decision not yet written into the design, or one to settle later, goes in a new file in `docs/decisions/`, as its `README.md` says.
 
 ## Spikes
 
@@ -30,7 +31,7 @@ A spike answers a question for the real implementation: whether something works,
   - a sketch of the real path: where it goes in `crates/`, what to take from the spike and what to write fresh;
   - what's left open, and the decisions it needs, as questions for the user.
 - **On another machine:** bundle the branch outside the repository, `git bundle create <file> origin/master..spike/<name>`, and give the user the file's path and the commands to run it there, starting with `git fetch <file> spike/<name>:spike/<name>` in a clone with `master` up to date. What they report goes in the README, under the platform it ran on.
-- **Decisions:** a spike's results become a decision in `docs/design.md` only when the user makes it. The README proposes; the user decides.
+- **Decisions:** a spike's results become a decision in `docs/design/` only when the user makes it. The README proposes; the user decides.
 - **When it's done:** tell the user the README is ready to read. When they want the real thing built, `start_run` it, with a prompt that names the branch and the README and carries the sketch of the real path. The spike's branch stays until the user deletes it.
 
 ## Commits
@@ -47,6 +48,8 @@ Every commit message follows `CONTRIBUTING.md`; a hook checks it, and `scripts/c
 
 Pull requests are squashed or rebased, never merged with a merge commit. A squash merge makes the pull request's title the first line of the commit on `master`, so the title follows the same rules as a commit's first line, with `!` when any of its commits has a `BREAKING CHANGE:` footer. `scripts/commit-lint.sh --title "…" master..HEAD` checks one before opening the pull request.
 
+A pull request's description has what only a person can check under "To check", as a checklist the user ticks before merging, and what the user has to decide under "Decisions for you".
+
 CI (`.github/workflows/`) checks each pull request: the layout, the build and tests on Linux x86_64, the whole branch for secrets, and its commits and title against these rules. The hooks check the same before a commit, so CI should only catch what was committed without them.
 
 ## Code
@@ -55,7 +58,7 @@ rustfmt decides the layout, with its defaults. A pre-commit hook checks the stag
 
 Text that can be cut off with "…" is drawn with `Clipped` (`crates/app/src/clipped.rs`), not `.truncate()`, so it shows its full value in a tooltip on hover when it's cut. The user can always read what the window shortened.
 
-An area that scrolls has gpui-kit's `Scrollbar` (`gpui_kit::component::scroll`), over the area's `ScrollHandle`, `UniformListScrollHandle` or `ListState`, as the last child of a `relative()` box around it, so the user can see there's more and drag to it. When it shows, how wide it is and its colors are left to the theme, as the source view's are, unless `docs/design.md` says otherwise for that place.
+An area that scrolls has gpui-kit's `Scrollbar` (`gpui_kit::component::scroll`), over the area's `ScrollHandle`, `UniformListScrollHandle` or `ListState`, as the last child of a `relative()` box around it, so the user can see there's more and drag to it. When it shows, how wide it is and its colors are left to the theme, as the source view's are, unless `docs/design/` says otherwise for that place.
 
 A keyboard shortcut is a row in `crates/app/src/shortcuts.rs`, so Settings lists it and the user can change it: handlers match keys with `Keys::find`, and menus and tooltips show them with `Keys::label`, never written in. Defaults avoid keys a terminal program reads. A dialog's Enter, Esc and arrows, and text editing keys, aren't shortcuts.
 

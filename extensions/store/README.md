@@ -2,7 +2,7 @@
 
 What each store is given, ready to paste. The extension is in `../browser/`, its privacy policy in
 [`docs/extension-privacy.md`](../../docs/extension-privacy.md), and why it's published this way in
-`docs/design.md`, "Cookie handoff".
+[`docs/design/pages.md`](../../docs/design/pages.md), "Cookie handoff".
 
 | | Chrome Web Store | addons.mozilla.org |
 | --- | --- | --- |

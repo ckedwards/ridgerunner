@@ -2,7 +2,7 @@
 //! hover, as macOS's expansion tooltips and Chrome's tabs show it. The
 //! tooltip comes only while the text is cut: one repeating what's on screen
 //! already is noise. Whether it's cut is known from the layout: the text's
-//! shaped width against its box's, after prepaint. See `docs/design.md`,
+//! shaped width against its box's, after prepaint. See `docs/design/layout.md`,
 //! "The look".
 
 use gpui::{
