@@ -22,8 +22,8 @@
 #   ccache        Ladybird's C++ (it uses ccache when it's there), so a change
 #                 to the host recompiles only what it touches
 #
-# They're saved even when the build fails, and restored from the newest entry
-# when there's no exact one.
+# They're saved even when the build fails or is canceled, and restored from
+# the newest entry when there's no exact one.
 #
 # Each platform's job is a required check on master, so it runs on every pull
 # request: one that changes neither the engine nor this file passes it at once,
@@ -50,6 +50,16 @@ on:
 
 permissions:
   contents: read
+
+# A pull request's newer run cancels its older one, which could otherwise build
+# for hours. A push gets a group of its own, by its run's ID, so it's never
+# canceled, nor replaced while it waits. In a workflow that calls this one,
+# github.workflow is the caller's name, which keeps its call apart from this
+# workflow's own run for the same pull request; the caller's own group must
+# have another name than this, or the two would wait on each other.
+concurrency:
+  group: ladybird-${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   # whether this run needs the install: a pull request only when it changes
@@ -107,7 +117,6 @@ jobs:
       attestations: write
     env:
       ZGX_LADYBIRD_CACHE: ${{ github.workspace }}-ladybird
-      VCPKG_DEFAULT_BINARY_CACHE: ${{ github.workspace }}-vcpkg
       CCACHE_DIR: ${{ github.workspace }}-ccache
       # each platform's entry stays within the repository's 10 GB of caches
       CCACHE_MAXSIZE: 2500M
@@ -196,11 +205,14 @@ jobs:
         run: |
           brew install autoconf autoconf-archive automake ccache libtool nasm ninja pkg-config
           xcodebuild -version
+      # Ladybird's build picks the folder, and ignores vcpkg's own variable for
+      # it: vcpkg-binary-cache in its cache of downloads, which build.py puts in
+      # ZGX_LADYBIRD_CACHE
       - name: Restore vcpkg's ports
         if: env.BUILD == 'true' && steps.cached.outputs.cache-hit != 'true'
         uses: actions/cache/restore@v6.1.0
         with:
-          path: ${{ env.VCPKG_DEFAULT_BINARY_CACHE }}
+          path: ${{ env.ZGX_LADYBIRD_CACHE }}/downloads/vcpkg-binary-cache
           key: vcpkg-${{ matrix.platform }}-${{ steps.install.outputs.release }}-${{ github.run_id }}-${{ github.run_attempt }}
           restore-keys: |
             vcpkg-${{ matrix.platform }}-${{ steps.install.outputs.release }}-
@@ -217,20 +229,20 @@ jobs:
       - name: Build
         if: env.BUILD == 'true' && steps.cached.outputs.cache-hit != 'true'
         run: |
-          mkdir -p "$VCPKG_DEFAULT_BINARY_CACHE"
           ccache --zero-stats
           python3 crates/browser/engine/ladybird/build.py --build
       - name: ccache's hits
         if: always() && env.BUILD == 'true' && steps.cached.outputs.cache-hit != 'true'
         run: ccache --show-stats
-      # kept even when the build fails, as the ports are much of its time;
-      # an entry can't be overwritten, so each run that built saves its own,
-      # and the oldest go first when the repository's caches are full
+      # kept even when the build fails or a newer run cancels it, as the ports
+      # are much of its time; an entry can't be overwritten, so each run that
+      # built saves its own, and the oldest go first when the repository's
+      # caches are full
       - name: Keep vcpkg's ports
         if: always() && env.BUILD == 'true' && steps.cached.outputs.cache-hit != 'true'
         uses: actions/cache/save@v6.1.0
         with:
-          path: ${{ env.VCPKG_DEFAULT_BINARY_CACHE }}
+          path: ${{ env.ZGX_LADYBIRD_CACHE }}/downloads/vcpkg-binary-cache
           key: vcpkg-${{ matrix.platform }}-${{ steps.install.outputs.release }}-${{ github.run_id }}-${{ github.run_attempt }}
       - name: Keep ccache
         if: always() && env.BUILD == 'true' && steps.cached.outputs.cache-hit != 'true'

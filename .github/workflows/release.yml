@@ -31,6 +31,12 @@ on:
 permissions:
   contents: read
 
+# a pull request's newer run cancels its older one, which may be building
+# Ladybird; a tag's run has a group of its own, so it's never canceled
+concurrency:
+  group: release-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 env:
   CARGO_TERM_COLOR: always
 
