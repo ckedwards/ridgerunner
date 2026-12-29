@@ -23,7 +23,7 @@ one window.
 - **Markdown that looks right:** GitHub-flavored markdown, tables, task lists, mermaid, live reload.
 - **PDFs as documents:** a PDF opens in its file tab, from any host, in the browser's own viewer.
 - **The pull request in the app:** each run's pushed code, reviewed on GitHub's own page
-  in a browser tab.
+  in a view of the run's.
 - **Workspaces and runs:** a workspace opens a folder, on this machine or an SSH host, a
   devcontainer or a container; a run is an agent in it, in its checkout or a new worktree.
 - **Picks up where it left off:** a restart reopens the workspaces, their runs and tabs and the agents'
@@ -64,15 +64,14 @@ checkpoints, and notes.
 │ Overview ② │ ridgerunner ① │   api ①   │    web    │ dotfiles │   +    │
 ├────────────────────────────────────────────────────────────────────────┤
 │ ● feat/changes-tree   ● fix/term-resize   ● docs/mockups   ○ master  + │
-├──────────────────────────────────────────────────────┬─────────────────┤
-│ [ files ] [ shell ] [ PR #42 ] [ + ]                 │ agent       ⇤ ⇥ │
-├──────────────┬───────────────────────────────────────┤                 │
-│ ▾ Files      │                                       │ the run's agent │
-│   M app.rs   │  active tab: files (the shown file's  │ terminal,       │
-│   A new.rs   │  diff, or the file itself) · terminal │ collapsible     │
-│ ▾ Open       │  · browser · a file in its own tab    │                 │
-│   README.md  │                                       │                 │
-├──────────────┴───────────────────────────────────────┴─────────────────┤
+├───┬──────────────────────────────────────────────────┬─────────────────┤
+│ ▤ │ [ shell ] [ dev ] [ Checkout ] [ + ]   feat/x ▾  │ agent       ⇤ ⇥ │
+│ ⎘ ├──────────────────────────────────────────────────┤                 │
+│ ± │                                                  │ the run's agent │
+│ ⑂ │  the view chosen in the bar: the Bench's tab     │ terminal,       │
+│   │  shown (terminal · browser · a file in its own   │ collapsible     │
+│   │  tab), or Files, Changes or the pull request     │                 │
+├───┴──────────────────────────────────────────────────┴─────────────────┤
 │ run feat/x  Kept the branch feat/x: 2 commits… 1 of 2 ×       This Mac │
 └────────────────────────────────────────────────────────────────────────┘
 ```
@@ -97,13 +96,34 @@ checkpoints, and notes.
 - **The run strip** under the workspace tabs: each run's state and name. A workspace with one
   run has no strip. A run is named once, with the branch it started on, the checkout's as it
   was for a run in the checkout, and keeps that name as its branch changes, as it walks its
-  stack or its agent checks out another; the chip at the end of its tabs shows the branch it's
-  on. A run renames from a double click on its place in the strip, as a tab does: Enter keeps
+  stack or its agent checks out another; the chip at the end of each view's top row shows the
+  branch it's on. A run renames from a double click on its place in the strip, as a tab does: Enter keeps
   the name, Esc drops it, and an empty name goes back to the one it started with. Its runs scroll and move as the run's tabs do; the "+" stays put after them. A right click on a run opens its menu: Close, as its × does, Bring to front and Move to back, the end it's already at left out; it doesn't change the run shown. When a move from the menu takes the run out of sight, the strip scrolls smoothly with its slide, a little longer for a long way, so the run stays in view as it travels and ends in view at its end of the strip; with its new place in sight, the strip stays where it is. Ctrl+Shift+PageDown goes to the workspace's next run and Ctrl+Shift+PageUp to
   the one before, wrapping around, as Ctrl+PageDown and Ctrl+PageUp go through the workspaces;
   they do nothing with one run, or in the overview.
-- **The run's tabs:** the files tab, first, then terminals, browser pages, and files opened in
-  a tab of their own. Each but the files tab closes from its ×, shown on the selected tab and the one under the mouse, from a
+- **The run's bar:** a column of icons down the run's left edge, 40 pixels wide, under the run
+  strip. Each switches the run to one of its four views, in this order:
+  - **Bench:** the run's tabs, its terminals, pages and files in tabs of their own. A workbench,
+    and in the southern Appalachians the level shelf on a mountainside.
+  - **Files:** every file, and the files open, as in [Files](#files).
+  - **Changes:** what the run changed, as in [Changes](#changes).
+  - **Pull request:** GitHub's page for the run's branch, as in [Pull requests](#pull-requests).
+
+  The one shown is filled, as the run shown is in the run strip. Ctrl+1 to Ctrl+4 show them, in
+  order, and each icon's tooltip has its name, what its mark means in words, and its keys. Each
+  run keeps the view it was on, across a restart too, and a new run opens on Changes. The bar
+  is always there with a run, in a narrow window too: with the agent filling the run no icon is
+  filled, and a click on one brings its view back. The overview has no bar, as it has no run.
+- **The bar's marks** are small and still, one at most on an icon: a dot on the Bench while the
+  agent works in one of its pages, in the accent; a dot on Files while a file in it has unsaved edits; on
+  Changes how many files changed, in the comparison chosen there; and on the pull request the
+  worst of its state: ✗ checks failed or changes asked for, ● checks running, ✓ passed, and a
+  purple ✓ once merged.
+- **Each view has one row on top,** as high as the agent's sidebar's, with the run's chip at its
+  end, so the branch and its stack stay in the same corner whichever view is shown. The rest of
+  the row is the view's own: the Bench's tabs, the file shown, or the pull request's state.
+- **The run's tabs** are on the Bench: terminals, browser pages, and files opened in
+  a tab of their own. Each closes from its ×, shown on the selected tab and the one under the mouse, from a
   middle click, or from its menu, which a right click opens. Any of them renames from a double
   click or its menu; Enter keeps the name, Esc drops it, and an empty name goes back to the
   tab's own title. The name is edited in a field within the tab's width, where a long name
@@ -113,7 +133,9 @@ checkpoints, and notes.
   the mouse along the row only, at the row's height, and the others slide aside, in about
   150 ms and easing out, as it passes their middles; let go, it settles into its place. A press
   that moves less than 4 pixels is a click. Ctrl+Alt+PageUp and Ctrl+Alt+PageDown move the
-  tab shown one place along the row, sliding as a drag's tabs do. The files tab stays first.
+  tab shown one place along the row, sliding as a drag's tabs do. Ctrl+Tab and Ctrl+Shift+Tab go
+  through them, wrapping around; from another view they show the Bench, on the tab it was on. The keys
+  that open a tab do from any view, and the Bench shows it; Ctrl+Shift+W closes one only on the Bench.
   Tabs that don't fit scroll sideways, each keeping its title (cut short past 220 pixels), and the one shown is scrolled into view; the "+" and the run's controls
   stay put. A thin scrollbar along the row's bottom, as in VS Code, shows while the mouse is
   over the tabs and some are out of sight, and its thumb drags; a tab dragged to an end scrolls
@@ -136,18 +158,18 @@ checkpoints, and notes.
     loaded, a file keeps its unsaved edits and undo, a scratchpad its text, and a shell its
     session, in the folder it's in, with no bar for being left behind. A file is still the same
     file, outside its new run's worktree. A page the run's agent may use is taken back, as it
-    was that agent the user let use it; one in the agent's profile keeps that profile. The files
-    tab and the agent itself don't move; a shell moves only to a run on its host or in its container; and a file isn't
+    was that agent the user let use it; one in the agent's profile keeps that profile. The other
+    run shows its Bench, whichever view it was on. The agent itself doesn't move; a shell moves only to a run on its host or in its container; and a file isn't
     offered a run that has it in a tab already. With no run to go to, the item isn't there.
 - **Every row of tabs works alike:** the workspace tabs, the run strip and the run's tabs all
   scroll sideways when they don't fit, by the wheel, a touchpad or the thin scrollbar's thumb;
-  keep the one shown in view; keep their fixed items in place (the overview's tab, the files
-  tab, the "+" and the run's controls); show a tab as the mouse goes down on it, the overview's
+  keep the one shown in view; keep their fixed items in place (the overview's tab, the "+" and
+  the run's controls); show a tab as the mouse goes down on it, the overview's
   tab too, and leave a press on a × to the ×; and move by dragging, as above. The order of
   workspaces, runs and tabs is kept across a restart.
-- **The agent sidebar** on the right of every tab, collapsible, and resized by dragging its
-  edge. Its ⇤ widens it to fill the run, the tabs hidden until its ⇥ or a tab's keys bring them
-  back. The agent is not one of the run's tabs: the sidebar has two of its own, the agent and
+- **The agent sidebar** on the right of every view, collapsible, and resized by dragging its
+  edge. Its ⇤ widens it to fill the run beside the bar, the view hidden until its ⇥, the bar or a
+  tab's keys bring it back. The agent is not one of the run's tabs: the sidebar has two of its own, the agent and
   [Commands](#commands).
 - **Run states are small, still dots,** as in Herdr: needs you, the only one that stands out;
   working; done, until you look; and idle. No spinner, and no failed state: an agent stops or
@@ -355,7 +377,7 @@ Themes:
 Shortcuts:
 
 - **Every keyboard shortcut,** listed by where it applies: everywhere, in a terminal, in a
-  page, in a file, and in the files tab's list, each with its name and its keys. They come from
+  page, in a file, and in the lists of Files and Changes, each with its name and its keys. They come from
   one table in the app, `crates/app/src/shortcuts.rs`, which every key handler reads, with
   macOS's own keys where they differ (Cmd+S saves there).
 - **Changing one:** a click on its keys, or Enter on its row, records the next key press as its
@@ -455,7 +477,7 @@ It opens a dialog of two pages. The agent can start one too, as in
    signs in itself, and whether to forward the host's SSH agent and share its `gh` sign-in. The answers
    start from the defaults in settings: sign-in shared, the SSH agent on, `gh` off.
 
-A new run opens on its files tab, with its agent and no shell; the "+" at the end of its tabs
+A new run opens on Changes, with its agent and no shell; the "+" at the end of its Bench's tabs
 opens a menu of a shell (Ctrl+Shift+T), a page ([Pages](#pages)) or a scratchpad (Ctrl+Shift+E).
 
 - **A scratchpad** is a tab of text in no file, titled "Untitled", then "Untitled 2", with the
@@ -558,7 +580,7 @@ auto-merge, from the run's chip panel, set the run to close, and walk away.
   "Didn't close when merged" and why in a few words, as "2 uncommitted changes" or "1 commit
   on feat/receipt isn't merged"; with one run, the branch menu says the same under its
   switch. No notice.
-- **On screen as it merges:** a bar over the run's tabs, as slim as the status bar, counts
+- **On screen as it merges:** a bar over the run's view, as slim as the status bar, counts
   down 10 s, "Merged. Closing in 10 s.", with Keep open, which unsets it, and Close now.
   Leaving the run before the end closes it then. A run not on screen closes at once.
 - **Once it's closed:** a notice on the status bar from the run, "Closed when merged:
@@ -785,7 +807,7 @@ Closing the app loses nothing, because the daemon keeps terminals and agents run
 machine or the daemon restarts, the app reopens everything as it was:
 
 - **Layout:** the workspaces, their runs and tabs (shells, and files by their path, with the
-  names given them), the files tab's open files, the one shown and its tree's mode, which tab
+  names given them), the files open in Files and the one shown, the view and which tab
   is shown, when each run was last looked at, the agent's pane (collapsed, sidebar or wide), the panes' sizes, and each
   browser tab's page, with where it was scrolled, its zoom and size and whether the agent may
   use it, the agent's pages among them. They are kept in a state file (`$XDG_STATE_HOME/ridgerunner/state.json`, or under
@@ -1164,7 +1186,7 @@ The agent is always beside the run, so it can see what is going on in it: when t
 How it's built:
 
 - **One relay for every tool:** the browser's call and answer become a tool call and its answer,
-  and the app answers the run's tools from what it draws: the run, its files tab and editors,
+  and the app answers the run's tools from what it draws: the run, its views and editors,
   and libghostty's terminals, as plain text through its formatter.
 - **A page's text** comes from Ladybird's console evaluation
   (`js_console_input`, answered by `on_received_js_console_result`), through two messages added
@@ -1178,10 +1200,10 @@ they could by Ctrl+clicking its path or address.
 - **A tool, `show`,** in `ridged mcp` beside the others, takes a path, from the run's
   worktree, full or from `~`, and a line and column if wanted; or a web page's address. The file
   opens where Ctrl+click on its path would open it, as in [Terminals](#terminals): the
-  worktree's in the files tab, any other in a file tab of its own, an HTML page outside the
+  worktree's in Files, any other in a file tab of its own on the Bench, an HTML page outside the
   worktree in a page tab.
 - **A web page opens as the user's,** in a page tab with their sign-ins, as if they had opened
-  it. The agent chose the address and the user's sign-ins are in the page, so it can't read the
+  it; a pull request of the run's stack opens in the pull request view. The agent chose the address and the user's sign-ins are in the page, so it can't read the
   page until they turn on "Let the agent use this page", nor one that led from it. A page the
   user opened stays readable to it, as in [The agent sees its run](#the-agent-sees-its-run), and
   so does a page of a file.
@@ -1329,14 +1351,15 @@ terminal does:
     text scrolls, the terminal's or a program's own, and fades once the row is out of sight.
     Moving the pointer away from it, or out of the terminal, fades it at once. Only a click says it, as branch names and versions
     look like paths too.
-  - **A file of the run's worktree** opens in the files tab, at the line and column given.
+  - **A file of the run's worktree** opens in Files, at the line and column given.
   - **Any other file** opens in a file tab of its own, as a full path. It's followed on disk as
     a worktree's files are, however it was opened.
   - **An image** opens as any file does, and shows as a picture in its file tab, on any host.
   - **A PDF** does too, as a document in the browser's viewer.
   - **An HTML page** outside the worktree opens in a page tab, for workspaces on this machine;
     on a remote host or in a container it opens as its source.
-  - **A web address** opens in a page tab of the run.
+  - **A web address** opens in a page tab of the run, or in the pull request view for a pull
+    request of its stack.
   - **A relative path** is from the folder the shell last reported (OSC 7); else from the
     folder of the program in front in the terminal, which `ridged` reads from `/proc` (on macOS,
     `proc_pidinfo`), as bash
@@ -1345,58 +1368,23 @@ terminal does:
 
 ## Files
 
-The files tab is the run's files: what changed, every file, and the files open. It was the
-changes view, and still opens on what changed.
+Files is the run's worktree: every file, and the files open.
 
-One toggle, three comparisons:
-
-| Mode | Compares | Use |
-|---|---|---|
-| Unstaged | Working tree against the index | What changed since I last staged |
-| Uncommitted | Working tree against `HEAD` | Everything not yet committed |
-| Branch | Working tree against the merge-base with the base branch | Everything this worktree has done; the default |
-
-- **Tree badges:** added, modified, deleted and renamed, for whichever mode is active.
-- **Deleted files:** shown as ghost entries so they are not invisible.
-- **Untracked files:** count as added.
-- **Changes and All files:** the tree's two modes, over it: the mode's changed files, or every
-  file with the changed ones badged. One tree, not a separate panel.
-- **Base branch:** detected from the remote's default branch, overridable per repository.
-- **Freshness:** the daemon watches what git doesn't ignore in the worktree, its git
-  directory, and the repository's branches, its own and the remote's, and pushes updates. The
-  branches are shared by every worktree: in a stack the branch below is often another run's,
-  and its commits move what Branch mode compares with.
-- **The tree lives in `ridged`:** it builds the tree and keeps it. The app gets the mode's
-  changed paths, with each folder's count, and a folder's children as it opens. Linux's whole
-  file list is 3.9 MB, too much to send on every refresh; a typical branch's changes are a couple
-  of kilobytes.
-- **One look is three git commands at once:** the mode's `git diff --name-status`, after
-  `git merge-base` in Branch mode; the untracked files; and the tracked files, for the tree.
-  `git diff --numstat` runs beside the first, for the lines added and removed.
-- **A tab of the run's, first among them:** the tree beside the shown file, with the files open
-  in a short list under the tree. The tree's header has Changes and All files, and under it are
-  the three modes, which decide what's changed in both, with what the mode has changed. Each
-  part's header folds it. The edges between the tree and the shown file, and between the tree
-  and the open files, are dragged to resize them. Up and Down go through the changed files; 1, 2
-  and 3 switch modes; C switches between Changes and All files.
-- **The shown file:** a modified or renamed one is its diff in Changes and the file itself in
-  All files, with its changed lines marked in the editor's gutter: added, changed, and where
-  lines went, in the badges' colors. "Diff" over it switches. A file unchanged or added is
-  always itself, an added one with every line marked added and no "Diff", and a deleted one
-  always its diff.
-- **Sticky lines,** as in VS Code: as a file scrolls, the first line of each scope the top is
-  inside (a function, a block, an element) stays pinned over it, up to five, outermost first,
-  from the editor's own fold ranges; a scope opened by a brace on a line of its own is pinned
-  by the line above it, which says what it is. When a scope's last line comes up, its pinned line rides
-  up ahead of it and slides away under the one over it, smoothly, as VS Code's do. A click on
-  one scrolls to it. A diff pins the line of the hunk the top is in, which carries git's
-  context: the function or heading it's in; the next hunk's line pushes it out.
+- **The tree** has every file, the changed ones badged as in [Changes](#changes), by the comparison
+  chosen there: added, modified and renamed. A deleted file is only in Changes.
+- **The shown file** is always itself, a changed one with its changed lines marked in the editor's
+  gutter: added, changed, and where lines went, in the badges' colors. "Diff" over a modified or
+  renamed one goes to Changes, on that file.
+- **Beside each other:** the tree is on the left, with the files open in a short list under it, and
+  the shown file on the right. Each part's header folds it. The edges between the tree and the shown file,
+  and between the tree and the open files, are dragged to resize them. Up and Down go through the
+  files the tree shows.
 - **The open files:** one click shows a file and puts it in the list in italics, until the next
   click replaces it; a double click, or an edit, keeps it, and a double click puts the cursor in
   it. A file closes from its × or a middle click. A right click on a file offers to keep it, to
-  close it, or to open it in a tab of its own, the one way a file gets a tab. There is no second
+  close it, or to open it in a tab of its own on the Bench, the one way a file of the worktree gets a tab. There is no second
   row of tabs for open files: the window has enough rows.
-- **A new file:** the "+" at the end of the tree's header, after Changes and All files, opens a
+- **A new file:** the "+" at the end of the tree's header opens a
   field at the top of the tree for a path from the worktree's root, with the shown file's folder
   written in and selected, so typing replaces it and → types after it. New file… in a folder's
   right-click menu, a file's (its folder) or the tree's empty space's (the root) opens the field
@@ -1406,14 +1394,54 @@ One toggle, three comparisons:
   file only where there's none, so one the tree hasn't listed is refused too. Enter makes the
   empty file on the workspace's host and opens it, kept, with the cursor in it; Esc drops the
   field.
+- **Sticky lines,** as in VS Code: as a file scrolls, the first line of each scope the top is
+  inside (a function, a block, an element) stays pinned over it, up to five, outermost first,
+  from the editor's own fold ranges; a scope opened by a brace on a line of its own is pinned
+  by the line above it, which says what it is. When a scope's last line comes up, its pinned line rides
+  up ahead of it and slides away under the one over it, smoothly, as VS Code's do. A click on
+  one scrolls to it. A diff pins the line of the hunk the top is in, which carries git's
+  context: the function or heading it's in; the next hunk's line pushes it out.
+- **The tree lives in `ridged`:** it builds the tree and keeps it. The app gets the mode's
+  changed paths, with each folder's count, and a folder's children as it opens. Linux's whole
+  file list is 3.9 MB, too much to send on every refresh; a typical branch's changes are a couple
+  of kilobytes.
 - **On the workspace's host,** even for a run in a container: the worktree is the same folder,
   and git on the host reaches it as quickly.
 
+## Changes
+
+Changes is what the run changed, as diffs. Nothing in it is kept open: a click shows a file's
+diff, and the next click another's.
+
+One toggle, three comparisons:
+
+| Mode | Compares | Use |
+|---|---|---|
+| Unstaged | Working tree against the index | What changed since I last staged |
+| Uncommitted | Working tree against `HEAD` | Everything not yet committed |
+| Branch | Working tree against the merge-base with the base branch | Everything this worktree has done; the default |
+
+- **The list** is a tree of the changed files, with the three modes over it and what the chosen one
+  has changed. Each file is badged: added, modified, deleted, struck through, or renamed. Up and
+  Down go through them; 1, 2 and 3 switch modes. Its width is the tree's in Files, dragged in either.
+- **The shown file** is its diff. An added one is itself, every line marked added, as its diff
+  would be all additions; a deleted one is all removals. "File" over a file that's there goes to Files,
+  on that file, to read or edit it.
+- **Untracked files:** count as added.
+- **Base branch:** detected from the remote's default branch, overridable per repository.
+- **Freshness:** the daemon watches what git doesn't ignore in the worktree, its git
+  directory, and the repository's branches, its own and the remote's, and pushes updates. The
+  branches are shared by every worktree: in a stack the branch below is often another run's,
+  and its commits move what Branch mode compares with.
+- **One look is three git commands at once:** the mode's `git diff --name-status`, after
+  `git merge-base` in Branch mode; the untracked files; and the tracked files, for the tree.
+  `git diff --numstat` runs beside the first, for the lines added and removed.
+
 ## Pages
 
-A page tab is a browser page of the run's: the pull request, a page the app or the agent
-opened, or one typed in. Each has a bar over it, after VS Code's integrated browser, kept to
-what checking a page needs. Markdown rendered through Ladybird has no bar.
+A page tab is a browser page of the run's: a page the app or the agent opened, or one typed in.
+The pull request has a view of its own, without this bar: see [Pull requests](#pull-requests). A page
+tab has a bar over it, after VS Code's integrated browser, kept to what checking a page needs. Markdown rendered through Ladybird has no bar.
 
 ```
  ←  →  ⟳  │ ▣ http://localhost:5173/dashboard          │ 390 × 844   ▭▯  🤖  ⋯
@@ -1487,7 +1515,7 @@ what checking a page needs. Markdown rendered through Ladybird has no bar.
   address of its own to open, as one a script makes or a form's answer, has no button: the bar
   says to open the page in your browser. An agent's page has the same bar, and the browser
   tools' answers tell the agent.
-- **A new page:** the "+" at the end of the run's tabs opens a menu, Shell (Ctrl+Shift+T) or
+- **A new page:** the "+" at the end of the Bench's tabs opens a menu, Shell (Ctrl+Shift+T) or
   Page (Ctrl+Shift+B), which opens a blank page tab with its address field ready.
 - **Kept with the layout:** each page tab's address, where it was scrolled, its zoom, its
   forced size, whether the agent may use it and whether it's muted, and for a page in the
@@ -1623,21 +1651,34 @@ through Entra, which sends the pane back to the strip once per site session.
 The aim is to review a run's pushed code as GitHub shows it: the diff, review comments,
 checks and, for a stack, its place in the stack.
 
-- **GitHub's page, not a copy of it:** the pull request opens in a browser tab. Review threads,
+- **GitHub's page, not a copy of it:** the pull request view is GitHub's page for the run's branch. Review threads,
   suggestions and stack controls are GitHub's, so they stay current without work here.
-- **One page per tab:** a browser tab is one of the run's tabs, beside its terminals and files.
-  Following a link stays in that tab; a link that asks for a new window, or is clicked with the
-  middle button or with Ctrl held, opens another tab in the run.
+- **One row over it, and no address bar,** as the view has one place to be:
+  - **On the pull request,** its state: how many checks failed, with the first one's name, and Fix CI; the
+    unresolved comments, whose button opens Address review comments; or that checks are running or
+    passed, with the review's state. Both buttons open the command's options in
+    [Commands](#commands), and start nothing by themselves.
+  - **Anywhere else,** "‹ Return to #42" in its place, with the page's title and site, whose
+    tooltip is the full address. The pull request's own tabs (Commits, Checks, Files changed) aren't
+    elsewhere; another pull request is, one of the stack's too, as the run stays on its branch.
+  - **At its end,** reload and a ⋯ menu with the rest of a page tab's bar: back, forward, find, page size, "Let the
+    agent use this page", copy the address, and open in the system's browser. The keys for them
+    work as in any page.
+- **With no pull request** for the branch, the view says so, over the ridges.
+- **Links:** following one stays in the view; a link that asks for a new window, or is clicked with the
+  middle button or with Ctrl held, opens a page tab on the Bench, with its bar.
+- **What opens there:** any pull request of the run's stack, from the chip's panel, a terminal's
+  Ctrl+click or the agent's `show`. Any other is a page tab.
 - **What the app adds:** it finds the pull request for the run's branch, shows its review
   and check state on the run, and opens it with one action. It looks when the run is shown, at
   most once a minute, through `gh pr view` on the run's host, and at once when the folder's
   branch changes, as after a checkout, which moves `HEAD`, or when the run's chip opens its
   panel, unless a look is already waiting for its answer; one branch's pull request isn't
-  shown on another. The run's chip, at the end of its tab row, shows the number, draft,
+  shown on another. The run's chip, at the end of each view's top row, shows the number, draft,
   merged or closed, the review decision, the checks: ✓ all passed, ✗ how many failed, ●
-  how many are still running, and "auto-merge" while GitHub's auto-merge is on. A pull request's number in the chip's panel opens its page in a
-  tab, or shows the tab it is already in.
-- **Right base for local changes:** the files tab's Branch mode compares against the pull
+  how many are still running, and "auto-merge" while GitHub's auto-merge is on. A pull request's number in the chip's panel opens it in the
+  pull request view.
+- **Right base for local changes:** Changes' Branch mode compares against the pull
   request's base, which in a stack is the branch below, not the trunk; before there is a pull
   request, against the branch below in its stack. Of the base's local branch and the
   remote's, it compares from the nearer merge-base: the branch below is often ahead of what
@@ -1648,7 +1689,7 @@ checks and, for a stack, its place in the stack.
   GitHub's auto-merge, and Merge now when it asks, as in
   [Closing a run once it's merged](#closing-a-run-once-its-merged).
 - **Sign-in:** the pull request is looked up through `gh`, so the app stores no tokens. The
-  browser tab keeps its own GitHub session.
+  browser keeps its own GitHub session.
 
 ### Stacks
 
@@ -1657,7 +1698,7 @@ them and GitHub's stacked pull requests show them: a "1/2" on the page, and a li
 top branch down to the trunk.
 
 - **One run per stack:** the run's worktree walks the stack, checking out the branch above or
-  below in place, rather than a run for each branch. Its files tab, Branch mode's base and
+  below in place, rather than a run for each branch. Its files, Branch mode's base and
   pull request follow the branch checked out, as they already do after a checkout.
 - **Moving and a new branch, from the app or the agent:** in the chip's panel, a click on a
   branch moves the run there (`gh stack checkout <branch>`), and Add to stack makes a branch
@@ -1679,9 +1720,9 @@ top branch down to the trunk.
   Neither runs for a branch `gh stack` already tracks, as a stack's trunk among others,
   nor for one named by digits alone, which it reads as a number: both would move the
   worktree to another branch.
-- **One chip for where the run is,** at the end of its tab row: the branch, its place in the
+- **One chip for where the run is,** at the end of each view's top row: the branch, its place in the
   stack counted from the bottom as GitHub counts it ("2/3"), and its pull request, with an
-  amber ⚠ when the branch needs a rebase or gh has a problem. The tab row holds only the
+  amber ⚠ when the branch needs a rebase or gh has a problem. The Bench's row holds only the
   tabs, the chip and the run's ⋯ menu.
 - **The chip's panel,** drawn after GitHub's stack panel: the stack's branches from the top
   down to the trunk, each with its pull request's title, number and checks, and the run's
@@ -1693,8 +1734,8 @@ top branch down to the trunk.
   [Closing a run once it's merged](#closing-a-run-once-its-merged).
 - **The run's actions in a ⋯ menu** at the end of the row, New run and Close run, in place of
   the "+ run" and "close run" there with one run.
-- **The pull request tab follows the run:** when the run's branch changes, up or down the
-  stack or a new branch, from the app or the agent, its open pull request tab goes to the new
+- **The pull request view follows the run:** when the run's branch changes, up or down the
+  stack or a new branch, from the app or the agent, the view goes to the new
   branch's pull request.
 - **The page doesn't move the run:** going to another pull request of the stack on GitHub's
   page, from its stack menu or Shift+J and Shift+K, only changes the page. The run stays on
@@ -1733,7 +1774,7 @@ says when they're missing, rather than leaving the chip's parts out without a wo
 ### The run follows its agent
 
 A run points at the worktree its agent is working in. When the agent moves into the worktree
-of another of the run's own branches, the run moves with it: its files tab, its watch and its
+of another of the run's own branches, the run moves with it: its files, its watch and its
 pull request. Its open files stay behind, as they were the other worktree's. That's for one agent working in one worktree; subagents and edits across
 many worktrees don't move it.
 
@@ -1768,8 +1809,8 @@ many worktrees don't move it.
   agent back there.
 - **Back where it began when its worktree goes:** when the worktree the run has moved to is
   removed, by its agent or by closing another run, the run goes back to the worktree it began
-  in, with its files tab, watch and pull request, rather than pointing at a folder that's
-  gone. `ridged` says so when a folder the files tab watches is removed, or isn't there when
+  in, with its files, watch and pull request, rather than pointing at a folder that's
+  gone. `ridged` says so when a folder the run watches is removed, or isn't there when
   the watch is asked for, as after a restart. A run that began in the worktree removed is left
   as it is; one with unsaved edits stays, as when its agent moves, and a notice says so.
 - **Kept with the layout,** so a restart reopens the run on the worktree it had moved to.
@@ -1799,9 +1840,9 @@ many worktrees don't move it.
 
 Editing is required for 1.0. The viewer came first and editing is layered on it.
 
-- **A file opens in the files tab,** in its list of open files, or in a tab of its own when
+- **A file opens in Files,** in its list of open files, or in a tab of its own when
   asked, with highlighting and line numbers and no wrapping. A file with unsaved edits has a dot
-  after its name, and so does the files tab while one of its files has. Ctrl+S saves
+  after its name, and the icon of Files has one while one of its files has. Ctrl+S saves
   (Cmd+S on macOS); Ctrl+Shift+Enter and Ctrl+Alt+Enter are the find bar's replace and
   replace all. A file that isn't UTF-8 opens to view only, as saving it would change its bytes.
 - **Save As:** Ctrl+Shift+S (Cmd+Shift+S on macOS) in a file, or "Save as…" in a file tab's
@@ -1812,9 +1853,9 @@ Editing is required for 1.0. The viewer came first and editing is layered on it.
   folder clicked goes in, and the folder's files show dimmed, so a clash shows; a click on one
   takes its name. A name may hold folders, made if they aren't there, or be a full path. A name
   that's there turns Save into Replace, with a note saying so, and Replace writes over it as a
-  save does, keeping its permissions. The file's tab, or its place in the files tab, becomes the
-  new file, its unsaved edits and undo with it, and the old file stays as last saved; one in the
-  files tab saved outside the worktree moves to a tab of its own.
+  save does, keeping its permissions. The file's tab, or its place in Files, becomes the
+  new file, its unsaved edits and undo with it, and the old file stays as last saved; one in
+  Files saved outside the worktree moves to a tab of its own.
 - **Markdown:** a `.md` file opens rendered, as a page in the browser, with "Source" to see and
   edit its text. The page shows the buffer, unsaved edits included, and takes each change in
   place, so it keeps its scroll position.
@@ -1824,7 +1865,7 @@ Editing is required for 1.0. The viewer came first and editing is layered on it.
   - **Untrusted:** raw HTML is cleaned to an allowlist by ammonia, as GitHub does, and the page's
     content security policy runs only the app's scripts. The page shares the profile that holds
     the GitHub sign-in.
-  - **Links:** a `#` link scrolls the page; a link to a file in the run opens it in the files tab; a web
+  - **Links:** a `#` link scrolls the page; a link to a file in the run opens it in Files; a web
     link opens a page tab in the run.
   - **Images:** relative ones show for workspaces on this machine. On a remote host or in a
     container only web images show, until the page can fetch through `ridged`.
@@ -2207,6 +2248,7 @@ code or a passkey: see [the third spike](#the-third-spike).
 | Project and crate | `ridgerunner` |
 | App command | `ridge` |
 | Daemon | `ridged` |
+| The view of a run's tabs | Bench |
 
 The existing `ridge` crate on crates.io does not get in the way: it is a parked placeholder with
 one 908-byte version from January 2021, a library only, with no command and no repository.
@@ -2239,7 +2281,7 @@ one 908-byte version from January 2021, a library only, with no command and no r
   so a new build starts without the old one's terminals, and the old server keeps running.
 - Whether `ridged` survives the SSH session on a host with logind's `KillUserProcesses=yes`, and
   if not, whether `systemd-run --user` or lingering is the way round it.
-- How long the files tab should wait after the watcher's events before looking again, so it
+- How long Files and Changes should wait after the watcher's events before looking again, so it
   keeps up with an agent writing many files without looking again for each one.
 - How `gh stack`'s file marks a branch once its pull request is merged and synced, and whether
   the place in the stack should then leave it out, as GitHub's "1/2" may. A merged branch
@@ -2517,6 +2559,11 @@ one 908-byte version from January 2021, a library only, with no command and no r
 | 2026-12-28 | Proposed, the details of the agent's pages: a hidden one has a number as tabs do, is 1280 × 800, is listed by `run`, and closes after 30 minutes unused; `open` loads an address the agent has open again rather than opening another; `close_tab` closes only what the agent opened and still may use; the other tools need `tab`, as there's no one page to mean; a page opened by a page has its profile; and a tab in the agent's profile can move to another run, its toggle off |
 | 2026-12-28 | Showing the user something is one tool, `show`, for a file or a web page, in place of `open_file`: the page opens in a tab of the user's, with their sign-ins, as the run's shown tab. The user's decision |
 | 2026-12-28 | The agent can't read a web page it showed the user until they hand it over: it picks the address, and the page has their sign-ins. The user's decision; that pages led to from it are the same, and that `show` takes only `http` and `https` addresses, is the implementation's |
+| 2026-12-28 | A run has a vertical bar of icons for four views: its tabs, Files, Changes and its pull request, in place of one row of tabs with the files tab first. The user's request |
+| 2026-12-28 | From mockups, the user's picks: the bar down the run's left edge, the tabs first, then Files, Changes and the pull request, over the files first, today's row turned on its side, and the bar beside the agent; the tabs' view named Bench, over Tabs, Workshop, Camp, Porch and Desk, as "workspace" is taken; a count on Changes and ✓ ✗ ● on the pull request, over dots alone; the icon shown filled, over an accent line at its edge; 40 pixels wide and never hidden; the chip at the end of every view's row, over the pull request's alone; and a new run opening on Changes |
+| 2026-12-28 | Files and Changes are views of their own: Files has every file, always as itself, and the files open; Changes has the diffs and the three modes, which decide the badges in both. Reverses: one files tab whose tree shows Changes or All files, with the modes shown in both, of 2026-12-19. Follows from the user's request |
+| 2026-12-28 | The pull request is a view, not a tab: GitHub's page with no address bar, and a button back to the pull request once the page is elsewhere. The user's request. One row over it says what's failing and starts Fix CI, their pick from mockups over a panel beside the page and a summary with the page a click away. Reverses: the pull request in one of the run's page tabs. It's still GitHub's own page, with no review threads of the app's |
+| 2026-12-28 | Proposed, the details of the views: Ctrl+1 to Ctrl+4 show them; Ctrl+Tab goes through the Bench's tabs only, and Ctrl+Shift+W does nothing elsewhere; "Diff" and "File" cross between Files and Changes; reload and a ⋯ menu stay in the pull request's row; and any pull request of the run's stack opens in the view. Some terminals send Ctrl+3 as Esc and Ctrl+4 as quit, which a program would no longer get |
 
 ## References
 
