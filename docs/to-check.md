@@ -386,7 +386,7 @@ agent has called it.
 A test pressed Tab and Shift+Tab in a terminal under the editor's root; the real keys, the new
 run and pages weren't tried.
 
-- [ ] **A new run** opens with no shell tab on its Bench; "+" and Ctrl+Shift+T open one.
+- [ ] **A new run** opens on Changes, with no shell tab on its Bench; "+" and Ctrl+Shift+T open one.
 - [ ] **Tab completes** in a shell and in the agent, and Shift+Tab reaches programs that use it
       (Claude Code's mode switch).
 - [ ] **Tab and Shift+Tab in a page** move between its fields, not out of the page.
@@ -474,36 +474,34 @@ A test checked the wrapping; the keys themselves are untried.
       still change runs, and the program doesn't get them.
 - [ ] **With one run,** and **in the overview,** they do nothing.
 
-## Files
+## Files and Changes
 
-Built and type-checked, with tests for the gutter's marks and the state file; nothing of it was
-seen or clicked.
+Built and type-checked, with tests for the gutter's marks and the state file. Split into two views
+on 2026-12-28, when both, "Diff" and "File" between them, an edit in Changes, the menus and
+the new file's field were tried in the dev build on Linux, on a display of its own.
 
-- [ ] **Files has "Changes | All files"** over the tree and the open files
-      under it; both headers fold their part.
 - [ ] **One click** shows a file and puts it in the open list in italics; the next click
       replaces it; a double click keeps it and puts the cursor in its editor.
 - [ ] **An edit** keeps a previewed file, and its dot shows in the list, over the file and on
       the icon of Files in the run's bar.
-- [ ] **A modified file** is its diff in Changes and itself in All files, with its changed lines
-      marked in the gutter: green added, yellow changed, red where lines went. "Diff" switches.
-- [x] **An added file,** a new untracked one or one added on the branch, is itself in the
-      editor in Changes as in All files, with syntax highlighting, every line marked green in
-      the gutter, and no "Diff" over it; it edits and saves as any file. The first changed file
-      shown when the tab opens, if it's an added one, is the file too.
+- [x] **A modified file** is its diff in Changes and itself in Files, with its changed lines
+      marked in the gutter: green added, yellow changed, red where lines went. "Diff" and "File"
+      go between the two, on that file.
+- [x] **An added file** is itself in Changes too, every line marked green in the gutter. An
+      edit there opens it in Files, kept, with the dot on the icon of Files.
+- [ ] **A renamed file** has its old name in the list, its diff in Changes, and "Diff" in Files.
 - [ ] **The marks keep up** when an agent edits the file while it's shown.
 - [ ] **Closing** from the ×, a middle click or the right-click menu; a file with unsaved edits
       asks first, and closing its run names it.
 - [ ] **"Open in a tab"** in the right-click menu opens the file in a tab of its own.
 - [ ] **A link** to a file in rendered markdown opens it in Files.
-- [ ] **Keys in the editor** don't reach the tree: typing c, j, k or 1 to 3 in a file edits it.
-- [ ] **After a restart** the open files, the one shown and the tree's mode come back; the file
+- [ ] **Keys in the editor** don't reach the tree: typing j, k or 1 to 3 in a file edits it.
+- [ ] **After a restart** the view, the open files and the file shown in each view come back; the file
       tabs you had before stay tabs.
-- [ ] **Changes | All files** switches the tree without folding it, and the folders opened in
-      All files are open again after switching back and forth.
-- [ ] **The modes** are under the Files header, with the count, lines and base under them, and
-      no bar over the whole tab; in All files they change the badges and the gutter marks.
-- [ ] **No flashing** while an agent works: the tree, in either mode, keeps its rows while it
+- [ ] **The modes** in Changes change the badges and the gutter marks in Files too; 1, 2 and 3
+      do nothing in Files.
+- [ ] **↑ and ↓** go through every file the tree shows in Files, and the changed ones in Changes.
+- [ ] **No flashing** while an agent works: the tree, in Files and in Changes, keeps its rows while it
       updates, and changing modes keeps the last mode's files until the new ones are in.
 - [ ] **The edges drag:** between the tree and the shown file, and over the Open header,
       with the resize cursor and the accent on hover; a click on an edge doesn't fold or select
@@ -682,9 +680,9 @@ worktree and back, also across a restart. The rest needs clicks, GitHub or a rea
 - [ ] **A new shell is kept through a crash:** open a shell, wait a second, `kill -9` the app;
       after reopening, the shell's tab is there with its output, and the next new shell is
       a fresh one.
-- [ ] **Files through a crash:** show a file from the tree, edit it so it's kept, open
-      All files, then `kill -9` the app a second later; after reopening, the file is in the
-      open list with its edits, and the tree shows every file.
+- [ ] **Files through a crash:** show a file from the tree, edit it so it's kept,
+      then `kill -9` the app a second later; after reopening, the run is on Files, and the file
+      is in the open list with its edits.
 - [ ] **A logout:** make a change (a tab chosen, a shell closed), wait a second and log out;
       after logging in again, the change is there.
 - [ ] **A state file that doesn't read:** with the app closed, break `state.json` (a stray
@@ -1566,13 +1564,13 @@ the link to `ridged` broken and back. Nothing was tried on an SSH host, in a con
 
 ## The run's bar
 
-Unit tests cover which mark an icon shows, and dragging tabs to the front of the Bench.
+Unit tests cover dragging tabs to the front of the Bench.
 
-- [ ] **Ctrl+1 and Ctrl+2** show the Bench and Files from a terminal, a page, an editor and the
+- [ ] **Ctrl+1 to Ctrl+3** show the Bench, Files and Changes from a terminal, a page, an editor and the
       agent, and the view shown has the keys.
-- [ ] **On macOS,** Ctrl+1 and Ctrl+2 do too: the system may have them for switching desktops.
-- [ ] **A program that reads Ctrl+1 or Ctrl+2** in a terminal no longer gets them; other keys for
-      the views in Settings, Shortcuts give them back.
+- [ ] **On macOS,** they do too: the system may have them for switching desktops.
+- [ ] **A program that reads Ctrl+1 to Ctrl+3** in a terminal, Ctrl+3 being Esc in some, no longer
+      gets them; other keys for the views in Settings, Shortcuts give them back.
 - [ ] **The dot on the Bench** shows while the agent works in one of its pages, and goes when it
       stops, whichever view is shown. It needs a real agent.
 - [ ] **The marks are quiet enough** to leave alone for a day, and still seen when wanted.

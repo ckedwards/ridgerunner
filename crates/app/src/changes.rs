@@ -1,9 +1,9 @@
-//! A run's files: the three modes, the tree with each mode's changes on
-//! it, or every file, as the sixth spike settled, and under it the files
-//! open. The file shown is its diff, or the file itself in the editor with
-//! its changed lines marked in the gutter. The tree lives in `ridged`; this
-//! asks for a mode's changed paths, and for a folder's entries as it opens
-//! when every file is shown.
+//! A run's Files and Changes: every file, with the files open under it, the
+//! one shown always itself in the editor with its changed lines marked in the
+//! gutter; and what changed in one of the three modes, as diffs. They're two
+//! sides of one view, as they share the worktree's watch, the mode and its
+//! changes, and the editors. The tree lives in `ridged`; this asks for a
+//! mode's changed paths, and for a folder's entries as it opens in Files.
 
 use crate::clipped::{self, Clipped};
 use crate::file::{FileView, PageEngine, ShownAs, Spot};
@@ -27,66 +27,84 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 
 const ROW: f32 = 22.;
 const LINE: f32 = 19.;
-/// A section's header, and the shown file's, beside it.
+/// A section's header.
 const HEADER: f32 = 30.;
-/// The tree's width until dragged: a share of the tab, kept between these.
+/// The tree's width until dragged: a share of the view, kept between these.
 const TREE_SHARE: f32 = 0.34;
 const TREE_MIN: f32 = 220.;
 const TREE_MAX: f32 = 320.;
 /// The least the shown file is left when the tree is dragged wider.
 const PANE_MIN: f32 = 240.;
 
+/// Which side of the view is shown.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Side {
+    Files,
+    Changes,
+}
+
 pub struct ChangesView {
     host: Entity<Host>,
     /// The checkout or worktree, on the host.
     path: String,
+    /// The side shown, or last shown.
+    side: Side,
     mode: Mode,
     /// The mode `set` is from: until a look in a new mode is back, the last
     /// mode's set stays on screen.
     set_mode: Mode,
     /// The pull request's base, which Branch mode compares with when known.
     base: Option<String>,
-    /// The tree has the mode's changed files only, rather than every file.
-    changed_only: bool,
     set: Option<Result<ChangeSet, String>>,
-    /// With every file shown: each opened folder's entries, by its path.
-    children: HashMap<String, Vec<TreeEntry>>,
-    /// Folders opened with every file shown, where they start closed.
-    opened: HashSet<String>,
-    /// Folders closed with changed files only, where they start open.
-    closed: HashSet<String>,
-    rows: Vec<Row>,
-    selected: Option<String>,
-    diff: Option<Result<Vec<DiffLine>, String>>,
-    pub focus: FocusHandle,
-    tree_scroll: UniformListScrollHandle,
-    open_scroll: ScrollHandle,
-    diff_scroll: UniformListScrollHandle,
     /// A look is under way; `again` asks for another after it, as the
     /// worktree changed meanwhile.
     looking: bool,
     again: bool,
-    /// The files open, in the order opened.
-    open: Vec<Opened>,
-    /// The shown changed file as its diff (true) or itself, where it was
-    /// switched from what the tree's mode shows.
-    as_diff: Option<bool>,
-    open_folded: bool,
-    tree_folded: bool,
+    /// What a side shows is from before the last look: asked for again once
+    /// it's shown, so the one out of sight costs nothing.
+    files_stale: bool,
+    changes_stale: bool,
+    pub focus: FocusHandle,
     /// A file's or a folder's menu, from a right click, and where.
     menu: Option<(Menu, Point<Pixels>)>,
+
+    /// Files: each opened folder's entries, by its path.
+    children: HashMap<String, Vec<TreeEntry>>,
+    /// Folders opened in Files, where they start closed.
+    opened: HashSet<String>,
+    rows: Vec<Row>,
+    /// The file shown in Files, and its diff, for the gutter's marks.
+    file: Option<String>,
+    file_diff: Option<Result<Vec<DiffLine>, String>>,
+    tree_scroll: UniformListScrollHandle,
+    open_scroll: ScrollHandle,
+    /// The files open, in the order opened.
+    open: Vec<Opened>,
+    open_folded: bool,
+    tree_folded: bool,
     /// A new file being named, in the tree.
     naming: Option<Naming>,
     /// Focus the shown file's editor once it is made.
     focus_file: bool,
-    /// A file was shown: the first changed one is shown only until then, so
-    /// closing every file leaves none shown.
+    /// Where in a file to go once its editor is made.
+    go_to: Option<(String, Spot)>,
+
+    /// Folders closed in Changes, where they start open.
+    closed: HashSet<String>,
+    changed_rows: Vec<Row>,
+    /// The file shown in Changes, and its diff.
+    change: Option<String>,
+    diff: Option<Result<Vec<DiffLine>, String>>,
+    list_scroll: UniformListScrollHandle,
+    diff_scroll: UniformListScrollHandle,
+    /// The added file shown in Changes, as itself, when it isn't open in
+    /// Files: an edit opens it there.
+    added: Option<Opened>,
+    /// A file was shown in Changes: the first is shown only until then.
     picked: bool,
     /// The file shown is the first changed one, shown for the user rather
     /// than by them: a new base picks again.
     first_shown: bool,
-    /// Where in a file to go once its editor is made.
-    go_to: Option<(String, Spot)>,
 }
 
 /// What Files asks of the window, by a file's path in the worktree.
@@ -95,6 +113,8 @@ pub enum FilesEvent {
     OpenInTab(String),
     /// Close the open file, whose unsaved edits would go, once agreed to.
     AskClose(String),
+    /// Show the other side: the file is shown there.
+    Show(Side),
 }
 
 impl gpui::EventEmitter<FilesEvent> for ChangesView {}
@@ -154,98 +174,156 @@ struct Row {
     changed: u32,
 }
 
+impl Opened {
+    fn new(path: String, preview: bool) -> Self {
+        Self {
+            path,
+            view: None,
+            preview,
+            _edits: None,
+        }
+    }
+}
+
 impl ChangesView {
     pub fn new(host: Entity<Host>, path: String, cx: &mut Context<Self>) -> Self {
         Host::watch(&host, path.clone(), cx, |v, cx| v.look(cx));
         let mut this = Self {
             host,
             path,
+            side: Side::Changes,
             mode: Mode::Branch,
             set_mode: Mode::Branch,
             base: None,
-            changed_only: true,
             set: None,
-            children: HashMap::new(),
-            opened: HashSet::new(),
-            closed: HashSet::new(),
-            rows: Vec::new(),
-            selected: None,
-            diff: None,
-            focus: cx.focus_handle(),
-            tree_scroll: UniformListScrollHandle::new(),
-            open_scroll: ScrollHandle::new(),
-            diff_scroll: UniformListScrollHandle::new(),
             looking: false,
             again: false,
+            files_stale: true,
+            changes_stale: true,
+            focus: cx.focus_handle(),
+            menu: None,
+            children: HashMap::new(),
+            opened: HashSet::new(),
+            rows: Vec::new(),
+            file: None,
+            file_diff: None,
+            tree_scroll: UniformListScrollHandle::new(),
+            open_scroll: ScrollHandle::new(),
             open: Vec::new(),
-            as_diff: None,
             open_folded: false,
             tree_folded: false,
-            menu: None,
             naming: None,
             focus_file: false,
+            go_to: None,
+            closed: HashSet::new(),
+            changed_rows: Vec::new(),
+            change: None,
+            diff: None,
+            list_scroll: UniformListScrollHandle::new(),
+            diff_scroll: UniformListScrollHandle::new(),
+            added: None,
             picked: false,
             first_shown: false,
-            go_to: None,
         };
         this.look(cx);
         this
     }
 
-    /// The files open, the one shown and whether every file is in the tree:
+    /// The files open, the one of them shown, and the one shown in Changes:
     /// for the state file.
-    pub fn saved(&self) -> (Vec<String>, Option<String>, bool) {
+    pub fn saved(&self) -> (Vec<String>, Option<String>, Option<String>) {
         let open = (self.open.iter())
             .filter(|o| !o.preview)
             .map(|o| o.path.clone())
             .collect();
-        (open, self.selected.clone(), !self.changed_only)
+        // One shown for the user is picked again.
+        let change = self.change.clone().filter(|_| !self.first_shown);
+        (open, self.file.clone(), change)
     }
 
-    /// As it was saved: the files open, the one shown, and the tree's mode.
+    /// As it was saved: the files open, and the one shown on each side.
     pub fn restore(
         &mut self,
         open: Vec<String>,
-        shown: Option<String>,
-        all_files: bool,
+        file: Option<String>,
+        change: Option<String>,
         cx: &mut Context<Self>,
     ) {
-        self.changed_only = !all_files;
-        self.open = (open.into_iter())
-            .map(|path| Opened {
-                path,
-                view: None,
-                preview: false,
-                _edits: None,
-            })
-            .collect();
-        if let Some(file) = shown {
+        self.open = open.into_iter().map(|p| Opened::new(p, false)).collect();
+        if let Some(file) = file {
             self.show_file(file, false, cx);
+        }
+        if let Some(change) = change {
+            self.show_change(change, cx);
         }
     }
 
-    /// Opens a file and shows it, kept in the open list, at a line and
-    /// column if given: a link followed, or a file its agent opens.
+    /// Which side is on screen, or would be with its run shown: what it
+    /// shows is asked for again if the worktree was looked at since.
+    pub fn show_side(&mut self, side: Side, cx: &mut Context<Self>) {
+        if self.side != side {
+            self.side = side;
+            self.menu = None;
+            self.refresh_side(cx);
+        }
+    }
+
+    /// Asks for what the side shown shows, if it's from before the last
+    /// look.
+    fn refresh_side(&mut self, cx: &mut Context<Self>) {
+        // Before the first look there's no tree to ask for.
+        if self.set.is_none() {
+            return;
+        }
+        match self.side {
+            Side::Files if std::mem::take(&mut self.files_stale) => {
+                // The folders shown stay on screen as they were until
+                // they're back, so the tree doesn't blank. The rest are
+                // asked for when opened.
+                let shown = self.shown_folders();
+                self.children.retain(|folder, _| shown.contains(folder));
+                for folder in shown {
+                    self.fetch_children(folder, cx);
+                }
+                if let Some(file) = self.file.clone() {
+                    self.fetch_diff(Side::Files, file, cx);
+                }
+            }
+            Side::Changes if std::mem::take(&mut self.changes_stale) => match self.change.clone() {
+                Some(file) => self.fetch_diff(Side::Changes, file, cx),
+                None if !self.picked => self.show_first(cx),
+                None => {}
+            },
+            _ => {}
+        }
+    }
+
+    /// Opens a file in Files and shows it, kept in the open list, at a line
+    /// and column if given: a link followed, or a file its agent opens.
     pub fn open_file(&mut self, file: String, at: Option<Spot>, cx: &mut Context<Self>) {
         self.show_file(file.clone(), true, cx);
-        self.as_diff = Some(false);
         let Some(spot) = at else { return };
-        let view = (self.open.iter().find(|o| o.path == file)).and_then(|o| o.view.clone());
-        match view {
+        match self.held(&file).and_then(|o| o.view.clone()) {
             Some(view) => view.update(cx, |v, cx| v.go_to(spot, cx)),
             None => self.go_to = Some((file, spot)),
         }
     }
 
-    /// What an open file is shown as, when not as its diff.
+    /// A file with an editor here: open in Files, or the added one shown in
+    /// Changes.
+    fn held(&self, file: &str) -> Option<&Opened> {
+        self.open.iter().chain(&self.added).find(|o| o.path == file)
+    }
+
+    /// What an open file is shown as.
     pub fn shown_as(&self, file: &str, cx: &App) -> ShownAs {
-        let view = (self.open.iter().find(|o| o.path == file)).and_then(|o| o.view.as_ref());
+        let view = self.held(file).and_then(|o| o.view.as_ref());
         view.map_or_else(|| ShownAs::at_first(file), |v| v.read(cx).shown_as())
     }
 
-    /// The open files' editors, made so far.
+    /// The files' editors, made so far.
     pub fn file_views(&self) -> impl Iterator<Item = &Entity<FileView>> {
-        self.open.iter().filter_map(|o| o.view.as_ref())
+        (self.open.iter().chain(&self.added)).filter_map(|o| o.view.as_ref())
     }
 
     /// The open files, by their paths in the worktree.
@@ -261,45 +339,55 @@ impl ChangesView {
             .collect()
     }
 
-    /// Drops the rendered pages of the open files not on screen; `shown` is
-    /// whether the tab is.
+    /// Drops the rendered pages of the files not on screen; `shown` is
+    /// whether the view is.
     pub fn discard_pages(&mut self, shown: bool, cx: &mut App) {
-        let on = (shown && self.shows_file())
-            .then(|| self.selected.clone())
-            .flatten();
-        for o in &self.open {
-            if let Some(v) = o.view.as_ref().filter(|_| on.as_ref() != Some(&o.path)) {
+        let on = match (shown, self.side) {
+            (false, _) => None,
+            (true, Side::Files) => self.file.as_ref(),
+            (true, Side::Changes) => self.change.as_ref(),
+        };
+        for o in self.open.iter().chain(&self.added) {
+            if let Some(v) = o.view.as_ref().filter(|_| on != Some(&o.path)) {
                 v.update(cx, |v, cx| v.discard_page(cx));
             }
         }
     }
 
-    /// Shows `file`, and puts it in the open list: kept, or as the file
-    /// previewed, which the next one shown replaces. A deleted file has
-    /// nothing to open.
+    /// Shows `file` in Files, and puts it in the open list: kept, or as the
+    /// file previewed, which the next one shown replaces.
     fn show_file(&mut self, file: String, keep: bool, cx: &mut Context<Self>) {
-        if !matches!(self.change_of(&file), Some(Change::Deleted)) {
-            match self.open.iter().position(|o| o.path == file) {
-                Some(i) => self.open[i].preview &= !keep,
-                None => {
-                    let entry = Opened {
-                        path: file.clone(),
-                        view: None,
-                        preview: !keep,
-                        _edits: None,
-                    };
-                    // A preview with edits kept from before a quit stays.
-                    let preview =
-                        (self.open.iter()).position(|o| o.preview && !self.opened_dirty(o, cx));
-                    match preview {
-                        Some(i) => self.open[i] = entry,
-                        None => self.open.push(entry),
-                    }
+        match self.open.iter().position(|o| o.path == file) {
+            Some(i) => self.open[i].preview &= !keep,
+            None => {
+                // Its editor, if Changes has it.
+                let mut entry = (self.added.take_if(|o| o.path == file))
+                    .unwrap_or_else(|| Opened::new(file.clone(), true));
+                entry.preview = !keep;
+                // A preview with edits kept from before a quit stays.
+                let preview =
+                    (self.open.iter()).position(|o| o.preview && !self.opened_dirty(o, cx));
+                match preview {
+                    Some(i) => self.open[i] = entry,
+                    None => self.open.push(entry),
                 }
             }
         }
-        if self.selected.as_ref() != Some(&file) {
+        if self.file.as_ref() != Some(&file) {
             self.select(file, cx);
+        }
+        cx.notify();
+    }
+
+    /// Shows a changed file in Changes: its diff, or an added one itself.
+    fn show_change(&mut self, file: String, cx: &mut Context<Self>) {
+        self.picked = true;
+        self.first_shown = false;
+        if self.change.as_ref() != Some(&file) {
+            self.added = None;
+            self.diff = None;
+            self.change = Some(file.clone());
+            self.fetch_diff(Side::Changes, file, cx);
         }
         cx.notify();
     }
@@ -319,23 +407,26 @@ impl ChangesView {
             Some(v) => v.update(cx, |v, _| v.forget_unsaved()),
             None => state::forget_unsaved(&self.unsaved_key(file, cx)),
         }
-        if self.selected.as_deref() == Some(file) {
-            match self
-                .open
-                .get(i)
-                .or(i.checked_sub(1).and_then(|i| self.open.get(i)))
-            {
-                Some(next) => {
-                    let next = next.path.clone();
-                    self.select(next, cx);
-                }
-                None => {
-                    self.selected = None;
-                    self.diff = None;
-                }
-            }
+        if self.file.as_deref() == Some(file) {
+            self.select_near(i, cx);
         }
         cx.notify();
+    }
+
+    /// Shows the open file now at `i`, where the one shown was, or the one
+    /// before it, or none.
+    fn select_near(&mut self, i: usize, cx: &mut Context<Self>) {
+        let next = self
+            .open
+            .get(i)
+            .or(i.checked_sub(1).and_then(|i| self.open.get(i)));
+        match next.map(|o| o.path.clone()) {
+            Some(next) => self.select(next, cx),
+            None => {
+                self.file = None;
+                self.file_diff = None;
+            }
+        }
     }
 
     /// An open file's view was saved as the worktree's file at `path`, or
@@ -348,28 +439,22 @@ impl ChangesView {
         path: Option<String>,
         cx: &mut Context<Self>,
     ) -> Option<bool> {
+        // An added file shown in Changes is open by its new name, and shown
+        // there by it.
+        if let Some(added) = self.added.take_if(|o| o.view.as_ref() == Some(view)) {
+            self.open.push(added);
+            self.change = path.clone();
+            self.diff = None;
+        }
         let i = self
             .open
             .iter()
             .position(|o| o.view.as_ref() == Some(view))?;
-        let shown = self.selected.as_deref() == Some(self.open[i].path.as_str());
+        let shown = self.file.as_deref() == Some(self.open[i].path.as_str());
         let Some(path) = path else {
             self.open.remove(i);
             if shown {
-                match self
-                    .open
-                    .get(i)
-                    .or(i.checked_sub(1).and_then(|i| self.open.get(i)))
-                {
-                    Some(next) => {
-                        let next = next.path.clone();
-                        self.select(next, cx);
-                    }
-                    None => {
-                        self.selected = None;
-                        self.diff = None;
-                    }
-                }
+                self.select_near(i, cx);
             }
             cx.notify();
             return Some(false);
@@ -383,7 +468,6 @@ impl ChangesView {
         }
         if shown {
             self.select(path, cx);
-            self.as_diff = Some(false);
         }
         self.look(cx);
         cx.notify();
@@ -411,25 +495,20 @@ impl ChangesView {
         }
     }
 
-    /// The shown file is in the editor, rather than its diff.
-    fn shows_file(&self) -> bool {
-        let Some(file) = &self.selected else {
-            return false;
+    /// What a side shows, for the agent: the file, or its diff and what
+    /// against, with the lines on screen.
+    pub fn viewing(&self, side: Side, cx: &App) -> String {
+        let (name, file) = match side {
+            Side::Files => ("Files", &self.file),
+            Side::Changes => ("Changes", &self.change),
         };
-        shows_as_file(self.change_of(file), self.as_diff, self.changed_only)
-    }
-
-    /// What it shows, for the agent: the file, or its diff and what against,
-    /// with the lines on screen.
-    pub fn viewing(&self, cx: &App) -> String {
-        let Some(file) = &self.selected else {
-            return "Files, with no file shown.".into();
+        let Some(file) = file else {
+            return format!("{name}, with no file shown.");
         };
-        if self.shows_file() {
-            let view = (self.open.iter().find(|o| &o.path == file)).and_then(|o| o.view.as_ref());
-            return match view {
-                Some(view) => format!("Files, showing {}", view.read(cx).viewing(cx)),
-                None => format!("Files, showing the file {file} in {}", self.path),
+        if side == Side::Files || is_added(self.change_of(file)) {
+            return match self.held(file).and_then(|o| o.view.as_ref()) {
+                Some(view) => format!("{name}, showing {}", view.read(cx).viewing(cx)),
+                None => format!("{name}, showing the file {file} in {}", self.path),
             };
         }
         let against = match self.set_mode {
@@ -441,7 +520,7 @@ impl ChangesView {
             },
         };
         let mut out = format!(
-            "Files, showing the diff of {file} in {}, against {against}",
+            "{name}, showing the diff of {file} in {}, against {against}",
             self.path
         );
         let Some(Ok(lines)) = &self.diff else {
@@ -481,48 +560,78 @@ impl ChangesView {
         out
     }
 
-    /// The shown file's editor, made if it isn't.
+    /// The editor of the file a side shows, made if it isn't.
     fn file_view(
         &mut self,
+        side: Side,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<Entity<FileView>> {
-        let file = self.selected.clone()?;
-        let i = self.open.iter().position(|o| o.path == file)?;
-        if self.open[i].view.is_none() {
-            let (host, root) = (self.host.clone(), self.path.clone());
-            let engine = cx.global::<PageEngine>().0.clone();
-            let full = format!("{root}/{file}");
-            let view = cx.new(|cx| FileView::new(host, engine, Some(root), full, window, cx));
-            if let Some((_, spot)) = self.go_to.take_if(|(f, _)| *f == file) {
-                view.update(cx, |v, cx| v.go_to(spot, cx));
-            }
-            // An edit keeps a previewed file open; and its dot shows.
-            let edits = cx.observe(&view, move |this, view, cx| {
-                if view.read(cx).dirty()
-                    && let Some(o) = this.open.iter_mut().find(|o| o.path == file)
-                {
-                    o.preview = false;
+        let file = match side {
+            Side::Files => self.file.clone()?,
+            Side::Changes => self.change.clone()?,
+        };
+        let open = self.open.iter().position(|o| o.path == file);
+        let held = match open {
+            Some(i) => &self.open[i],
+            None if side == Side::Changes => {
+                if self.added.as_ref().is_none_or(|o| o.path != file) {
+                    self.added = Some(Opened::new(file.clone(), true));
                 }
-                cx.notify();
-            });
-            self.open[i].view = Some(view);
-            self.open[i]._edits = Some(edits);
-            self.mark(cx);
+                self.added.as_ref()?
+            }
+            None => return None,
+        };
+        if let Some(view) = &held.view {
+            return Some(view.clone());
         }
-        self.open[i].view.clone()
+        let (host, root) = (self.host.clone(), self.path.clone());
+        let engine = cx.global::<PageEngine>().0.clone();
+        let full = format!("{root}/{file}");
+        let view = cx.new(|cx| FileView::new(host, engine, Some(root), full, window, cx));
+        if let Some((_, spot)) = self.go_to.take_if(|(f, _)| *f == file) {
+            view.update(cx, |v, cx| v.go_to(spot, cx));
+        }
+        // An edit keeps the file open; and its dot shows.
+        let edits = cx.observe(&view, |this, view, cx| {
+            if view.read(cx).dirty() {
+                this.keep_edited(&view);
+            }
+            cx.notify();
+        });
+        let held = match open {
+            Some(i) => &mut self.open[i],
+            None => self.added.as_mut()?,
+        };
+        held.view = Some(view.clone());
+        held._edits = Some(edits);
+        self.mark(side, cx);
+        Some(view)
     }
 
-    /// Marks the shown file's changed lines in its editor's gutter, from its
-    /// diff.
-    fn mark(&mut self, cx: &mut Context<Self>) {
-        let Some(Ok(lines)) = &self.diff else {
+    /// Keeps an edited file in the open list: one previewed there, or one
+    /// shown in Changes, whose edits would go with the next file shown.
+    fn keep_edited(&mut self, view: &Entity<FileView>) {
+        if let Some(added) = self.added.take_if(|o| o.view.as_ref() == Some(view)) {
+            self.open.push(added);
+            self.first_shown = false;
+        }
+        if let Some(o) = (self.open.iter_mut()).find(|o| o.view.as_ref() == Some(view)) {
+            o.preview = false;
+        }
+    }
+
+    /// Marks the changed lines of the file a side shows in its editor's
+    /// gutter, from its diff.
+    fn mark(&mut self, side: Side, cx: &mut Context<Self>) {
+        let (file, diff) = match side {
+            Side::Files => (&self.file, &self.file_diff),
+            Side::Changes => (&self.change, &self.diff),
+        };
+        let (Some(file), Some(Ok(lines))) = (file, diff) else {
             return;
         };
-        let view = (self.selected.as_ref())
-            .and_then(|file| self.open.iter().find(|o| o.path == *file))
-            .and_then(|o| o.view.clone());
-        if let Some(view) = view {
+        if let Some(view) = self.held(file).and_then(|o| o.view.clone()) {
             let t = Theme::get(cx);
             let lines = (marks(lines).into_iter())
                 .map(|(lines, mark)| {
@@ -538,7 +647,7 @@ impl ChangesView {
         }
     }
 
-    /// How many files changed in the mode shown, once known: for the tab.
+    /// How many files changed in the mode shown, once known.
     pub fn count(&self) -> Option<usize> {
         match &self.set {
             Some(Ok(set)) => Some(set.files.len()),
@@ -553,13 +662,9 @@ impl ChangesView {
     pub fn set_base(&mut self, base: Option<String>, cx: &mut Context<Self>) {
         if self.base != base {
             self.base = base;
-            // Unless it was kept since, by an edit or a double click.
-            let previewed = (self.selected.as_ref())
-                .is_some_and(|file| self.open.iter().any(|o| o.preview && o.path == *file));
-            if std::mem::take(&mut self.first_shown) && previewed {
-                if let Some(file) = self.selected.take() {
-                    self.open.retain(|o| !(o.preview && o.path == file));
-                }
+            if std::mem::take(&mut self.first_shown) {
+                self.change = None;
+                self.added = None;
                 self.picked = false;
                 self.diff = None;
             }
@@ -601,24 +706,11 @@ impl ChangesView {
         if !stale {
             self.set = Some(result);
             self.set_mode = mode;
-            // The tree in ridged is new: the folders shown are asked for
-            // again, and stay on screen as they were until they're back, so
-            // the tree doesn't blank. The rest are asked for when opened.
-            if self.changed_only {
-                self.children.clear();
-            } else {
-                let shown = self.shown_folders();
-                self.children.retain(|folder, _| shown.contains(folder));
-                for folder in shown {
-                    self.fetch_children(folder, cx);
-                }
-            }
-            self.rebuild();
-            match self.selected.clone() {
-                Some(file) => self.show_diff(file, cx),
-                None if !self.picked => self.select_first(cx),
-                None => {}
-            }
+            // The tree in ridged is new, and so may each side's file be.
+            self.files_stale = true;
+            self.changes_stale = true;
+            self.rebuild_changes();
+            self.refresh_side(cx);
         }
         if std::mem::take(&mut self.again) || stale {
             self.look(cx);
@@ -626,7 +718,7 @@ impl ChangesView {
         cx.notify();
     }
 
-    /// The folders whose entries show with every file in the tree: the top,
+    /// The folders whose entries show in Files: the top,
     /// and each one opened.
     fn shown_folders(&self) -> Vec<String> {
         std::iter::once(String::new())
@@ -645,7 +737,7 @@ impl ChangesView {
                         // Gone since: its old entries go too.
                         Err(_) => v.children.remove(&folder),
                     };
-                    v.rebuild();
+                    v.rebuild_files();
                     cx.notify();
                 });
             })
@@ -662,87 +754,83 @@ impl ChangesView {
         }
     }
 
-    /// Between the mode's changed files and every file. Every file's
-    /// folders, opened before, open again as they were, each asked for if
-    /// a look since has dropped it.
-    fn toggle_changed_only(&mut self, cx: &mut Context<Self>) {
-        self.changed_only = !self.changed_only;
-        if !self.changed_only {
-            for folder in self.shown_folders() {
-                if !self.children.contains_key(&folder) {
-                    self.fetch_children(folder, cx);
-                }
-            }
-        }
-        self.rebuild();
-        cx.notify();
-    }
-
     fn toggle_folder(&mut self, path: String, cx: &mut Context<Self>) {
-        if self.changed_only {
-            if !self.closed.remove(&path) {
-                self.closed.insert(path);
+        match self.side {
+            Side::Changes => {
+                if !self.closed.remove(&path) {
+                    self.closed.insert(path);
+                }
+                self.rebuild_changes();
             }
-        } else if !self.opened.remove(&path) {
-            if !self.children.contains_key(&path) {
-                self.fetch_children(path.clone(), cx);
+            Side::Files => {
+                if !self.opened.remove(&path) {
+                    if !self.children.contains_key(&path) {
+                        self.fetch_children(path.clone(), cx);
+                    }
+                    self.opened.insert(path);
+                }
+                self.rebuild_files();
             }
-            self.opened.insert(path);
         }
-        self.rebuild();
         cx.notify();
     }
 
     fn select(&mut self, file: String, cx: &mut Context<Self>) {
-        self.selected = Some(file.clone());
-        self.picked = true;
-        self.first_shown = false;
-        self.as_diff = None;
-        self.diff = None;
-        self.show_diff(file, cx);
+        self.file = Some(file.clone());
+        self.file_diff = None;
+        self.fetch_diff(Side::Files, file, cx);
         cx.notify();
     }
 
-    fn select_first(&mut self, cx: &mut Context<Self>) {
-        if let Some(row) = self.rows.iter().find(|r| r.change.is_some()) {
+    fn show_first(&mut self, cx: &mut Context<Self>) {
+        if let Some(row) = self.changed_rows.iter().find(|r| r.change.is_some()) {
             let path = row.path.clone();
-            self.show_file(path, false, cx);
+            self.show_change(path, cx);
             self.first_shown = true;
         }
     }
 
-    /// The previous or next changed file in the tree, as drawn.
+    /// The previous or next file in the side's tree, as drawn.
     fn step(&mut self, forward: bool, cx: &mut Context<Self>) {
-        let changed: Vec<usize> = (0..self.rows.len())
-            .filter(|&i| self.rows[i].change.is_some())
+        let (rows, shown, scroll) = match self.side {
+            Side::Files => (&self.rows, &self.file, &self.tree_scroll),
+            Side::Changes => (&self.changed_rows, &self.change, &self.list_scroll),
+        };
+        let files: Vec<usize> = (0..rows.len())
+            .filter(|&i| rows[i].kind == Kind::Entry && !rows[i].dir)
             .collect();
-        let at = self
-            .selected
-            .as_ref()
-            .and_then(|s| changed.iter().position(|&i| self.rows[i].path == *s));
+        let at = (shown.as_ref()).and_then(|s| files.iter().position(|&i| rows[i].path == *s));
         let next = match (at, forward) {
-            (None, _) => changed.first(),
-            (Some(i), true) => changed.get(i + 1),
-            (Some(i), false) => i.checked_sub(1).and_then(|i| changed.get(i)),
+            (None, _) => files.first(),
+            (Some(i), true) => files.get(i + 1),
+            (Some(i), false) => i.checked_sub(1).and_then(|i| files.get(i)),
         };
         if let Some(&row) = next {
-            let path = self.rows[row].path.clone();
-            self.tree_scroll.scroll_to_item(row, ScrollStrategy::Center);
-            self.show_file(path, false, cx);
+            let path = rows[row].path.clone();
+            scroll.scroll_to_item(row, ScrollStrategy::Center);
+            match self.side {
+                Side::Files => self.show_file(path, false, cx),
+                Side::Changes => self.show_change(path, cx),
+            }
         }
     }
 
-    fn show_diff(&mut self, file: String, cx: &mut Context<Self>) {
+    /// Asks for the diff of the file a side shows.
+    fn fetch_diff(&mut self, side: Side, file: String, cx: &mut Context<Self>) {
         let view = cx.entity().downgrade();
         let wanted = file.clone();
         self.host.update(cx, |h, _| {
             h.file_diff(self.path.clone(), file, move |result, cx| {
                 let _ = view.update(cx, |v, cx| {
-                    if v.selected.as_deref() == Some(&wanted) {
-                        let new = !matches!(&v.diff, Some(Ok(_)));
-                        v.diff = Some(result);
-                        v.mark(cx);
-                        if new {
+                    let (shown, diff) = match side {
+                        Side::Files => (&v.file, &mut v.file_diff),
+                        Side::Changes => (&v.change, &mut v.diff),
+                    };
+                    if shown.as_deref() == Some(&wanted) {
+                        let new = !matches!(diff, Some(Ok(_)));
+                        *diff = Some(result);
+                        v.mark(side, cx);
+                        if new && side == Side::Changes {
                             v.diff_scroll.scroll_to_item(0, ScrollStrategy::Top);
                         }
                         cx.notify();
@@ -752,99 +840,101 @@ impl ChangesView {
         });
     }
 
-    /// The rows of the tree as drawn.
-    fn rebuild(&mut self) {
+    /// The rows of Changes as drawn: the changed paths as nested folders.
+    fn rebuild_changes(&mut self) {
+        let Some(Ok(set)) = &self.set else {
+            self.changed_rows = Vec::new();
+            return;
+        };
         let mut rows = Vec::new();
-        if self.changed_only {
-            let Some(Ok(set)) = &self.set else {
-                self.rows = rows;
+        #[derive(Default)]
+        struct Folder<'a> {
+            folders: BTreeMap<&'a str, Folder<'a>>,
+            files: BTreeMap<&'a str, &'a Change>,
+            changed: u32,
+        }
+        let mut top = Folder::default();
+        for file in &set.files {
+            let mut at = &mut top;
+            at.changed += 1;
+            let mut parts: Vec<&str> = file.path.split('/').collect();
+            let name = parts.pop().unwrap_or_default();
+            for part in parts {
+                at = at.folders.entry(part).or_default();
+                at.changed += 1;
+            }
+            at.files.insert(name, &file.change);
+        }
+        fn walk(
+            folder: &Folder,
+            prefix: &str,
+            depth: u16,
+            closed: &HashSet<String>,
+            rows: &mut Vec<Row>,
+        ) {
+            for (name, sub) in &folder.folders {
+                let path = format!("{prefix}{name}");
+                let open = !closed.contains(&path);
+                rows.push(Row {
+                    kind: Kind::Entry,
+                    path: path.clone(),
+                    name: name.to_string(),
+                    depth,
+                    dir: true,
+                    open,
+                    change: None,
+                    changed: sub.changed,
+                });
+                if open {
+                    walk(sub, &format!("{path}/"), depth + 1, closed, rows);
+                }
+            }
+            for (name, change) in &folder.files {
+                rows.push(Row {
+                    kind: Kind::Entry,
+                    path: format!("{prefix}{name}"),
+                    name: name.to_string(),
+                    depth,
+                    dir: false,
+                    open: false,
+                    change: Some((*change).clone()),
+                    changed: 1,
+                });
+            }
+        }
+        walk(&top, "", 0, &self.closed, &mut rows);
+        self.changed_rows = rows;
+    }
+
+    /// The rows of Files as drawn.
+    fn rebuild_files(&mut self) {
+        let mut rows = Vec::new();
+        fn walk(view: &ChangesView, folder: &str, depth: u16, rows: &mut Vec<Row>) {
+            let Some(entries) = view.children.get(folder) else {
                 return;
             };
-            // The changed paths as nested folders.
-            #[derive(Default)]
-            struct Folder<'a> {
-                folders: BTreeMap<&'a str, Folder<'a>>,
-                files: BTreeMap<&'a str, &'a Change>,
-                changed: u32,
-            }
-            let mut top = Folder::default();
-            for file in &set.files {
-                let mut at = &mut top;
-                at.changed += 1;
-                let mut parts: Vec<&str> = file.path.split('/').collect();
-                let name = parts.pop().unwrap_or_default();
-                for part in parts {
-                    at = at.folders.entry(part).or_default();
-                    at.changed += 1;
-                }
-                at.files.insert(name, &file.change);
-            }
-            fn walk(
-                folder: &Folder,
-                prefix: &str,
-                depth: u16,
-                closed: &HashSet<String>,
-                rows: &mut Vec<Row>,
-            ) {
-                for (name, sub) in &folder.folders {
-                    let path = format!("{prefix}{name}");
-                    let open = !closed.contains(&path);
-                    rows.push(Row {
-                        kind: Kind::Entry,
-                        path: path.clone(),
-                        name: name.to_string(),
-                        depth,
-                        dir: true,
-                        open,
-                        change: None,
-                        changed: sub.changed,
-                    });
-                    if open {
-                        walk(sub, &format!("{path}/"), depth + 1, closed, rows);
-                    }
-                }
-                for (name, change) in &folder.files {
-                    rows.push(Row {
-                        kind: Kind::Entry,
-                        path: format!("{prefix}{name}"),
-                        name: name.to_string(),
-                        depth,
-                        dir: false,
-                        open: false,
-                        change: Some((*change).clone()),
-                        changed: 1,
-                    });
-                }
-            }
-            walk(&top, "", 0, &self.closed, &mut rows);
-        } else {
-            fn walk(view: &ChangesView, folder: &str, depth: u16, rows: &mut Vec<Row>) {
-                let Some(entries) = view.children.get(folder) else {
-                    return;
+            for entry in entries {
+                let path = match folder {
+                    "" => entry.name.clone(),
+                    folder => format!("{folder}/{}", entry.name),
                 };
-                for entry in entries {
-                    let path = match folder {
-                        "" => entry.name.clone(),
-                        folder => format!("{folder}/{}", entry.name),
-                    };
-                    let open = entry.dir && view.opened.contains(&path);
-                    rows.push(Row {
-                        kind: Kind::Entry,
-                        path: path.clone(),
-                        name: entry.name.clone(),
-                        depth,
-                        dir: entry.dir,
-                        open,
-                        change: entry.change.clone(),
-                        changed: entry.changed,
-                    });
-                    if open {
-                        walk(view, &path, depth + 1, rows);
-                    }
+                let open = entry.dir && view.opened.contains(&path);
+                rows.push(Row {
+                    kind: Kind::Entry,
+                    path: path.clone(),
+                    name: entry.name.clone(),
+                    depth,
+                    dir: entry.dir,
+                    open,
+                    change: entry.change.clone(),
+                    changed: entry.changed,
+                });
+                if open {
+                    walk(view, &path, depth + 1, rows);
                 }
             }
-            walk(self, "", 0, &mut rows);
         }
+        walk(self, "", 0, &mut rows);
         // The new file's field, and its note: first in the folder it's
         // typed in, or at the top.
         if let Some(naming) = &self.naming {
@@ -886,12 +976,11 @@ impl ChangesView {
         self.menu = None;
         self.tree_folded = false;
         // Its folder opens, to type in it.
-        if !folder.is_empty() {
-            if self.changed_only {
-                self.closed.remove(&folder);
-            } else if self.opened.insert(folder.clone()) && !self.children.contains_key(&folder) {
-                self.fetch_children(folder.clone(), cx);
-            }
+        if !folder.is_empty()
+            && self.opened.insert(folder.clone())
+            && !self.children.contains_key(&folder)
+        {
+            self.fetch_children(folder.clone(), cx);
         }
         let input = cx.new(|cx| {
             let mut state =
@@ -919,7 +1008,7 @@ impl ChangesView {
             _heard: heard,
         });
         self.judge_name(cx);
-        self.rebuild();
+        self.rebuild_files();
         if let Some(i) = self.rows.iter().position(|r| r.kind == Kind::Field) {
             self.tree_scroll.scroll_to_item(i, ScrollStrategy::Top);
         }
@@ -1015,25 +1104,24 @@ impl ChangesView {
                 }
             }
         }
-        self.rebuild();
+        self.rebuild_files();
         cx.notify();
     }
 
     /// Drops the new file's field, the keys going back to the tree.
     fn cancel_naming(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.naming.take().is_some() {
-            self.rebuild();
+            self.rebuild_files();
             window.focus(&self.focus, cx);
             cx.notify();
         }
     }
 
-    /// A file clicked, in the tree or the open list: shown, or with a double
-    /// click kept open and shown in its editor, which takes the keys.
+    /// A file clicked in Files, in the tree or the open list: shown, or with
+    /// a double click kept open, its editor taking the keys.
     fn click_file(&mut self, file: String, double: bool, cx: &mut Context<Self>) {
         self.show_file(file, double, cx);
         if double {
-            self.as_diff = Some(false);
             self.focus_file = true;
         }
         cx.notify();
@@ -1052,11 +1140,12 @@ impl ChangesView {
             return;
         }
         let keys = cx.global::<Keys>();
-        match keys.find(KeyPlace::FilesTab, &ev.keystroke) {
-            Some(Id::Unstaged) => self.set_mode(Mode::Unstaged, cx),
-            Some(Id::Uncommitted) => self.set_mode(Mode::Uncommitted, cx),
-            Some(Id::Branch) => self.set_mode(Mode::Branch, cx),
-            Some(Id::ChangedOnly) => self.toggle_changed_only(cx),
+        // The modes are chosen where they're shown.
+        let changes = self.side == Side::Changes;
+        match keys.find(KeyPlace::FileList, &ev.keystroke) {
+            Some(Id::Unstaged) if changes => self.set_mode(Mode::Unstaged, cx),
+            Some(Id::Uncommitted) if changes => self.set_mode(Mode::Uncommitted, cx),
+            Some(Id::Branch) if changes => self.set_mode(Mode::Branch, cx),
             Some(Id::PreviousFile) => self.step(false, cx),
             Some(Id::NextFile) => self.step(true, cx),
             Some(Id::Refresh) => self.look(cx),
@@ -1071,15 +1160,20 @@ impl ChangesView {
         cx: &mut Context<Self>,
     ) -> Vec<gpui::AnyElement> {
         let t = Theme::get(cx);
-        range
-            .filter_map(|i| self.rows.get(i).cloned())
+        let side = self.side;
+        let (rows, shown) = match side {
+            Side::Files => (&self.rows, self.file.clone()),
+            Side::Changes => (&self.changed_rows, self.change.clone()),
+        };
+        let rows: Vec<Row> = range.filter_map(|i| rows.get(i).cloned()).collect();
+        (rows.into_iter())
             .map(|row| {
                 match row.kind {
                     Kind::Field => return self.name_field(&t, row.depth, cx),
                     Kind::Note => return self.name_note(&t, row.depth),
                     Kind::Entry => {}
                 }
-                let selected = self.selected.as_deref() == Some(row.path.as_str());
+                let selected = !row.dir && shown.as_deref() == Some(row.path.as_str());
                 let color = match (&row.change, row.dir) {
                     (Some(c), _) => change_color(&t, c),
                     (None, true) if row.changed > 0 => t.folder,
@@ -1136,15 +1230,16 @@ impl ChangesView {
                     )
                     .on_click({
                         let path = path.clone();
-                        cx.listener(move |v, ev: &ClickEvent, _, cx| {
-                            if dir {
-                                v.toggle_folder(path.clone(), cx);
-                            } else {
-                                v.click_file(path.clone(), ev.click_count() > 1, cx);
+                        cx.listener(move |v, ev: &ClickEvent, _, cx| match (dir, side) {
+                            (true, _) => v.toggle_folder(path.clone(), cx),
+                            (false, Side::Files) => {
+                                v.click_file(path.clone(), ev.click_count() > 1, cx)
                             }
+                            (false, Side::Changes) => v.show_change(path.clone(), cx),
                         })
                     })
-                    .when(!ghost, |d| {
+                    // In Changes, a folder has none, nor a file that's gone.
+                    .when(side == Side::Files || !(dir || ghost), |d| {
                         d.on_mouse_down(
                             MouseButton::Right,
                             cx.listener(move |v, ev: &MouseDownEvent, _, cx| {
@@ -1304,8 +1399,8 @@ impl ChangesView {
             .collect()
     }
 
-    /// Under the tree's header: the three modes, which decide what's
-    /// changed in both of the tree's, and what the mode shown has changed.
+    /// Over the changed files: the three modes, which decide the badges in
+    /// Files too, and what the mode shown has changed.
     fn mode_rows(&self, t: &Theme, cx: &mut Context<Self>) -> impl IntoElement {
         let mut seg = div()
             .flex()
@@ -1376,95 +1471,120 @@ impl ChangesView {
             .child(summary)
     }
 
-    fn diff_header(&self, t: &Theme, cx: &mut Context<Self>) -> impl IntoElement {
-        let file = self.selected.clone().unwrap_or_default();
+    /// The row over the side shown, for the window to draw with the run's
+    /// chip after it: the tree's header, as wide as the tree, then the shown
+    /// file's.
+    pub fn top_row(&self, t: &Theme, cx: &mut Context<Self>) -> [gpui::AnyElement; 2] {
+        let header = match self.side {
+            Side::Files => self.tree_header(t, cx).into_any_element(),
+            Side::Changes => div()
+                .flex_1()
+                .pl(px(10.))
+                .child("Changes")
+                .into_any_element(),
+        };
+        let header = tree_wide(cx)
+            .h_full()
+            .flex_none()
+            .flex()
+            .items_center()
+            .border_r_1()
+            .border_color(t.border)
+            .text_size(px(11.5))
+            .font_weight(FontWeight::SEMIBOLD)
+            .text_color(t.muted)
+            .child(header);
+        [
+            header.into_any_element(),
+            self.file_header(t, cx).into_any_element(),
+        ]
+    }
+
+    /// The shown file's path, its change and lines, and the way to it on the
+    /// other side.
+    fn file_header(&self, t: &Theme, cx: &mut Context<Self>) -> gpui::Div {
+        let row = div()
+            .flex_1()
+            .min_w_0()
+            .h_full()
+            .flex()
+            .items_center()
+            .gap(px(10.))
+            .px(px(10.));
+        let shown = match self.side {
+            Side::Files => &self.file,
+            Side::Changes => &self.change,
+        };
+        let Some(file) = shown.clone() else {
+            return row;
+        };
         let changed = match &self.set {
             Some(Ok(set)) => set.files.iter().find(|f| f.path == file).cloned(),
             _ => None,
         };
-        let switchable = changed.as_ref().is_some_and(|c| switches(&c.change));
-        let dirty = (self.open.iter())
-            .find(|o| o.path == file)
-            .is_some_and(|o| self.opened_dirty(o, cx));
-        let showing_diff = !self.shows_file();
-        div()
-            .h(px(HEADER))
-            .flex_none()
-            .flex()
-            .items_center()
-            .gap(px(10.))
-            .px(px(10.))
-            .bg(t.chrome)
-            .border_b_1()
-            .border_color(t.border)
-            .font_weight(FontWeight::SEMIBOLD)
-            .children(changed.as_ref().map(|c| {
-                div()
-                    .text_color(change_color(t, &c.change))
-                    .child(c.change.letter())
-            }))
-            .child(Clipped::new(file).el("diff-file").text_color(t.bright))
-            .when(dirty, |d| d.child(div().text_color(t.text).child("•")))
-            .child(div().flex_1())
-            .children(changed.as_ref().and_then(|c| c.lines).map(|(a, d)| {
-                div()
-                    .flex()
-                    .gap(px(6.))
-                    .child(div().text_color(t.added).child(format!("+{a}")))
-                    .child(div().text_color(t.deleted).child(format!("−{d}")))
-            }))
-            .when(switchable, |d| {
-                d.child(
-                    div()
-                        .id("as-diff")
-                        .text_size(px(12.))
-                        .font_weight(FontWeight::NORMAL)
-                        .text_color(if showing_diff { t.accent } else { t.muted })
-                        .cursor_pointer()
-                        .hover(|s| s.text_color(t.bright))
-                        .on_click(cx.listener(move |v, _, _, cx| {
-                            v.as_diff = Some(!showing_diff);
-                            cx.notify();
-                        }))
-                        .child("Diff"),
-                )
-            })
+        let change = changed.as_ref().map(|c| &c.change);
+        let dirty = self.held(&file).is_some_and(|o| self.opened_dirty(o, cx));
+        let link = |id: &'static str, label: &'static str, tip: &'static str| {
+            div()
+                .id(id)
+                .flex_none()
+                .text_size(px(12.))
+                .text_color(t.muted)
+                .cursor_pointer()
+                .hover(|s| s.text_color(t.bright))
+                .tooltip(move |window, cx| Tooltip::new(tip).build(window, cx))
+                .child(label)
+        };
+        let across = match self.side {
+            Side::Files => change.is_some_and(has_diff).then(|| {
+                let file = file.clone();
+                link("to-diff", "Diff", "Its diff, in Changes").on_click(cx.listener(
+                    move |v, _, _, cx| {
+                        v.show_change(file.clone(), cx);
+                        cx.emit(FilesEvent::Show(Side::Changes));
+                    },
+                ))
+            }),
+            Side::Changes => (change != Some(&Change::Deleted)).then(|| {
+                let file = file.clone();
+                link("to-file", "File", "The file, in Files").on_click(cx.listener(
+                    move |v, _, _, cx| {
+                        v.show_file(file.clone(), false, cx);
+                        cx.emit(FilesEvent::Show(Side::Files));
+                    },
+                ))
+            }),
+        };
+        row.children(changed.as_ref().map(|c| {
+            div()
+                .flex_none()
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(change_color(t, &c.change))
+                .child(c.change.letter())
+        }))
+        .child(
+            Clipped::new(file)
+                .el("shown-file")
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(t.bright),
+        )
+        .when(dirty, |d| {
+            d.child(div().flex_none().text_color(t.text).child("•"))
+        })
+        .child(div().flex_1())
+        .children(changed.as_ref().and_then(|c| c.lines).map(|(a, d)| {
+            div()
+                .flex_none()
+                .flex()
+                .gap(px(6.))
+                .child(div().text_color(t.added).child(format!("+{a}")))
+                .child(div().text_color(t.deleted).child(format!("−{d}")))
+        }))
+        .children(across)
     }
 
-    /// Over the tree: its name, folding it, and its two modes.
+    /// Over the tree in Files: its name, folding it, and a new file.
     fn tree_header(&self, t: &Theme, cx: &mut Context<Self>) -> impl IntoElement {
-        let mut seg = div()
-            .flex_none()
-            .flex()
-            .border_1()
-            .border_color(t.border)
-            .rounded(px(5.))
-            .overflow_hidden();
-        for (i, (label, changed_only)) in [("Changes", true), ("All files", false)]
-            .into_iter()
-            .enumerate()
-        {
-            let on = self.changed_only == changed_only;
-            seg = seg.child(
-                div()
-                    .id(SharedString::from(format!("tree-mode-{i}")))
-                    .px(px(8.))
-                    .py(px(1.))
-                    .cursor_pointer()
-                    .when(i > 0, |d| d.border_l_1().border_color(t.border))
-                    .text_color(if on { t.bright } else { t.muted })
-                    .when(on, |d| d.bg(t.select))
-                    .when(!on, |d| d.hover(|s| s.bg(t.hover).text_color(t.text)))
-                    // In the header, which a click otherwise folds.
-                    .on_click(cx.listener(move |v, _, _, cx| {
-                        cx.stop_propagation();
-                        if v.changed_only != changed_only {
-                            v.toggle_changed_only(cx);
-                        }
-                    }))
-                    .child(label),
-            );
-        }
         // A new file, in the shown file's folder unless that's typed over.
         let new = div()
             .id("new-file")
@@ -1488,22 +1608,29 @@ impl ChangesView {
             .child("+")
             .on_click(cx.listener(|v, _, window, cx| {
                 cx.stop_propagation();
-                let start = new_file::header_start(v.selected.as_deref());
+                let start = new_file::header_start(v.file.as_deref());
                 v.start_naming(String::new(), start, window, cx);
             }));
-        section_header(t, "tree-fold", "Files", self.tree_folded)
+        div()
+            .id("tree-fold")
+            .flex_1()
+            .h_full()
+            .flex()
+            .items_center()
+            .justify_between()
+            .pl(px(10.))
+            .pr(px(8.))
+            .cursor_pointer()
             .on_click(cx.listener(|v, _, _, cx| {
                 v.tree_folded = !v.tree_folded;
                 cx.notify();
             }))
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(6.))
-                    .child(seg)
-                    .child(new),
-            )
+            .child(if self.tree_folded {
+                "▸ Files"
+            } else {
+                "▾ Files"
+            })
+            .child(new)
     }
 
     /// The open files, under the tree.
@@ -1511,7 +1638,7 @@ impl ChangesView {
         (self.open.iter())
             .enumerate()
             .map(|(i, o)| {
-                let selected = self.selected.as_deref() == Some(o.path.as_str());
+                let selected = self.file.as_deref() == Some(o.path.as_str());
                 let change = self.change_of(&o.path);
                 let (folder, name) = o.path.rsplit_once('/').unwrap_or(("", &o.path));
                 let group = SharedString::from(format!("open-{i}"));
@@ -1603,9 +1730,10 @@ impl ChangesView {
             .collect()
     }
 
-    /// A file's menu: keep it open or close it, open it in a tab of its
-    /// own, or a new file beside it. A folder's, or the tree's empty space's,
-    /// has the new file alone, in that folder.
+    /// A file's menu in Files: keep it open or close it, open it in a tab of
+    /// its own, or a new file beside it; in Changes, open it in Files or in a
+    /// tab. A folder's, or the tree's empty space's, has the new file alone,
+    /// in that folder.
     fn file_menu(&self, t: &Theme, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
         let (on, at) = self.menu.clone()?;
         let item = |id, icon, label| context_item(t, id, icon, label, None);
@@ -1628,6 +1756,27 @@ impl ChangesView {
         let open = self.open.iter().find(|o| o.path == file);
         let folder = new_file::folder_of(&file, false);
         let (keep, close, tab) = (file.clone(), file.clone(), file);
+        let in_tab = item("file-menu-tab", icon::IN_TAB, "Open in a tab").on_click(cx.listener(
+            move |v, _, _, cx| {
+                v.menu = None;
+                cx.emit(FilesEvent::OpenInTab(tab.clone()));
+                cx.notify();
+            },
+        ));
+        if self.side == Side::Changes {
+            let menu = menu
+                .child(
+                    item("file-menu-files", icon::IN_FILES, "Open in Files").on_click(cx.listener(
+                        move |v, _, _, cx| {
+                            v.menu = None;
+                            v.show_file(keep.clone(), true, cx);
+                            cx.emit(FilesEvent::Show(Side::Files));
+                        },
+                    )),
+                )
+                .child(in_tab);
+            return Some(deferred(anchored().position(at).child(menu)).into_any_element());
+        }
         let menu = menu
             .when(open.is_none_or(|o| o.preview), |m| {
                 m.child(
@@ -1649,15 +1798,7 @@ impl ChangesView {
                     )),
                 )
             })
-            .child(
-                item("file-menu-tab", icon::IN_TAB, "Open in a tab").on_click(cx.listener(
-                    move |v, _, _, cx| {
-                        v.menu = None;
-                        cx.emit(FilesEvent::OpenInTab(tab.clone()));
-                        cx.notify();
-                    },
-                )),
-            )
+            .child(in_tab)
             .child(new_file(folder));
         Some(deferred(anchored().position(at).child(menu)).into_any_element())
     }
@@ -1666,16 +1807,24 @@ impl ChangesView {
 impl Render for ChangesView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = Theme::get(cx);
-        let pane: gpui::AnyElement = match self.shows_file().then(|| self.file_view(window, cx)) {
-            Some(Some(view)) => {
+        let as_file = match self.side {
+            Side::Files => self.file.is_some(),
+            Side::Changes => (self.change.as_ref()).is_some_and(|f| is_added(self.change_of(f))),
+        };
+        let side = self.side;
+        let pane = match as_file.then(|| self.file_view(side, window, cx)).flatten() {
+            Some(view) => {
                 if std::mem::take(&mut self.focus_file) {
                     window.focus(&view.read(cx).focus(cx), cx);
                 }
                 div().flex_1().min_h_0().child(view).into_any_element()
             }
-            _ => {
+            None => {
                 self.focus_file = false;
-                self.diff_pane(&t, cx)
+                match side {
+                    Side::Files => placeholder(&t, "Pick a file to read or edit it.".into()),
+                    Side::Changes => self.diff_pane(&t, cx),
+                }
             }
         };
         let focus_tree = |d: gpui::Stateful<gpui::Div>, cx: &mut Context<Self>| {
@@ -1684,6 +1833,10 @@ impl Render for ChangesView {
                 cx.listener(|v, _, window, cx| window.focus(&v.focus, cx)),
             )
         };
+        let (count, scroll) = match side {
+            Side::Files => (self.rows.len(), &self.tree_scroll),
+            Side::Changes => (self.changed_rows.len(), &self.list_scroll),
+        };
         let tree = div()
             .id("tree")
             .relative()
@@ -1691,23 +1844,28 @@ impl Render for ChangesView {
             .min_h_0()
             .py(px(4.))
             // Under the rows: the worktree's top, for a new file there.
-            .on_mouse_down(
-                MouseButton::Right,
-                cx.listener(|v, ev: &MouseDownEvent, _, cx| {
-                    v.menu = Some((Menu::Folder(String::new()), ev.position));
-                    cx.notify();
-                }),
-            )
+            .when(side == Side::Files, |d| {
+                d.on_mouse_down(
+                    MouseButton::Right,
+                    cx.listener(|v, ev: &MouseDownEvent, _, cx| {
+                        v.menu = Some((Menu::Folder(String::new()), ev.position));
+                        cx.notify();
+                    }),
+                )
+            })
             .child(
                 uniform_list(
-                    "tree",
-                    self.rows.len(),
+                    match side {
+                        Side::Files => "tree",
+                        Side::Changes => "changed",
+                    },
+                    count,
                     cx.processor(|v, range, _, cx| v.tree_rows(range, cx)),
                 )
-                .track_scroll(&self.tree_scroll)
+                .track_scroll(scroll)
                 .size_full(),
             )
-            .child(Scrollbar::vertical(&self.tree_scroll).id("tree-scrollbar"));
+            .child(Scrollbar::vertical(scroll).id("tree-scrollbar"));
         let sizes = Sizes::get(cx);
         let both = !self.tree_folded && !self.open_folded;
         let open_header = section_header(&t, "open-fold", "Open", self.open_folded)
@@ -1750,14 +1908,7 @@ impl Render for ChangesView {
                 )
             })
             .children(self.open_rows(&t, cx));
-        let panel = match sizes.tree {
-            Some(width) => div().w(px(width)).max_w(gpui::relative(0.6)),
-            None => div()
-                .w(gpui::relative(TREE_SHARE))
-                .min_w(px(TREE_MIN))
-                .max_w(px(TREE_MAX)),
-        };
-        let panel = panel
+        let panel = tree_wide(cx)
             .id("files-panel")
             .relative()
             .flex_none()
@@ -1768,23 +1919,26 @@ impl Render for ChangesView {
             .on_drag_move(cx.listener(|_, ev: &DragMoveEvent<OpenEdge>, _, cx| {
                 let b = ev.bounds;
                 let height = f32::from(b.bottom() - ev.event.position.y) - HEADER;
-                // Room left for the tree's header, its modes and a few rows.
-                let max = f32::from(b.size.height) - HEADER * 2. - 120.;
+                // Room left for the tree's first rows.
+                let max = f32::from(b.size.height) - HEADER - 120.;
                 let height = split::clamp(height, ROW + 8., max);
                 Sizes::set(cx, |s| s.open = Some(height));
                 cx.notify();
             }))
-            .child(self.tree_header(&t, cx))
-            .when(!self.tree_folded, |d| {
-                d.child(self.mode_rows(&t, cx)).child(tree)
-            })
-            .child(open_header)
-            // The list's scrollbar is the panel's, beside it rather than in
-            // a box around it, which would take its height in place of the
-            // panel's: it's drawn over the list's bounds all the same.
-            .when(!self.open_folded, |d| {
-                d.child(open_list)
-                    .child(Scrollbar::vertical(&self.open_scroll).id("open-files-scrollbar"))
+            .map(|d| match side {
+                Side::Changes => d.child(self.mode_rows(&t, cx)).child(tree),
+                // The list's scrollbar is the panel's, beside it rather than
+                // in a box around it, which would take its height in place
+                // of the panel's: it's drawn over the list's bounds all the
+                // same.
+                Side::Files => d
+                    .when(!self.tree_folded, |d| d.child(tree))
+                    .child(open_header)
+                    .when(!self.open_folded, |d| {
+                        d.child(open_list).child(
+                            Scrollbar::vertical(&self.open_scroll).id("open-files-scrollbar"),
+                        )
+                    }),
             })
             // Last, so it's over the rows.
             .child(split::handle("tree-edge", TreeEdge, true, &t, window, cx).right_0());
@@ -1810,17 +1964,7 @@ impl Render for ChangesView {
                         cx.notify();
                     }))
                     .child(focus_tree(panel, cx))
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .flex()
-                            .flex_col()
-                            .when(self.selected.is_some(), |d| {
-                                d.child(self.diff_header(&t, cx))
-                            })
-                            .child(pane),
-                    ),
+                    .child(div().flex_1().min_w_0().flex().flex_col().child(pane)),
             )
             .children(self.file_menu(&t, cx))
     }
@@ -1829,7 +1973,7 @@ impl Render for ChangesView {
 impl ChangesView {
     /// The shown file's diff, or why there is none.
     fn diff_pane(&mut self, t: &Theme, cx: &mut Context<Self>) -> gpui::AnyElement {
-        let diff = match (&self.selected, &self.diff) {
+        let diff = match (&self.change, &self.diff) {
             (None, _) => placeholder(
                 t,
                 match &self.set {
@@ -1939,6 +2083,17 @@ impl ChangesView {
     }
 }
 
+/// A box as wide as the tree: a share of the view until dragged.
+fn tree_wide(cx: &App) -> gpui::Div {
+    match Sizes::get(cx).tree {
+        Some(width) => div().w(px(width)).max_w(gpui::relative(0.6)),
+        None => div()
+            .w(gpui::relative(TREE_SHARE))
+            .min_w(px(TREE_MIN))
+            .max_w(px(TREE_MAX)),
+    }
+}
+
 /// A section's header in the files panel, folding it with a click.
 fn section_header(
     t: &Theme,
@@ -2027,21 +2182,15 @@ fn placeholder(t: &Theme, text: String) -> gpui::AnyElement {
         .into_any_element()
 }
 
-/// A file is shown in the editor, rather than as its diff: one unchanged or
-/// added always is, as an added file's diff is all additions and the editor
-/// has its syntax; a deleted one never; and one modified or renamed as the
-/// tree's mode says, unless switched.
-fn shows_as_file(change: Option<&Change>, as_diff: Option<bool>, changed_only: bool) -> bool {
-    match change {
-        None | Some(Change::Added) => true,
-        Some(Change::Deleted) => false,
-        Some(Change::Modified | Change::Renamed(_)) => !as_diff.unwrap_or(changed_only),
-    }
+/// An added file is itself in Changes too, as its diff is all additions and
+/// the editor has its syntax.
+fn is_added(change: Option<&Change>) -> bool {
+    matches!(change, Some(Change::Added))
 }
 
-/// "Diff" over a file switches between it and its diff: only for one
-/// modified or renamed, as the others are only ever one of the two.
-fn switches(change: &Change) -> bool {
+/// "Diff" over a file in Files goes to its diff: only for one modified or
+/// renamed, as an added one is itself in both.
+fn has_diff(change: &Change) -> bool {
     matches!(change, Change::Modified | Change::Renamed(_))
 }
 
@@ -2103,30 +2252,13 @@ mod tests {
     }
 
     #[test]
-    fn an_added_file_is_itself_in_either_mode_and_has_no_switch() {
-        for changed_only in [true, false] {
-            for as_diff in [None, Some(true), Some(false)] {
-                assert!(shows_as_file(Some(&Change::Added), as_diff, changed_only));
-                assert!(shows_as_file(None, as_diff, changed_only));
-                assert!(!shows_as_file(
-                    Some(&Change::Deleted),
-                    as_diff,
-                    changed_only
-                ));
-            }
-        }
-        assert!(!switches(&Change::Added));
-        assert!(!switches(&Change::Deleted));
-    }
-
-    #[test]
-    fn a_modified_or_renamed_file_is_its_diff_in_changes_unless_switched() {
-        for change in [Change::Modified, Change::Renamed("old.rs".into())] {
-            assert!(!shows_as_file(Some(&change), None, true));
-            assert!(shows_as_file(Some(&change), None, false));
-            assert!(shows_as_file(Some(&change), Some(false), true));
-            assert!(!shows_as_file(Some(&change), Some(true), false));
-            assert!(switches(&change));
-        }
+    fn only_a_modified_or_renamed_file_has_a_diff_to_go_to() {
+        assert!(has_diff(&Change::Modified));
+        assert!(has_diff(&Change::Renamed("old.rs".into())));
+        assert!(!has_diff(&Change::Added));
+        assert!(!has_diff(&Change::Deleted));
+        assert!(is_added(Some(&Change::Added)));
+        assert!(!is_added(Some(&Change::Deleted)));
+        assert!(!is_added(None));
     }
 }

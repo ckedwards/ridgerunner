@@ -85,6 +85,7 @@ pub mod icon {
     pub const TO_FRONT: &str = "icons/arrow-left-to-line.svg";
     pub const TO_BACK: &str = "icons/arrow-right-to-line.svg";
     pub const KEEP_OPEN: &str = "icons/pin.svg";
+    pub const IN_FILES: &str = "icons/files.svg";
     pub const IN_TAB: &str = "icons/app-window.svg";
     pub const MUTE: &str = "icons/volume-x.svg";
     pub const UNMUTE: &str = "icons/volume-2.svg";

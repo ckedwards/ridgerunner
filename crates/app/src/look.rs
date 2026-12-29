@@ -70,6 +70,9 @@ impl AssetSource for Assets {
             "icons/panel-top.svg" => Ok(Some(Cow::Borrowed(include_bytes!(
                 "../assets/icons/panel-top.svg"
             )))),
+            "icons/file-diff.svg" => Ok(Some(Cow::Borrowed(include_bytes!(
+                "../assets/icons/file-diff.svg"
+            )))),
             "icons/files.svg" => Ok(Some(Cow::Borrowed(include_bytes!(
                 "../assets/icons/files.svg"
             )))),

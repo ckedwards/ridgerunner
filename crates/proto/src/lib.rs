@@ -1017,8 +1017,8 @@ pub struct ChangeSet {
     pub files: Vec<Changed>,
 }
 
-/// An entry of a folder in the tree: every tracked and untracked file, and
-/// deleted ones as ghosts.
+/// An entry of a folder in the tree: every tracked and untracked file, but
+/// not deleted ones.
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
 pub struct TreeEntry {
     pub name: String,

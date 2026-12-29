@@ -218,14 +218,14 @@ pub struct SavedRun {
     /// Which of its views was shown.
     #[serde(default)]
     pub view: crate::workspace::View,
-    /// The files open in Files, the one shown, and whether its tree
-    /// has every file.
+    /// The files open in Files, the one shown there, and the one shown in
+    /// Changes.
     #[serde(default)]
     pub files: Vec<String>,
     #[serde(default)]
     pub file: Option<String>,
     #[serde(default)]
-    pub all_files: bool,
+    pub change: Option<String>,
     /// When it was last on screen, in seconds since the epoch.
     #[serde(default)]
     pub seen: Option<u64>,

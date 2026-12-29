@@ -21,7 +21,7 @@ pub enum Place {
     Terminal,
     Page,
     File,
-    FilesTab,
+    FileList,
 }
 
 impl Place {
@@ -30,7 +30,7 @@ impl Place {
         Place::Terminal,
         Place::Page,
         Place::File,
-        Place::FilesTab,
+        Place::FileList,
     ];
 
     pub fn name(self) -> &'static str {
@@ -39,7 +39,7 @@ impl Place {
             Place::Terminal => "In a terminal",
             Place::Page => "In a page",
             Place::File => "In a file",
-            Place::FilesTab => "In the list of files",
+            Place::FileList => "In the list of files",
         }
     }
 
@@ -65,6 +65,7 @@ pub enum Id {
     PreviousRun,
     ShowBench,
     ShowFiles,
+    ShowChanges,
     NextWorkspace,
     PreviousWorkspace,
     NewShell,
@@ -101,7 +102,6 @@ pub enum Id {
     Unstaged,
     Uncommitted,
     Branch,
-    ChangedOnly,
     Refresh,
 }
 
@@ -180,6 +180,13 @@ pub const TABLE: &[Shortcut] = &[
         "Show Files",
         Everywhere,
         &["ctrl-2"],
+    ),
+    row(
+        Id::ShowChanges,
+        "show-changes",
+        "Show Changes",
+        Everywhere,
+        &["ctrl-3"],
     ),
     row(
         Id::NewShell,
@@ -371,45 +378,38 @@ pub const TABLE: &[Shortcut] = &[
         Id::PreviousFile,
         "previous-file",
         "Previous file",
-        FilesTab,
+        FileList,
         &["up", "k"],
     ),
     row(
         Id::NextFile,
         "next-file",
         "Next file",
-        FilesTab,
+        FileList,
         &["down", "j"],
     ),
     row(
         Id::Unstaged,
         "unstaged",
         "Unstaged changes",
-        FilesTab,
+        FileList,
         &["1"],
     ),
     row(
         Id::Uncommitted,
         "uncommitted",
         "Uncommitted changes",
-        FilesTab,
+        FileList,
         &["2"],
     ),
     row(
         Id::Branch,
         "branch",
         "The branch's changes",
-        FilesTab,
+        FileList,
         &["3"],
     ),
-    row(
-        Id::ChangedOnly,
-        "changed-only",
-        "Changes or all files",
-        FilesTab,
-        &["c"],
-    ),
-    row(Id::Refresh, "refresh", "Look again", FilesTab, &["f5"]),
+    row(Id::Refresh, "refresh", "Look again", FileList, &["f5"]),
 ];
 
 /// The table's row for `id`.
@@ -863,8 +863,8 @@ mod tests {
         let source = Keys::defaults(Id::ViewSource)[0].spelling();
         assert_eq!(found(Page, &source), Some(Id::ViewSource));
         assert_eq!(found(Terminal, &source), None);
-        assert_eq!(found(FilesTab, "f5"), Some(Id::Refresh));
-        assert_eq!(found(FilesTab, "k"), Some(Id::PreviousFile));
+        assert_eq!(found(FileList, "f5"), Some(Id::Refresh));
+        assert_eq!(found(FileList, "k"), Some(Id::PreviousFile));
         assert_eq!(found(Terminal, "ctrl-shift-c"), Some(Id::Copy));
         // The character, with or without the Shift that made it.
         assert_eq!(found(Page, "ctrl-shift-="), Some(Id::ZoomIn));

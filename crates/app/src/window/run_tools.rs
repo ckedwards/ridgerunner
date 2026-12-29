@@ -195,8 +195,8 @@ impl Root {
                  Behind you is:\n",
             );
         }
-        if run.view == View::Files {
-            out.push_str(&run.changes.read(cx).viewing(cx));
+        if let Some(side) = run.view.side() {
+            out.push_str(&run.changes.read(cx).viewing(side, cx));
             return out;
         }
         let Some(tab) = run.tabs.get(run.active_tab) else {
@@ -388,7 +388,7 @@ impl Root {
 
         let run = &self.workspaces[w].runs[r];
         let tab = match run.view {
-            View::Files => "Files".to_string(),
+            View::Files | View::Changes => run.view.name().to_string(),
             View::Bench => format!("tab {}", run.tabs.number(run.active_tab)),
         };
         // As it is now: one open already may be on its source.

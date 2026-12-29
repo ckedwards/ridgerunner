@@ -30,15 +30,6 @@ impl Mark {
     }
 }
 
-/// Files' mark: edits that could be lost before what changed.
-fn files_mark(unsaved: bool, changed: Option<usize>) -> Option<Mark> {
-    match (unsaved, changed) {
-        (true, _) => Some(Mark::Unsaved),
-        (false, Some(n)) if n > 0 => Some(Mark::Count(n)),
-        _ => None,
-    }
-}
-
 /// A count as the bar has room for it.
 fn short_count(n: usize) -> String {
     match n {
@@ -51,6 +42,7 @@ fn icon_path(view: View) -> &'static str {
     match view {
         View::Bench => "icons/panel-top.svg",
         View::Files => "icons/files.svg",
+        View::Changes => "icons/file-diff.svg",
     }
 }
 
@@ -58,6 +50,7 @@ fn shortcut(view: View) -> Id {
     match view {
         View::Bench => Id::ShowBench,
         View::Files => Id::ShowFiles,
+        View::Changes => Id::ShowChanges,
     }
 }
 
@@ -70,10 +63,10 @@ impl Root {
                         && matches!(tab, Tab::Page { view: Some(v), .. } if v.read(cx).acting())
                 })
                 .then_some(Mark::Agent),
-            View::Files => {
-                let changes = run.changes.read(cx);
-                files_mark(!changes.unsaved(cx).is_empty(), changes.count())
-            }
+            View::Files => (!run.changes.read(cx).unsaved(cx).is_empty()).then_some(Mark::Unsaved),
+            View::Changes => (run.changes.read(cx).count())
+                .filter(|n| *n > 0)
+                .map(Mark::Count),
         }
     }
 
@@ -177,18 +170,11 @@ impl Root {
         window: &Window,
         cx: &mut Context<Self>,
     ) -> Div {
-        let own = match run.view {
-            View::Bench => self.tab_row(ws, run, t, window, cx),
-            View::Files => div()
-                .flex_1()
-                .min_w_0()
-                .h_full()
-                .flex()
-                .items_center()
-                .px(px(12.))
-                .text_size(px(12.))
-                .text_color(t.muted)
-                .child(run.view.name()),
+        let own: Vec<AnyElement> = match run.view {
+            View::Bench => vec![self.tab_row(ws, run, t, window, cx).into_any_element()],
+            View::Files | View::Changes => {
+                (run.changes).update(cx, |v, cx| v.top_row(t, cx)).into()
+            }
         };
         div()
             .h(px(32.))
@@ -197,7 +183,7 @@ impl Root {
             .bg(t.chrome)
             .border_b_1()
             .border_color(t.border)
-            .child(own)
+            .children(own)
             .children(self.run_chip(ws, run, t, cx))
             .when(ws.runs.len() < 2, |row| {
                 row.child(self.run_menu_button(ws, run, t, cx))
@@ -220,14 +206,6 @@ impl Root {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn unsaved_edits_come_before_the_count_of_changes() {
-        assert_eq!(files_mark(true, Some(3)), Some(Mark::Unsaved));
-        assert_eq!(files_mark(false, Some(3)), Some(Mark::Count(3)));
-        assert_eq!(files_mark(false, Some(0)), None);
-        assert_eq!(files_mark(false, None), None);
-    }
 
     #[test]
     fn a_count_fits_the_bar() {
