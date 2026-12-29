@@ -1,0 +1,30 @@
+[package]
+name = "waxwing"
+description = "Waxwing, a coding agent: its loop, session store, tools and host interface"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+license.workspace = true
+
+# Nothing here depends on the app, proto or daemon: Waxwing is to move to a
+# repository of its own once it's stable.
+[dependencies]
+waxwing-wire = { path = "../waxwing-wire", features = ["config"] }
+# goose's loop library, pinned exactly: an alpha whose API moves every few
+# weeks. Only a narrow part of it is used (see src/engine/native.rs).
+oi-kit-agent = { version = "=0.1.0-alpha.16", default-features = false, features = ["rustls-tls"] }
+oi-kit-providers = { version = "=0.1.0-alpha.16", default-features = false, features = ["rustls-tls"] }
+oi-kit-provider-types = { version = "=0.1.0-alpha.16" }
+oi-kit-context-management = { version = "=0.1.0-alpha.16" }
+rmcp = { version = "=3.17.1", default-features = false }
+anyhow = "1"
+async-trait = "0.1"
+futures = "0.3"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+similar = "2"
+tokio = { version = "1", features = ["fs", "io-util", "macros", "net", "process", "rt-multi-thread", "sync", "time"] }
+tokio-util = "0.7"
+
+[dev-dependencies]
+tempfile = "3"
