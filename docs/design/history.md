@@ -39,17 +39,22 @@ Beyond the spikes:
   stays open in Ridgerunner until the next move, and a release ships whichever engine was
   pinned when it was tagged.
 
+- **A native agent, Waxwing, before 1.0.** Ridgerunner's own agent harness, drawn by the app
+  itself where other agents get a terminal: replies as rendered markdown, each tool call linked
+  to its file, edits in Changes, and the agent's state known for certain. It's built on goose's
+  loop library (`oi-kit-agent`) on the user's own API key, in a `waxwing` binary that is both a
+  CLI and what `ridged` runs for each session over pipes; `ridged` itself gains no network code.
+  It's a third agent beside Claude Code and GitHub Copilot, which stay in a terminal. The first
+  run builds the skeleton (the loop, its session store, the tools, the session in `ridged` and
+  the native view); review, a terminal per command, context chips, pickers, plan mode and undo
+  come in runs after it. The decisions are in `docs/decisions/2026-12-29-waxwing-*.md`, from the
+  spikes `spike/native-agent` and `spike/waxwing-loop`. This replaces the earlier note to try
+  oh-my-pi's RPC mode, which the first spike weighed against goose and left.
+
 After 1.0:
 
 - Hover docs and jump-to-definition, through language servers run by the daemon.
 - Port forwarding, for remote previews.
-- **To try: a native agent, without writing an agent harness.** oh-my-pi (`omp`), a fork of pi,
-  is built to be embedded: an RPC mode over stdio, JSON lines of commands and events, for custom
-  interfaces. The app would draw omp itself in GPUI, rather than in a terminal: replies as
-  rendered markdown, edits in the diff view, each tool call linked to its file or browser tab,
-  extensions' dialogs as real buttons, and the agent's state known for certain. omp only, as one
-  protocol is a bounded amount of work; Claude Code and other agents stay in a terminal. Checked
-  against pi 1.8.0's RPC docs, not omp's yet.
 - Whatever the first weeks of daily use show is missing.
 
 ### The first spike
