@@ -565,7 +565,7 @@ struct SessionState {
     keeper: Option<commands::Keeper>,
     /// A command Waxwing runs: its output as plain text so far, and where
     /// it goes when the command ends.
-    capture: Option<(commands::Plain, String, Captured)>,
+    capture: Option<(commands::Plain, commands::Ends, Captured)>,
     /// Stopped from the app.
     stopped: bool,
 }
@@ -2036,6 +2036,10 @@ struct Started {
 /// it ends.
 type Captured = mpsc::Sender<(Option<u32>, String)>;
 
+/// The most of a captured command's output kept, from its start and its
+/// end: more than Waxwing gives its model of it.
+const CAPTURED_BYTES: usize = 256 * 1024;
+
 /// Starts a terminal session, attached to `attach` if given: a client and
 /// where its events go. Without one, as for a command Waxwing runs while no
 /// app is attached, it runs detached until an app attaches.
@@ -2124,7 +2128,10 @@ fn start_pty(
             attached: attach.clone(),
             cwd,
             keeper,
-            capture: capture.map(|to| (commands::Plain::default(), String::new(), to)),
+            capture: capture.map(|to| {
+                let ends = commands::Ends::new(CAPTURED_BYTES);
+                (commands::Plain::default(), ends, to)
+            }),
             stopped: false,
         }),
     });
@@ -2172,10 +2179,8 @@ fn start_pty(
                     if let Some(keeper) = &mut state.keeper {
                         keeper.output(&buffer[..n]);
                     }
-                    if let Some((plain, text, _)) = &mut state.capture
-                        && (text.len() as u64) < proto::MAX_OUTPUT
-                    {
-                        text.push_str(&plain.feed(&buffer[..n]));
+                    if let Some((plain, text, _)) = &mut state.capture {
+                        text.push(&plain.feed(&buffer[..n]));
                     }
                     if let Some((_, tx)) = &state.attached {
                         let _ = tx.send(Event::PtyOutput {
@@ -2205,8 +2210,8 @@ fn start_pty(
             (state.keeper.take(), state.stopped, state.capture.take())
         };
         if let Some((mut plain, mut text, to)) = capture {
-            text.push_str(&plain.finish());
-            let _ = to.send((code, text));
+            text.push(&plain.finish());
+            let _ = to.send((code, text.take()));
         }
         if let Some(keeper) = keeper {
             let live = |s: &str| server.sessions.lock().unwrap().contains_key(s);
