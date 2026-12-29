@@ -86,6 +86,12 @@ for built in "$dev"/built/ridged-*; do
     printf '\n%s\n' "$mark" >>"$dev/ridged/$name.new"
     mv -f "$dev/ridged/$name.new" "$dev/ridged/$name"
 done
+# waxwing, beside each, as built: the app names its copies by their own build.
+for built in "$dev"/built/waxwing-*; do
+    name=$(basename "$built")
+    cp "$built" "$dev/ridged/$name.new"
+    mv -f "$dev/ridged/$name.new" "$dev/ridged/$name"
+done
 
 # Left for the next run to find, even if this script is killed.
 if [ -n "$keep" ]; then touch "$dev/kept"; else rm -f "$dev/kept"; fi
