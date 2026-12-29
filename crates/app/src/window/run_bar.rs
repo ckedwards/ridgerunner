@@ -175,15 +175,28 @@ impl Root {
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(t.bright)
                                 .child(short_count(n)),
+                            // Drawn, not typed, to be sharp, and out in the
+                            // corner, clear of the icon.
                             Mark::Pull(stands, _) => div()
                                 .absolute()
-                                .bottom(px(0.))
-                                .right(px(2.))
-                                .text_size(px(10.))
-                                .line_height(px(12.))
-                                .font_weight(FontWeight::BOLD)
-                                .text_color(stands.color(t))
-                                .child(stands.sign()),
+                                .bottom(px(-1.))
+                                .right(px(-1.))
+                                .size(px(11.))
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .child(match stands.icon() {
+                                    Some(path) => svg()
+                                        .path(path)
+                                        .size(px(11.))
+                                        .text_color(stands.color(t))
+                                        .into_any_element(),
+                                    None => div()
+                                        .size(px(7.))
+                                        .rounded_full()
+                                        .bg(stands.color(t))
+                                        .into_any_element(),
+                                }),
                         }
                     })),
             );

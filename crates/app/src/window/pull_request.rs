@@ -22,11 +22,12 @@ pub(super) enum Standing {
 }
 
 impl Standing {
-    pub(super) fn sign(self) -> &'static str {
+    /// Its sign as an icon; none while running, which is a dot.
+    pub(super) fn icon(self) -> Option<&'static str> {
         match self {
-            Standing::Failing => "✗",
-            Standing::Running => "●",
-            Standing::Passed | Standing::Merged => "✓",
+            Standing::Failing => Some("icons/close.svg"),
+            Standing::Running => None,
+            Standing::Passed | Standing::Merged => Some("icons/check.svg"),
         }
     }
 
