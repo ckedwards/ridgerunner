@@ -389,8 +389,11 @@ pub enum Request {
 #[derive(Serialize, Deserialize, Debug, Clone)]
 pub struct WaxwingOpen {
     /// The run's session name, as for its terminals: `<workspace>#<run>…`.
-    /// It names the session's log too, made safe for a file name.
     pub session: String,
+    /// The run agent's conversation, a UUID: Waxwing's ID for the session,
+    /// which names its log. A run's number, and so its session name, is
+    /// used again by a later run; this isn't.
+    pub conversation: String,
     /// The worktree.
     pub dir: String,
     /// The app that starts it, as in `PtyOpen`.
@@ -1431,6 +1434,7 @@ mod tests {
         let mut bytes = Vec::new();
         let open = WaxwingOpen {
             session: "w#r".into(),
+            conversation: "0b6f3f1e-58a4-4c55-9d2e-6c3b8f0e2a71".into(),
             dir: "/w".into(),
             owner: "me".into(),
             build: "0123456789abcdef".into(),

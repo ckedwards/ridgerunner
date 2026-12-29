@@ -60,7 +60,8 @@ pub struct Agent {
 struct View {
     /// The `opened` event, kept up to date: its entries and its state.
     opened: Option<waxwing_wire::Event>,
-    /// The last request's usage, for the context and cost shown.
+    /// The last request's usage, for the context shown, with the session's
+    /// cost so far.
     usage: Option<waxwing_wire::Event>,
     /// The pieces of the reply streaming now, until it's saved.
     streaming: Vec<waxwing_wire::Event>,
@@ -102,7 +103,12 @@ impl View {
                 }
             }
             E::Delta { .. } => self.streaming.push(event.clone()),
-            E::Usage { .. } => self.usage = Some(event.clone()),
+            E::Usage { session_cost, .. } => {
+                self.usage = Some(event.clone());
+                if let Some(E::Opened { cost, .. }) = &mut self.opened {
+                    *cost = *session_cost;
+                }
+            }
             E::TurnEnded { .. } => self.streaming.clear(),
             E::Accepted { .. } | E::Notice { .. } | E::Error { .. } => {}
         }
@@ -175,32 +181,13 @@ impl Agent {
         }
     }
 
-    /// The terminals of the commands it's running.
+    /// The terminals of the commands it's running, for the caller to end
+    /// as it ends. Its requests are taken with them, so a command whose
+    /// terminal is still starting finds its request gone and ends its own.
     fn terminals(&self) -> Vec<String> {
-        let requests = self.requests.lock().unwrap();
-        requests.values().flatten().cloned().collect()
+        let mut requests = self.requests.lock().unwrap();
+        requests.drain().filter_map(|(_, t)| t).collect()
     }
-}
-
-/// The session's ID in Waxwing, which names its log: the run's session name
-/// made safe for a file name, and told apart by a hash of the whole.
-pub fn session_id(name: &str) -> String {
-    let safe: String = (name.chars())
-        .map(|c| match c {
-            'a'..='z' | 'A'..='Z' | '0'..='9' | '-' | '_' => c,
-            _ => '_',
-        })
-        .collect();
-    let safe = safe.trim_matches('_');
-    let short: String = safe
-        .chars()
-        .rev()
-        .take(48)
-        .collect::<Vec<_>>()
-        .into_iter()
-        .rev()
-        .collect();
-    format!("{short}-{}", &proto::build_id(name.as_bytes())[..12])
 }
 
 /// The run's prefix, `<workspace>#<run>`, from a session name in it.
@@ -308,7 +295,7 @@ fn spawn(
     // The start line is the only one with the key, and it's wiped once
     // written.
     let mut line = serde_json::to_string(&Input::Start(Box::new(Start {
-        session: session_id(&open.session),
+        session: open.conversation.clone(),
         dir: PathBuf::from(&open.dir),
         log: None,
         key: open.key.clone(),
@@ -504,7 +491,7 @@ fn run(
         let mut requests = agent.requests.lock().unwrap();
         match requests.get_mut(&id) {
             Some(slot) => *slot = Some(terminal.clone()),
-            // Withdrawn while it started.
+            // Withdrawn, or waxwing ended, while it started.
             None => {
                 drop(requests);
                 end_sessions(server, std::slice::from_ref(&terminal));
@@ -641,7 +628,7 @@ leaked = any(key in v for v in os.environ.values()) or any(key in a for a in sys
 event({"kind": "notice", "text": "key %d leaked %s session %s" % (len(key), leaked, start["session"])})
 entries = []
 event({"kind": "opened", "session": start["session"], "dir": start["dir"], "model": "m",
-       "effort": "medium", "compact_at": 1, "entries": entries, "state": "idle"})
+       "effort": "medium", "compact_at": 1, "entries": entries, "state": "idle", "cost": 0})
 n = 0
 for line in sys.stdin:
     i = json.loads(line)
@@ -689,6 +676,7 @@ for line in sys.stdin:
             let (tx, rx) = mpsc::channel();
             let open = proto::WaxwingOpen {
                 session: "/w#1/agent".into(),
+                conversation: "c-1".into(),
                 dir: self.dir.join("work").to_string_lossy().into_owned(),
                 owner: "me".into(),
                 build: "0".into(),
@@ -775,8 +763,7 @@ for line in sys.stdin:
             Some(waxwing_wire::Event::Notice { text }) => Some(text),
             _ => None,
         });
-        let id = session_id("/w#1/agent");
-        assert_eq!(said.unwrap(), format!("key 18 leaked False session {id}"));
+        assert_eq!(said.unwrap(), "key 18 leaked False session c-1");
 
         prompt(&fake, "printf 'made %s' here; exit 3");
         let seen = until(&rx, ended);
@@ -887,20 +874,6 @@ for line in sys.stdin:
     }
 
     #[test]
-    fn a_session_id_is_safe_and_its_own() {
-        let a = session_id("/srv/my \"api\"#3/agent");
-        assert!(
-            a.chars()
-                .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_'),
-            "{a}"
-        );
-        assert!(a.starts_with("srv_my__api__3_agent-"), "{a}");
-        assert_ne!(a, session_id("/srv/my_api_#3/agent"));
-        let long = session_id(&format!("/{}#1/agent", "x".repeat(300)));
-        assert!(long.len() <= 64, "{long}");
-    }
-
-    #[test]
     fn a_run_is_its_sessions_prefix() {
         assert_eq!(run_prefix("/srv/api#3/agent"), "/srv/api#3");
     }
@@ -938,6 +911,7 @@ for line in sys.stdin:
             compact_at: 1,
             entries: vec![entry("a", "one")],
             state: State::Idle,
+            cost: 0.01,
         });
         view.apply(&E::State {
             state: State::Running,
@@ -968,5 +942,23 @@ for line in sys.stdin:
             panic!()
         };
         assert_eq!(entries.len(), 1);
+
+        // The session's cost, as the last request's usage gives it.
+        let usage = waxwing_wire::Usage {
+            input: 1,
+            output: 1,
+            cache_read: 0,
+            cache_write: 0,
+            context: 2,
+            cost: Some(0.002),
+        };
+        view.apply(&E::Usage {
+            usage,
+            session_cost: 0.012,
+        });
+        let Some(E::Opened { cost, .. }) = &view.opened else {
+            panic!()
+        };
+        assert_eq!(*cost, 0.012);
     }
 }

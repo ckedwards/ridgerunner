@@ -73,7 +73,9 @@ One small static binary runs wherever a workspace lives. The app never touches a
   - **As its host,** `ridged` approves each tool call by policy (all, until review comes), and
     runs each command in a terminal of the run, `<workspace>#<run>/cmd-<call>`, kept as a
     Commands tab's command is, which the app can attach to. The command's output goes back to
-    the agent as plain text.
+    the agent as plain text: its start and its end, when it's long.
+  - **The log** is named by the run agent's conversation, a UUID, as Claude Code's are, not by
+    the session name: a later run takes a closed run's number, and a new agent starts fresh.
   - **One writer:** `waxwing` locks the session's log, and after an update `ridged` first asks
     other builds' servers to end the session there, with the `End` they already take.
 - **Watches what git doesn't ignore:** each folder git doesn't ignore, without recursion, and
