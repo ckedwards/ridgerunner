@@ -326,6 +326,17 @@ and a restart. No real agent has used it, and nothing was tried on macOS.
       off screen: the page was told it was hidden 30 seconds after the last call, and woken by
       the next.
 
+## The agent closes runs
+
+Tried in the dev build on Linux on 2026-12-28 by calling `close_run` through `ridged mcp` by hand,
+from a stand-in agent, on runs with a page, a shell and a file open. No real agent has made the
+calls since the fix.
+
+- [ ] **In the installed app,** ask Claude in one run to close another whose branch isn't
+      merged, with its worktree and branch. The first call is refused, and once you agree, the
+      forced one closes it: the run, its worktree and its branch go, and the app stays up. The
+      same for a run on screen, and for Claude's own.
+
 ## The agent shows a file or a page
 
 Tried in the dev build by running `ridged mcp` by hand in a run's agent session, with typing

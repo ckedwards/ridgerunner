@@ -372,7 +372,9 @@ type Checked = Box<dyn FnOnce(Result<(), String>, &mut App)>;
 
 /// Checks what a close would lose, unless forced: the uncommitted changes of
 /// the worktree at `changes`, then whether `merged`'s branch is merged in
-/// its repository. `then` hears whether the close may go ahead, or why not.
+/// its repository. `then` hears whether the close may go ahead, or why not,
+/// always after the update this is called in: it updates the root, which may
+/// be what's calling.
 fn check(
     host: Entity<Host>,
     changes: Option<String>,
@@ -409,7 +411,7 @@ fn check(
         });
     }
     let Some((repo, branch)) = merged else {
-        return then(Ok(()), cx);
+        return cx.defer(move |cx| then(Ok(()), cx));
     };
     host.update(cx, |h, _| {
         let b = branch.clone();
@@ -560,6 +562,29 @@ mod tests {
             removing_for_agent(&closing, &only_worktree, stack)
                 .branches
                 .is_empty()
+        );
+    }
+
+    /// As `tool_call` asks, within an update of the window's root: an answer
+    /// that came before it was over would update the root again, which panics.
+    #[gpui::test]
+    fn a_close_with_nothing_to_check_goes_ahead_after_the_update_asking(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        struct Asker(Option<Result<(), String>>);
+        let target = Target::parse("local").unwrap();
+        let daemon = Arc::new(Daemon { builds: Vec::new() });
+        let host = cx.new(|cx| Host::unconnected(target, daemon, "me".into(), cx));
+        let asker = cx.new(|_| Asker(None));
+        asker.update(cx, |_, cx| {
+            let this = cx.entity();
+            let then: Checked =
+                Box::new(move |result, cx| this.update(cx, |asker, _| asker.0 = Some(result)));
+            check(host, None, None, then, cx);
+        });
+        assert_eq!(
+            asker.read_with(cx, |asker, _| asker.0.clone()),
+            Some(Ok(()))
         );
     }
 
