@@ -1761,8 +1761,9 @@ top branch down to the trunk.
   directory, which lists each stack's trunk and its branches from the bottom, and watches it
   with the branches. It works out "needs rebase" itself with git, rather than running
   `gh stack view --json`, which costs a process and can reach GitHub, on every look. A host
-  without `gh stack` has no controls, and a branch in no stack only Create stack; their base
-  is the pull request's or the default branch, as before. A branch added to the stack only on GitHub
+  without `gh stack` has no controls, only Create stack grayed out for a branch in no stack, as
+  in [gh on the host](#gh-on-the-host), and a branch in no stack has only Create stack; their
+  base is the pull request's or the default branch, as before. A branch added to the stack only on GitHub
   ("Add to stack") reaches the file with `gh stack sync`; until then the pull request's base
   still gives Branch mode the branch below.
 
@@ -1777,6 +1778,10 @@ says when they're missing, rather than leaving the chip's parts out without a wo
 - **Said only where it matters:** a missing or signed-out `gh` for a repository with a remote
   on GitHub, and a missing `gh stack` for a branch in a stack. A folder elsewhere never hears
   of them.
+- **Create stack without `gh stack`,** for a branch in no stack: where `gh` is otherwise ready
+  and the repository is on GitHub, the panel has Create stack grayed out, "Needs gh stack,
+  which isn't installed", with the command to copy and Fix with AI. The chip says nothing of
+  it, so whoever doesn't use stacks isn't nagged. It works as soon as `gh stack` is found.
 - **On the chip and in its panel:** the chip turns amber with a short word ("no gh", "gh
   signed out", "no gh stack"), and its panel says what's off and the fix, with the command to
   copy. Never a popup or a system notification.
@@ -2305,8 +2310,6 @@ one 908-byte version from January 2021, a library only, with no command and no r
 - How `gh stack`'s file marks a branch once its pull request is merged and synced, and whether
   the place in the stack should then leave it out, as GitHub's "1/2" may. A merged branch
   that's been deleted here is left out already.
-- `gh stack` installed after `ridged` started isn't seen until it starts again: whether it's
-  there is asked once.
 - Whether `CwdChanged` fires when Claude Code moves itself into a worktree it makes (its
   `--worktree`), as well as after a `cd`.
 - Whether the app should keep an SSH ControlMaster of its own. It halved reconnects in the
@@ -2586,6 +2589,8 @@ one 908-byte version from January 2021, a library only, with no command and no r
 | 2026-12-28 | `ridged mcp`'s instructions say when and how a stack's next branch joins it: when the agent creates it, before committing or pushing, with `gh stack add` or `gh stack init`. An agent had made and pushed one with plain git, and until `gh stack` knew of it the run looked as if it held an unrelated branch. The user's decision |
 | 2026-12-28 | Proposed, the details of that: where `gh stack` isn't installed, the branch is made with git and its pull request takes the branch below as its base; and another agent's request is placed by the same test as the user's, so work that doesn't depend on the run's branch or stack gets `start_run` even when the message asks for it in that run |
 | 2026-12-28 | CI's macOS jobs run on pushes to master, nightly and by hand, not on every pull request, and aren't required checks: they were slow, often timed out and held up merging. Whether to require them is decided once they've been green for a week or two. The release's macOS package isn't part of this, and stays paused. The user's decision |
+| 2026-12-28 | Without `gh stack`, a branch in no stack has Create stack grayed out in the chip's panel, saying why and how to fix it, in place of leaving it out: the app can make stacks, and nothing said so or what it needs. The chip stays as it is, with no amber and no "no gh stack". The user's decision |
+| 2026-12-28 | For that row: the words "Needs gh stack, which isn't installed."; the command, Copy and Fix with AI under it, as in the note for a branch in a stack; only the "+" and "Create stack" grayed, so why and the fix stay readable; and nothing while `gh` hasn't answered. The implementation's |
 
 ## References
 

@@ -5,12 +5,13 @@
 //! none, starts one with it; or, for a branch of a stack made elsewhere and
 //! not yet here, Get the whole stack brings it. Missing or signed-out `gh`,
 //! and a missing `gh stack`, are said on the chip and in the panel, with Fix
-//! with AI for what the agent can install. Also Branch mode's base before
+//! with AI for what the agent can install; for a branch in no stack, a
+//! missing `gh stack` only grays out Create stack. Also Branch mode's base before
 //! there's a pull request, and the run's ⋯ menu. The page never moves the run.
 
 use super::*;
 use gpui::{Anchor, ClipboardItem, point};
-use proto::{PullRequest, StackMove};
+use proto::{GhStatus, PullRequest, StackMove};
 
 /// A new branch's name, typed in the chip's panel, for the run it goes on.
 pub(super) struct NamingBranch {
@@ -83,23 +84,27 @@ impl GhProblem {
                  it's done. Don't sign it in: I'll run `gh auth login` myself.",
             ),
             GhProblem::NoStack => Some(
-                "Ridgerunner needs the gh stack extension on this machine to move this run \
-                 along its stack, and it isn't installed. Please install it with `gh extension \
-                 install github/gh-stack`, check that `gh stack --version` works, and tell me \
-                 when it's done.",
+                "Ridgerunner needs the gh stack extension on this machine to make stacks of \
+                 branches and move runs along them, and it isn't installed. Please install it \
+                 with `gh extension install github/gh-stack`, check that `gh stack --version` \
+                 works, and tell me when it's done.",
             ),
             GhProblem::SignedOut => None,
         }
     }
 }
 
-/// What's wrong with `gh` for the run at `path`, only where it matters: a
-/// missing or signed-out `gh` for a repository on GitHub, a missing
-/// `gh stack` for a branch in a stack, here or on GitHub.
+/// What's wrong with `gh` for the run at `path`, for its chip and panel.
 pub(super) fn gh_problem(ws: &Workspace, path: &str, cx: &App) -> Option<GhProblem> {
     let host = ws.host.read(cx);
-    let gh = host.gh(path)?;
     let in_stack = host.stack(path).is_some() || host.remote_stack(path).is_some();
+    problem_of(host.gh(path)?, in_stack)
+}
+
+/// What's wrong with `gh`, only where it matters: a missing or signed-out
+/// `gh` for a repository on GitHub, a missing `gh stack` for a branch in a
+/// stack, here or on GitHub.
+fn problem_of(gh: GhStatus, in_stack: bool) -> Option<GhProblem> {
     if !gh.installed {
         (gh.on_github || in_stack).then_some(GhProblem::NotInstalled)
     } else if !gh.signed_in && gh.on_github {
@@ -108,6 +113,30 @@ pub(super) fn gh_problem(ws: &Workspace, path: &str, cx: &App) -> Option<GhProbl
         Some(GhProblem::NoStack)
     } else {
         None
+    }
+}
+
+/// The panel's Create stack.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum CreateStack {
+    Ready,
+    /// Grayed out, with why and the fix.
+    NeedsGhStack,
+    Absent,
+}
+
+/// Create stack, by `gh` as last asked: for a branch in no stack, here or
+/// on GitHub. Without `gh stack` it's grayed out where `gh` is otherwise
+/// ready and the repository is on GitHub; elsewhere it's left out, as it is
+/// until `gh` is known. The chip says nothing of it, so whoever doesn't use
+/// stacks isn't nagged.
+fn create_stack(gh: Option<GhStatus>, in_stack: bool) -> CreateStack {
+    match gh {
+        Some(gh) if !in_stack && gh.stack => CreateStack::Ready,
+        Some(gh) if !in_stack && gh.on_github && problem_of(gh, in_stack).is_none() => {
+            CreateStack::NeedsGhStack
+        }
+        _ => CreateStack::Absent,
     }
 }
 
@@ -613,27 +642,14 @@ impl Root {
             );
 
         if let Some(problem) = problem {
-            let fix = problem.fix();
-            let mut buttons = vec![if problem == GhProblem::NotInstalled {
-                note_button(t, "gh-fix", "Open", false).on_click(cx.listener(
-                    move |this, _, _, cx| {
-                        this.close_chip_panel(cx);
-                        this.open_page(ws_id, run_id, fix.to_string(), cx)
-                    },
-                ))
-            } else {
-                note_button(t, "gh-fix", "Copy", false).on_click(cx.listener(move |_, _, _, cx| {
-                    cx.write_to_clipboard(ClipboardItem::new_string(fix.to_string()))
-                }))
-            }];
-            if problem.request().is_some() {
-                buttons.push(note_button(t, "fix-with-ai", "Fix with AI", true).on_click(
-                    cx.listener(move |this, _, window, cx| {
-                        this.fix_with_ai(ws_id, run_id, problem, window, cx)
-                    }),
-                ));
-            }
-            panel = panel.child(note(t, problem.title(), problem.why(), fix, buttons));
+            let buttons = fix_buttons(t, problem, ws_id, run_id, cx);
+            panel = panel.child(note(
+                t,
+                problem.title(),
+                problem.why(),
+                problem.fix(),
+                buttons,
+            ));
         }
         if let Some(s) = stack.as_ref().filter(|s| s.needs_rebase) {
             let copy = note_button(t, "rebase-copy", "Copy", false).on_click(cx.listener(
@@ -669,7 +685,8 @@ impl Root {
                     d.bg(t.hover).border_l_2().border_color(t.accent)
                 })
         };
-        let has_gh_stack = host.gh(&run.path).is_some_and(|g| g.stack);
+        let gh = host.gh(&run.path);
+        let has_gh_stack = gh.is_some_and(|g| g.stack);
         // A branch of a stack on GitHub that isn't here: the stack's size,
         // to get it rather than start another.
         let remote = (stack.is_none())
@@ -677,9 +694,10 @@ impl Root {
             .flatten();
         // A new branch: on top of the stack, or starting one. Either needs
         // gh stack.
+        let create = create_stack(gh, stack.is_some() || remote.is_some());
         let can_make = match &stack {
             Some(s) => s.can_move,
-            None => has_gh_stack && remote.is_none(),
+            None => create == CreateStack::Ready,
         };
         let naming = (self.naming_branch.as_ref()).filter(|n| n.ws == ws_id && n.run == run_id);
         let make = if let Some(naming) = naming {
@@ -704,6 +722,33 @@ impl Root {
                     }))
                     .child(div().text_color(t.muted).child("+"))
                     .child(div().text_color(t.bright).child(label)),
+            )
+        } else if create == CreateStack::NeedsGhStack {
+            let problem = GhProblem::NoStack;
+            let buttons = fix_buttons(t, problem, ws_id, run_id, cx);
+            Some(
+                row("stack-add".into(), false)
+                    .child(div().opacity(0.45).text_color(t.muted).child("+"))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .flex_1()
+                            .min_w_0()
+                            .child(
+                                div()
+                                    .opacity(0.45)
+                                    .text_color(t.bright)
+                                    .child("Create stack"),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(12.))
+                                    .text_color(t.muted)
+                                    .child("Needs gh stack, which isn't installed."),
+                            )
+                            .child(fix_line(t, problem.fix(), buttons)),
+                    ),
             )
         } else {
             None
@@ -861,26 +906,57 @@ fn note(t: &Theme, title: &str, why: &str, fix: &str, buttons: Vec<Stateful<Div>
                 .child(format!("⚠ {title}")),
         )
         .child(div().child(why.to_string()))
+        .child(fix_line(t, fix, buttons))
+}
+
+/// The fix to copy, with its buttons.
+fn fix_line(t: &Theme, fix: &str, buttons: Vec<Stateful<Div>>) -> Div {
+    div()
+        .mt(px(7.))
+        .flex()
+        .items_center()
+        .gap(px(8.))
+        .px(px(8.))
+        .py(px(4.))
+        .rounded(px(5.))
+        .bg(t.chrome)
         .child(
-            div()
-                .mt(px(7.))
-                .flex()
-                .items_center()
-                .gap(px(8.))
-                .px(px(8.))
-                .py(px(4.))
-                .rounded(px(5.))
-                .bg(t.chrome)
-                .child(
-                    Clipped::new(fix.to_string())
-                        .el(SharedString::from(format!("note-{fix}")))
-                        .flex_1()
-                        .font_family(theme::mono())
-                        .text_size(px(12.))
-                        .text_color(t.bright),
-                )
-                .children(buttons),
+            Clipped::new(fix.to_string())
+                .el(SharedString::from(format!("note-{fix}")))
+                .flex_1()
+                .font_family(theme::mono())
+                .text_size(px(12.))
+                .text_color(t.bright),
         )
+        .children(buttons)
+}
+
+/// What fixes `problem` for the run: Copy, or Open for a page, and Fix with
+/// AI where the agent can do it.
+fn fix_buttons(
+    t: &Theme,
+    problem: GhProblem,
+    ws: u64,
+    run: u32,
+    cx: &Context<Root>,
+) -> Vec<Stateful<Div>> {
+    let fix = problem.fix();
+    let mut buttons = vec![if problem == GhProblem::NotInstalled {
+        note_button(t, "gh-fix", "Open", false).on_click(cx.listener(move |this, _, _, cx| {
+            this.close_chip_panel(cx);
+            this.open_page(ws, run, fix.to_string(), cx)
+        }))
+    } else {
+        note_button(t, "gh-fix", "Copy", false).on_click(cx.listener(move |_, _, _, cx| {
+            cx.write_to_clipboard(ClipboardItem::new_string(fix.to_string()))
+        }))
+    }];
+    if problem.request().is_some() {
+        buttons.push(note_button(t, "fix-with-ai", "Fix with AI", true).on_click(
+            cx.listener(move |this, _, window, cx| this.fix_with_ai(ws, run, problem, window, cx)),
+        ));
+    }
+    buttons
 }
 
 pub(super) fn note_button(
@@ -1173,6 +1249,72 @@ mod tests {
         let (under, list) = heard(300.);
         assert_eq!(under, ["move", "wheel", "press"], "beside the card");
         assert_eq!(list, px(-30.));
+    }
+
+    /// `gh` ready, `gh stack` too, for a repository on GitHub.
+    const READY: GhStatus = GhStatus {
+        installed: true,
+        signed_in: true,
+        stack: true,
+        on_github: true,
+    };
+
+    #[test]
+    fn create_stack_is_on_with_gh_stack_for_a_branch_in_none() {
+        assert_eq!(create_stack(Some(READY), false), CreateStack::Ready);
+        assert_eq!(create_stack(Some(READY), true), CreateStack::Absent);
+        // A repository that isn't on GitHub can have stacks too.
+        let elsewhere = GhStatus {
+            on_github: false,
+            ..READY
+        };
+        assert_eq!(create_stack(Some(elsewhere), false), CreateStack::Ready);
+    }
+
+    #[test]
+    fn create_stack_is_grayed_out_without_gh_stack_and_the_chip_is_quiet() {
+        let gh = GhStatus {
+            stack: false,
+            ..READY
+        };
+        assert_eq!(create_stack(Some(gh), false), CreateStack::NeedsGhStack);
+        assert_eq!(problem_of(gh, false), None);
+        // In a stack, the chip and the note say it instead.
+        assert_eq!(create_stack(Some(gh), true), CreateStack::Absent);
+        assert_eq!(problem_of(gh, true), Some(GhProblem::NoStack));
+    }
+
+    #[test]
+    fn create_stack_is_absent_where_gh_is_unknown_unready_or_does_not_matter() {
+        assert_eq!(create_stack(None, false), CreateStack::Absent);
+        let signed_out = GhStatus {
+            signed_in: false,
+            stack: false,
+            ..READY
+        };
+        let missing = GhStatus {
+            installed: false,
+            ..signed_out
+        };
+        // Their own notes say what's off.
+        for (gh, problem) in [
+            (signed_out, GhProblem::SignedOut),
+            (missing, GhProblem::NotInstalled),
+        ] {
+            assert_eq!(create_stack(Some(gh), false), CreateStack::Absent);
+            assert_eq!(problem_of(gh, false), Some(problem));
+        }
+        // A repository elsewhere never hears of gh or gh stack.
+        for signed_in in [true, false] {
+            let elsewhere = GhStatus {
+                signed_in,
+                stack: false,
+                on_github: false,
+                ..READY
+            };
+            assert_eq!(create_stack(Some(elsewhere), false), CreateStack::Absent);
+            assert_eq!(problem_of(elsewhere, false), None);
+        }
     }
 
     #[test]
