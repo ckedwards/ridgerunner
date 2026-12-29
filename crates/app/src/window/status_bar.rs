@@ -304,17 +304,7 @@ impl Root {
                         .on_click(cx.listener(move |this, _, _, cx| this.dismiss_notice(at, cx))),
                 )
         });
-        let card = div()
-            .w(px(440.))
-            .flex()
-            .flex_col()
-            .bg(t.raised)
-            .border_1()
-            .border_color(t.border)
-            .rounded(px(9.))
-            .shadow_lg()
-            .overflow_hidden()
-            .text_size(px(12.5))
+        let card = stack::popup(t, 440.)
             .whitespace_normal()
             .on_mouse_down_out(cx.listener(|this, ev: &MouseDownEvent, _, cx| {
                 this.notices_open.press_outside(ev);

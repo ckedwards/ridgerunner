@@ -824,8 +824,10 @@ fn hung_below((border, gap): (f32, f32), card: Div) -> AnyElement {
         .into_any_element()
 }
 
-/// A floating card: the chip's panel or the ⋯ menu.
-fn popup(t: &Theme, width: f32) -> Div {
+/// A floating card: the chip's panel, the ⋯ menu or the status bar's
+/// notices. The wheel, clicks and hover over it stop at it, rather than
+/// reach the page or terminal under it.
+pub(super) fn popup(t: &Theme, width: f32) -> Div {
     div()
         .w(px(width))
         .flex()
@@ -1119,6 +1121,58 @@ mod tests {
         assert!(least < narrow, "{least} < {narrow}");
         assert_eq!(after, AFTER);
         assert_eq!(chip_at(long, 100., cx).0, least);
+    }
+
+    /// A card with a list that scrolls, over the left of what hears the
+    /// mouse as a page and a terminal do.
+    #[derive(Default)]
+    struct Over {
+        list: gpui::ScrollHandle,
+        heard: Vec<&'static str>,
+    }
+
+    impl Render for Over {
+        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            let t = Theme::new(crate::theme::Pair::House, true);
+            let list = div()
+                .id("list")
+                .h(px(100.))
+                .overflow_y_scroll()
+                .track_scroll(&self.list)
+                .child(div().h(px(500.)));
+            let under = div()
+                .id("under")
+                .size_full()
+                .on_scroll(cx.listener(|this, _, _, _| this.heard.push("wheel")))
+                .on_any_mouse_down(cx.listener(|this, _, _, _| this.heard.push("press")))
+                .on_mouse_move(cx.listener(|this, _, _, _| this.heard.push("move")));
+            div()
+                .size_full()
+                .child(deferred(anchored().child(popup(&t, 200.).child(list))))
+                .child(under)
+        }
+    }
+
+    #[gpui::test]
+    fn the_mouse_over_a_card_does_not_reach_what_is_under_it(cx: &mut gpui::TestAppContext) {
+        let (view, cx) = cx.add_window_view(|_, _| Over::default());
+        cx.simulate_resize(size(px(400.), px(300.)));
+        cx.run_until_parked();
+        let mut heard = |x: f32| {
+            let (at, none) = (point(px(x), px(50.)), gpui::Modifiers::none());
+            cx.simulate_mouse_move(at, None, none);
+            cx.simulate_event(gpui::ScrollEvent {
+                position: at,
+                delta: gpui::ScrollDelta::Pixels(point(px(0.), px(-30.))),
+                ..Default::default()
+            });
+            cx.simulate_click(at, none);
+            view.update(cx, |v, _| (std::mem::take(&mut v.heard), v.list.offset().y))
+        };
+        assert_eq!(heard(100.), (vec![], px(-30.)), "only the list scrolls");
+        let (under, list) = heard(300.);
+        assert_eq!(under, ["move", "wheel", "press"], "beside the card");
+        assert_eq!(list, px(-30.));
     }
 
     #[test]
