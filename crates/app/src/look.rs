@@ -73,6 +73,9 @@ impl AssetSource for Assets {
             "icons/file-diff.svg" => Ok(Some(Cow::Borrowed(include_bytes!(
                 "../assets/icons/file-diff.svg"
             )))),
+            "icons/git-pull-request.svg" => Ok(Some(Cow::Borrowed(include_bytes!(
+                "../assets/icons/git-pull-request.svg"
+            )))),
             "icons/files.svg" => Ok(Some(Cow::Borrowed(include_bytes!(
                 "../assets/icons/files.svg"
             )))),

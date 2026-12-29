@@ -66,6 +66,7 @@ pub enum Id {
     ShowBench,
     ShowFiles,
     ShowChanges,
+    ShowPullRequest,
     NextWorkspace,
     PreviousWorkspace,
     NewShell,
@@ -187,6 +188,13 @@ pub const TABLE: &[Shortcut] = &[
         "Show Changes",
         Everywhere,
         &["ctrl-3"],
+    ),
+    row(
+        Id::ShowPullRequest,
+        "show-pull-request",
+        "Show the pull request",
+        Everywhere,
+        &["ctrl-4"],
     ),
     row(
         Id::NewShell,

@@ -2,6 +2,7 @@
 //! views, with a small mark on those that have something to say; and the row
 //! over each view, with the run's chip at its end.
 
+use super::pull_request::{Standing, checks_say, standing};
 use super::*;
 
 /// The bar's width.
@@ -16,6 +17,8 @@ enum Mark {
     Unsaved,
     /// How many files changed.
     Count(usize),
+    /// How the pull request stands, and that in words.
+    Pull(Standing, String),
 }
 
 impl Mark {
@@ -26,6 +29,7 @@ impl Mark {
             Mark::Unsaved => "unsaved edits".into(),
             Mark::Count(1) => "1 file changed".into(),
             Mark::Count(n) => format!("{n} files changed"),
+            Mark::Pull(_, says) => says.clone(),
         }
     }
 }
@@ -43,6 +47,7 @@ fn icon_path(view: View) -> &'static str {
         View::Bench => "icons/panel-top.svg",
         View::Files => "icons/files.svg",
         View::Changes => "icons/file-diff.svg",
+        View::PullRequest => "icons/git-pull-request.svg",
     }
 }
 
@@ -51,11 +56,12 @@ fn shortcut(view: View) -> Id {
         View::Bench => Id::ShowBench,
         View::Files => Id::ShowFiles,
         View::Changes => Id::ShowChanges,
+        View::PullRequest => Id::ShowPullRequest,
     }
 }
 
 impl Root {
-    fn mark(&self, run: &Run, view: View, cx: &App) -> Option<Mark> {
+    fn mark(&self, ws: &Workspace, run: &Run, view: View, cx: &App) -> Option<Mark> {
         match view {
             View::Bench => (run.tabs.iter())
                 .any(|tab| {
@@ -67,12 +73,28 @@ impl Root {
             View::Changes => (run.changes.read(cx).count())
                 .filter(|n| *n > 0)
                 .map(Mark::Count),
+            View::PullRequest => {
+                let pr = ws.pull_request(&run.path, cx)?;
+                let stands = standing(pr)?;
+                let says = match (stands, pr.checks.1) {
+                    (Standing::Merged, _) => "merged".into(),
+                    (Standing::Failing, 0) => "changes asked for".into(),
+                    _ => checks_say(pr),
+                };
+                Some(Mark::Pull(stands, format!("#{}, {says}", pr.number)))
+            }
         }
     }
 
     /// The bar. With the agent filling the run no icon is filled, and a click
     /// on one brings its view back.
-    pub(super) fn run_bar(&self, run: &Run, t: &Theme, cx: &mut Context<Self>) -> Div {
+    pub(super) fn run_bar(
+        &self,
+        ws: &Workspace,
+        run: &Run,
+        t: &Theme,
+        cx: &mut Context<Self>,
+    ) -> Div {
         let hidden = self.agent_open && self.agent_wide;
         let mut bar = div()
             .w(px(WIDTH))
@@ -87,7 +109,7 @@ impl Root {
             .border_color(t.border);
         for view in View::ALL {
             let selected = !hidden && run.view == view;
-            let mark = self.mark(run, view, cx);
+            let mark = self.mark(ws, run, view, cx);
             let keys = cx.global::<Keys>().label(shortcut(view));
             let tip = SharedString::from(match &mark {
                 Some(mark) => format!("{}: {}  {keys}", view.name(), mark.says()),
@@ -153,6 +175,15 @@ impl Root {
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(t.bright)
                                 .child(short_count(n)),
+                            Mark::Pull(stands, _) => div()
+                                .absolute()
+                                .bottom(px(0.))
+                                .right(px(2.))
+                                .text_size(px(10.))
+                                .line_height(px(12.))
+                                .font_weight(FontWeight::BOLD)
+                                .text_color(stands.color(t))
+                                .child(stands.sign()),
                         }
                     })),
             );
@@ -175,6 +206,7 @@ impl Root {
             View::Files | View::Changes => {
                 (run.changes).update(cx, |v, cx| v.top_row(t, cx)).into()
             }
+            View::PullRequest => self.pull_request_row(ws, run, t, cx),
         };
         div()
             .h(px(32.))

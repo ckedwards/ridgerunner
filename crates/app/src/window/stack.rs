@@ -6,8 +6,7 @@
 //! not yet here, Get the whole stack brings it. Missing or signed-out `gh`,
 //! and a missing `gh stack`, are said on the chip and in the panel, with Fix
 //! with AI for what the agent can install. Also Branch mode's base before
-//! there's a pull request, the pull request's tab following the run, and the
-//! run's ⋯ menu. The page never moves the run.
+//! there's a pull request, and the run's ⋯ menu. The page never moves the run.
 
 use super::*;
 use gpui::{Anchor, ClipboardItem, point};
@@ -117,28 +116,16 @@ pub(super) fn gh_problem(ws: &Workspace, path: &str, cx: &App) -> Option<GhProbl
 /// there's one, the branch below in its stack; else the default branch.
 pub(super) fn branch_base(ws: &Workspace, path: &str, cx: &App) -> Option<String> {
     let host = ws.host.read(cx);
-    let from_pull_request = shown_pull_request(ws, path, cx)
+    let from_pull_request = ws
+        .pull_request(path, cx)
         .filter(|pr| pr.state == "OPEN")
         .map(|pr| pr.base.clone());
     from_pull_request.or_else(|| host.stack(path).map(|s| s.below().to_string()))
 }
 
-/// The pull request of the branch checked out at `path`, as last asked.
-pub(super) fn shown_pull_request<'a>(
-    ws: &'a Workspace,
-    path: &str,
-    cx: &App,
-) -> Option<&'a PullRequest> {
-    let branch = ws.host.read(cx).branch(path);
-    (ws.pull_requests.get(path))
-        .filter(|asked| asked.branch.as_deref() == branch)
-        .and_then(|asked| asked.pull_request.as_ref())
-}
-
-/// A pull request's state, review and checks, each in its color, as the
-/// chip and the panel show them.
-fn pull_request_marks(pr: &PullRequest, t: &Theme) -> Vec<Div> {
-    let (passed, failed, pending) = pr.checks;
+/// A pull request's state, when it isn't simply open, and its review, each
+/// in its color.
+pub(super) fn review_words(pr: &PullRequest, t: &Theme) -> Vec<(&'static str, Hsla)> {
     let state = match (pr.state.as_str(), pr.draft) {
         ("MERGED", _) => Some(("merged", t.renamed)),
         ("CLOSED", _) => Some(("closed", t.muted)),
@@ -151,6 +138,13 @@ fn pull_request_marks(pr: &PullRequest, t: &Theme) -> Vec<Div> {
         Some("REVIEW_REQUIRED") => Some(("review needed", t.muted)),
         _ => None,
     };
+    state.into_iter().chain(review).collect()
+}
+
+/// A pull request's state, review and checks, each in its color, as the
+/// chip and the panel show them.
+fn pull_request_marks(pr: &PullRequest, t: &Theme) -> Vec<Div> {
+    let (passed, failed, pending) = pr.checks;
     let checks = match (failed, pending) {
         (0, 0) if passed > 0 => Some((format!("✓ {passed}"), t.added)),
         (0, 0) => None,
@@ -160,9 +154,8 @@ fn pull_request_marks(pr: &PullRequest, t: &Theme) -> Vec<Div> {
     // In the purple of Close when merged's ◷, as the two go together.
     let auto_merge = (pr.state == "OPEN" && pr.auto_merge.is_some())
         .then(|| ("auto-merge".to_string(), t.merged));
-    [state, review]
+    review_words(pr, t)
         .into_iter()
-        .flatten()
         .map(|(s, c)| (s.to_string(), c))
         .chain(checks)
         .chain(auto_merge)
@@ -183,40 +176,6 @@ impl Root {
         let Some(run) = ws.run() else { return };
         let base = branch_base(ws, &run.path, cx);
         run.changes.update(cx, |c, cx| c.set_base(base, cx));
-    }
-
-    /// The run's pull request changed with its branch: a tab of the run on
-    /// the old one's page goes to the new one's, so the page follows the
-    /// run up and down its stack.
-    pub(super) fn follow_pull_request(
-        &mut self,
-        ws: u64,
-        path: &str,
-        old: &str,
-        new: &str,
-        cx: &App,
-    ) {
-        let Some(ws) = self.workspace_by_id(ws) else {
-            return;
-        };
-        let Some(run) = ws.runs.iter_mut().find(|r| r.path == path) else {
-            return;
-        };
-        for tab in run.tabs.iter_mut() {
-            if let Tab::Page {
-                url,
-                view,
-                agents: None,
-                ..
-            } = tab
-            {
-                match view {
-                    Some(v) if on_page(v.read(cx).url(), old) => v.read(cx).load(new),
-                    None if on_page(url, old) => *url = new.to_string(),
-                    _ => {}
-                }
-            }
-        }
     }
 
     /// Moves the run along its stack, through `gh stack` on the workspace's
@@ -282,38 +241,70 @@ impl Root {
         else {
             return;
         };
-        let branches = (workspace.host.read(cx).stack(&path)).map(|s| s.branches.clone());
+        let in_stack = workspace.host.read(cx).stack(&path).is_some();
         self.look_up_pull_request(ws, path.clone(), true, cx);
         let Some(workspace) = self.workspace_by_id(ws) else {
             return;
         };
         // The pull request as last known, kept while it's asked again.
-        let on_github = match (&branches, shown_pull_request(workspace, &path, cx)) {
-            (None, Some(pr)) => (workspace.host.read(cx).branch(&path))
+        let on_github = match (in_stack, workspace.pull_request(&path, cx)) {
+            (false, Some(pr)) => (workspace.host.read(cx).branch(&path))
                 .map(|branch| (branch.to_string(), pr.number)),
             _ => None,
         };
-        let this = cx.entity().downgrade();
         workspace.host.update(cx, |h, _| {
             h.ask_gh(path.clone());
             if let Some((branch, number)) = on_github {
                 h.ask_remote_stack(path.clone(), branch, number);
             }
-            if let Some(branches) = branches {
-                h.stack_pull_requests(path.clone(), branches, move |result, cx| {
-                    let _ = this.update(cx, |root, cx| {
-                        match result {
-                            Ok(pulls) => {
-                                root.stack_pulls.insert(path, pulls);
-                            }
-                            Err(e) => eprintln!("ridge: {path}: stack's pull requests: {e}"),
-                        }
-                        cx.notify();
-                    });
-                });
-            }
         });
+        self.ask_stack_pulls(ws, path, cx);
         cx.notify();
+    }
+
+    /// Asks for the pull requests of the stack's branches, for a branch in
+    /// one.
+    fn ask_stack_pulls(&mut self, ws: u64, path: String, cx: &mut Context<Self>) {
+        let this = cx.entity().downgrade();
+        let Some(workspace) = self.workspace_by_id(ws) else {
+            return;
+        };
+        let Some(branches) = (workspace.host.read(cx).stack(&path)).map(|s| s.branches.clone())
+        else {
+            return;
+        };
+        workspace.host.update(cx, |h, _| {
+            h.stack_pull_requests(path.clone(), branches, move |result, cx| {
+                let _ = this.update(cx, |root, cx| {
+                    match result {
+                        Ok(pulls) => {
+                            root.stack_pulls.insert(path, pulls);
+                        }
+                        Err(e) => eprintln!("ridge: {path}: stack's pull requests: {e}"),
+                    }
+                    cx.notify();
+                });
+            });
+        });
+    }
+
+    /// The run's pull request was asked again: the rest of its stack's are
+    /// asked for if they aren't known, so their pages open in the pull
+    /// request view.
+    pub(super) fn know_stack_pulls(&mut self, ws: u64, path: &str, cx: &mut Context<Self>) {
+        let unknown = self
+            .workspaces
+            .iter()
+            .find(|w| w.id == ws)
+            .is_some_and(|w| {
+                let known = self.stack_pulls.get(path);
+                (w.host.read(cx).stack(path)).is_some_and(|s| {
+                    known.is_none_or(|k| !k.iter().map(|(b, _)| b).eq(s.branches.iter()))
+                })
+            });
+        if unknown {
+            self.ask_stack_pulls(ws, path.to_string(), cx);
+        }
     }
 
     /// Closes the chip's panel and the ⋯ menu. Whether one was open.
@@ -428,7 +419,7 @@ impl Root {
         let branch = host.branch(&run.path)?.to_string();
         let stack = host.stack(&run.path).cloned();
         let problem = gh_problem(ws, &run.path, cx);
-        let pr = shown_pull_request(ws, &run.path, cx).cloned();
+        let pr = ws.pull_request(&run.path, cx).cloned();
         let alert = problem.is_some() || stack.as_ref().is_some_and(|s| s.needs_rebase);
         let (ws_id, run_id) = (ws.id, run.id);
         let open = self.chip_panel.shows(Opened {
@@ -582,7 +573,7 @@ impl Root {
         let branch = host.branch(&run.path)?.to_string();
         let stack = host.stack(&run.path).cloned();
         let problem = gh_problem(ws, &run.path, cx);
-        let shown = shown_pull_request(ws, &run.path, cx).cloned();
+        let shown = ws.pull_request(&run.path, cx).cloned();
         let pulls = self.stack_pulls.get(&run.path);
         let pull_of = |b: &str| -> Option<PullRequest> {
             if b == branch {
@@ -983,7 +974,7 @@ fn pull_request_lines(
 
 /// `url` is the pull request page at `page`, or one of its tabs, such as
 /// its files or checks.
-fn on_page(url: &str, page: &str) -> bool {
+pub(super) fn on_page(url: &str, page: &str) -> bool {
     url.strip_prefix(page)
         .is_some_and(|rest| rest.is_empty() || rest.starts_with(['/', '#', '?']))
 }

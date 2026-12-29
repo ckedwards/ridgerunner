@@ -2601,6 +2601,7 @@ fn parse_pull_request(json: &str) -> Result<proto::PullRequest, String> {
             .or_insert(check);
     }
     let mut checks = (0, 0, 0);
+    let mut failed: Option<&str> = None;
     for check in latest.into_values() {
         let word = |key: &str| check[key].as_str().unwrap_or_default();
         let outcome = match (word("__typename"), word("status"), word("conclusion")) {
@@ -2611,7 +2612,14 @@ fn parse_pull_request(json: &str) -> Result<proto::PullRequest, String> {
         match outcome {
             "SUCCESS" | "NEUTRAL" | "SKIPPED" => checks.0 += 1,
             "PENDING" | "EXPECTED" | "QUEUED" | "IN_PROGRESS" | "" => checks.2 += 1,
-            _ => checks.1 += 1,
+            _ => {
+                checks.1 += 1;
+                let name = match word("__typename") {
+                    "StatusContext" => word("context"),
+                    _ => word("name"),
+                };
+                failed = Some(failed.map_or(name, |first| first.min(name)));
+            }
         }
     }
     Ok(proto::PullRequest {
@@ -2622,6 +2630,7 @@ fn parse_pull_request(json: &str) -> Result<proto::PullRequest, String> {
         draft: v["isDraft"].as_bool().unwrap_or(false),
         review: Some(text("reviewDecision")).filter(|r| !r.is_empty()),
         checks,
+        failed: failed.filter(|n| !n.is_empty()).map(String::from),
         base: text("baseRefName"),
         auto_merge: auto_merge_method(&v["autoMergeRequest"]),
     })
@@ -4601,6 +4610,7 @@ mod tests {
         assert_eq!(pr.number, 12);
         assert_eq!(pr.review.as_deref(), Some("APPROVED"));
         assert_eq!(pr.checks, (2, 1, 2));
+        assert_eq!(pr.failed.as_deref(), Some("b"));
         assert_eq!(pr.base, "main");
         let rerun = r#"{"number":242,"title":"","url":"","state":"OPEN","isDraft":false,
             "reviewDecision":"","baseRefName":"main",
