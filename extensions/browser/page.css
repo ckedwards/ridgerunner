@@ -1,0 +1,17 @@
+/* The popup's and the access page's look: Ridgerunner's dark, with the
+   blaze orange its toolbar badge has. */
+:root { color-scheme: dark; --bg: #131a21; --raised: #1d2731; --border: #26323e; --text: #c5d0da;
+  --bright: #eef3f7; --muted: #8493a1; --blaze: #e8710a; --done: #7fbf7a; --error: #e8705f; }
+body { margin: 0; background: var(--bg); color: var(--text); font: 13px/1.45 system-ui, sans-serif; }
+header { display: flex; align-items: center; gap: 8px; font-weight: 600; color: var(--bright); }
+header img { width: 20px; height: 20px; }
+header .state { font-weight: 400; color: var(--muted); }
+header .state.ok { color: var(--done); }
+header .state.bad { color: var(--error); }
+.note { margin: 10px 0; padding: 8px 10px; border-radius: 6px; background: var(--raised); border-left: 3px solid var(--blaze); }
+.note b { color: var(--bright); }
+.muted { color: var(--muted); }
+ul { margin: 6px 0 0; padding-left: 18px; }
+.actions { display: flex; gap: 8px; justify-content: flex-end; margin-top: 10px; }
+button { font: inherit; padding: 4px 12px; border-radius: 5px; border: 1px solid var(--border); background: var(--raised); color: var(--text); cursor: pointer; }
+button.go { background: var(--blaze); border-color: var(--blaze); color: #fff; font-weight: 600; }

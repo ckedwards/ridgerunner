@@ -1,0 +1,34 @@
+<!doctype html>
+<html>
+  <head>
+    <meta charset="utf-8" />
+    <title>Ridgerunner: allow a site</title>
+    <link rel="icon" href="icons/icon-32.png" />
+    <link rel="stylesheet" href="page.css" />
+    <style>
+      body { display: grid; place-items: center; min-height: 100vh; }
+      main { width: 440px; padding: 22px 24px; border-radius: 10px; background: var(--raised); border: 1px solid var(--border); }
+      h1 { margin: 14px 0 6px; font-size: 18px; color: var(--bright); }
+      b { color: var(--bright); }
+      a { color: inherit; }
+    </style>
+  </head>
+  <body>
+    <main>
+      <header><img src="icons/icon-32.png" alt="" />Ridgerunner</header>
+      <h1>Sign Ridgerunner in to <span class="site"></span>?</h1>
+      <p>Ridgerunner’s browser pane can’t sign in to <span class="site"></span> by itself. It can use this
+        browser’s session for it, signing in here first if it needs to.</p>
+      <p><b>If you allow it,</b> this extension reads <span class="site"></span>’s cookies, which hold your
+        sign-in, and sends them to the Ridgerunner app on this computer, and nowhere else. The app keeps them, so its
+        pane stays signed in as you.</p>
+      <p class="muted">The browser asks you next, for <span class="origins"></span>. From then on the extension
+        sends the cookies of one of them each time Ridgerunner asks, without asking you again, until you take that
+        access away in the browser’s settings for this extension.
+        <a href="https://github.com/ckedwards/ridgerunner/blob/master/docs/extension-privacy.md" target="_blank">Privacy policy</a></p>
+      <div class="actions"><button id="deny">Cancel</button><button id="allow" class="go">Allow</button></div>
+    </main>
+    <script src="sites.js"></script>
+    <script src="allow.js"></script>
+  </body>
+</html>

@@ -1,0 +1,25 @@
+#!/bin/sh
+# Scans the whole history of what's pushed for secrets, as CI's Secrets job does.
+# scripts/setup.sh turns this folder on as the hooks.
+#
+# The pre-commit hook sees only what's staged, so it can't tell when a change to
+# .betterleaks.toml stops covering an earlier commit: an exception that follows a
+# moved file to its new path leaves the commits that have it at the old one.
+#
+# Each commit pushed is scanned under its own .betterleaks.toml, so pushing another
+# branch, or a stack of them, checks those and not the one checked out. A scan takes
+# a second or two, and no network once scripts/secrets.sh has downloaded Betterleaks.
+cd "$(git rev-parse --show-toplevel)" || exit 1
+
+# git gives a line for each ref: <local ref> <local commit> <remote ref> <remote commit>,
+# with an all-zero local commit for one being deleted, which has nothing to scan
+commits=$(while read -r _ commit _ _; do
+  case $commit in *[!0]*) echo "$commit" ;; esac
+done | sort -u)
+
+for commit in $commits; do
+  scripts/secrets.sh history "$commit" || {
+    echo "Not pushed: the history of $(git rev-parse --short "$commit") has the secret above. Take it out of the commit that added it (and revoke it if it was ever pushed), or if it isn't one, commit an exception to .betterleaks.toml saying why, covering the path it had in that commit; then push again." >&2
+    exit 1
+  }
+done

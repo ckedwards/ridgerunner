@@ -1,0 +1,20 @@
+[workspace]
+members = ["crates/*"]
+resolver = "3"
+
+[workspace.package]
+version = "0.0.0"
+edition = "2024"
+publish = false
+license = "MIT"
+
+[profile.release]
+opt-level = 3
+strip = true
+
+# libghostty-vt-sys builds the library in Zig's Debug mode whenever Cargo's
+# DEBUG is true for it, which the terminal spike found thousands of times
+# slower. So it gets no debug info, and the rest of a dev build keeps it.
+[profile.dev.package.libghostty-vt-sys]
+debug = false
+opt-level = 3

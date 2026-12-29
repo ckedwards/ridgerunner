@@ -1,0 +1,39 @@
+[package]
+name = "ridgerunner"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "ridge"
+path = "src/main.rs"
+
+[dependencies]
+proto = { path = "../proto" }
+term = { path = "../term" }
+browser = { path = "../browser" }
+extension = { path = "../extension" }
+gpui = "0.3.0"
+gpui_platform = { version = "0.3.0", features = ["wayland", "x11"] }
+futures = "0.3"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+libc = "0.2"
+# gpui-component's code editor, for files, as the second spike chose it.
+gpui-kit = { version = "1.0.0", features = ["tree-sitter-languages"] }
+# Line diffs, for applying only what changed when a file reloads.
+similar = "2.7"
+# The app's sounds, made in code and played through the system's audio.
+rodio = { version = "0.23.0", default-features = false, features = ["playback"] }
+notify-rust = "4.19.0"
+# The id an agent's conversation starts under, to resume it by.
+uuid = { version = "1", features = ["v4"] }
+pulldown-cmark = { version = "0.13.6", default-features = false, features = ["html"] }
+ammonia = "4.2.6"
+serde-saphyr = { version = "3", default-features = false, features = ["deserialize"] }
+# Whether a page is on the site a cookie handoff was for.
+url = "2"
+
+[dev-dependencies]
+gpui = { version = "0.3.0", features = ["test-support"] }

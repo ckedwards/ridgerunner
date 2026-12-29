@@ -1,0 +1,15 @@
+[package]
+name = "extension"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "ridgerunner-extension-host"
+path = "src/main.rs"
+
+[dependencies]
+# The helper asks the system which program is on the other end of its socket.
+libc = "0.2"
+serde_json = "1"

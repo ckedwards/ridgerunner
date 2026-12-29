@@ -1,0 +1,95 @@
+<!doctype html>
+<html>
+  <head>
+    <meta charset="utf-8" />
+    <title>Add the Ridgerunner extension</title>
+    <link rel="stylesheet" href="page.css" />
+    <style>
+      body { padding: 32px; font-size: 14px; }
+      main { max-width: 640px; }
+      h1 { font-size: 20px; color: var(--bright); margin: 18px 0 6px; }
+      h2 { font-size: 15px; color: var(--bright); margin: 22px 0 6px; }
+      ol { padding-left: 20px; line-height: 1.8; }
+      code { background: var(--raised); border: 1px solid var(--border); border-radius: 4px; padding: 1px 5px; color: var(--bright); }
+      section[hidden] { display: none; }
+      summary { cursor: pointer; margin-top: 22px; }
+      /* Until there's a store to add it from, the folder is the way: its steps
+         show with no heading to open. */
+      details.only > summary { display: none; }
+      a { color: var(--blaze); overflow-wrap: anywhere; user-select: all; }
+    </style>
+  </head>
+  <body>
+    <main>
+      <header><img src="icons/icon-32.png" alt="" />Ridgerunner</header>
+      <h1>Add the extension to <span class="browser">your browser</span></h1>
+      <p>Ridgerunner's cookie handoff uses this browser's session for a site its pane can't sign in to.
+        The extension reads only the sites you allow, when the pane asks. You add it once.</p>
+
+      <section id="store" hidden>
+        <ol>
+          <li>Copy this address and open it in <span class="browser"></span>, rather than here:<br />
+            <a id="store-link"></a></li>
+          <li id="store-other" hidden>Click <b>Allow extensions from other stores</b> at the top of that page, and
+            agree. Edge asks this once, as it adds the extension from the Chrome Web Store.</li>
+          <li>Click <b><span id="store-add"></span></b> there, and agree to what it asks.</li>
+          <li>Pin its button from the puzzle-piece menu, to see when Ridgerunner uses a tab.</li>
+        </ol>
+        <p class="muted">Updates come from the store. If you added the extension from a folder before, remove
+          that one: they're two extensions to <span class="browser"></span>, and one is enough.</p>
+      </section>
+
+      <details id="unpacked">
+        <summary>From this folder, for development</summary>
+        <section id="chromium">
+          <ol>
+            <li>Open <code id="page">chrome://extensions</code> in a new tab.</li>
+            <li>Turn on <b>Developer mode</b>, at the top right.</li>
+            <li>Click <b>Load unpacked</b> and choose this folder:<br /><code class="folder"></code></li>
+            <li>Pin its button from the puzzle-piece menu, to see when Ridgerunner uses a tab.</li>
+          </ol>
+          <p class="muted">Its ID should read <code>obdlgalnlhhdbpfffphpdagodnobofnp</code>.</p>
+        </section>
+
+        <section id="firefox" hidden>
+          <ol>
+            <li>Open <code>about:debugging#/runtime/this-firefox</code> in a new tab.</li>
+            <li>Click <b>Load Temporary Add-on…</b> and choose <code>manifest.json</code> in this folder:<br /><code class="folder"></code></li>
+            <li>Pin its button from the puzzle-piece menu, to see when Ridgerunner uses a tab.</li>
+          </ol>
+          <p class="muted">A temporary add-on lasts until Firefox quits: add it again after a restart.</p>
+        </section>
+      </details>
+
+      <h2>Then</h2>
+      <p>Settings → Advanced in Ridgerunner shows the browser as <b>Extension connected</b> within a few seconds.
+        If it doesn't, click the extension's button once: its popup tries to reach Ridgerunner again.</p>
+    </main>
+    <script>
+      "use strict";
+      // The app gives the browser and, once the extension is listed in its
+      // store, the listing's address (handoff.rs).
+      const asked = new URLSearchParams(location.search);
+      const browser = asked.get("browser") ?? "";
+      const store = asked.get("store") ?? "";
+      const firefox = browser === "Firefox";
+      const pages = { Edge: "edge://extensions", Brave: "brave://extensions" };
+      if (browser) for (const el of document.querySelectorAll(".browser")) el.textContent = browser;
+      const listed = store.startsWith("https://");
+      document.getElementById("store").hidden = !listed;
+      document.getElementById("unpacked").open = !listed;
+      document.getElementById("unpacked").classList.toggle("only", !listed);
+      if (listed) {
+        const link = document.getElementById("store-link");
+        link.href = link.textContent = store;
+        document.getElementById("store-other").hidden = browser !== "Edge";
+        document.getElementById("store-add").textContent = firefox ? "Add to Firefox" : "Add to Chrome";
+      }
+      document.getElementById("chromium").hidden = firefox;
+      document.getElementById("firefox").hidden = !firefox;
+      document.getElementById("page").textContent = pages[browser] ?? "chrome://extensions";
+      const folder = decodeURIComponent(new URL(".", location.href).pathname).replace(/\/$/, "");
+      for (const el of document.querySelectorAll(".folder")) el.textContent = folder;
+    </script>
+  </body>
+</html>

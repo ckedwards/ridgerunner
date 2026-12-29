@@ -1,0 +1,199 @@
+# Packs the browser extension for the stores and, for a pushed tag
+# extension-v<version>, publishes the packages as a GitHub release with their
+# checksums, apart from the app's releases (release.yml):
+#
+#   ridgerunner-chrome-<version>.zip    for the Chrome Web Store
+#   ridgerunner-firefox-<version>.zip   for addons.mozilla.org
+#   SHA256SUMS
+#
+# <version> is the manifest's. A pull request that changes the extension or
+# its packaging builds and checks them without publishing, so its Publish job
+# is always skipped. Uploading them to the stores is done by hand:
+# extensions/store/README.md, "Publishing". Each package is attested, so
+#
+#   gh attestation verify ridgerunner-<store>-<version>.zip -R <owner>/ridgerunner \
+#     --signer-workflow <owner>/ridgerunner/.github/workflows/extension-release.yml
+#
+# says this workflow built it.
+#
+# The "Browser extension" job is a required check on master, so the workflow
+# runs on every pull request, with no `paths:`: a required check that never
+# reports blocks the merge. One that doesn't change the extension passes it
+# without building anything.
+name: Extension release
+
+on:
+  push:
+    tags: ["extension-v*"]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  # whether there's anything to build: always for a tag, and for a pull request
+  # only when it changes the extension, as its merge with master's tip shows
+  changes:
+    name: Extension changes
+    runs-on: ubuntu-24.04
+    outputs:
+      build: ${{ steps.diff.outputs.build }}
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          fetch-depth: 2
+      - name: Compare with the base
+        id: diff
+        run: |
+          if [ "$GITHUB_EVENT_NAME" != pull_request ]; then
+            echo "build=true" >>"$GITHUB_OUTPUT"
+            exit
+          fi
+          changed=$(git diff --name-only HEAD^1 HEAD)
+          if grep -qE '^(extensions/(browser|checks)/|scripts/extension-packages\.py$|\.github/workflows/extension-release\.yml$)' <<<"$changed"; then
+            echo "The extension changed: building and checking it"
+            echo "build=true" >>"$GITHUB_OUTPUT"
+          else
+            echo "The extension didn't change: nothing to build"
+            echo "build=false" >>"$GITHUB_OUTPUT"
+          fi
+
+  # runs nothing but the repository's own script, as what it uploads is what's
+  # published
+  package:
+    name: Package
+    needs: changes
+    if: needs.changes.outputs.build == 'true'
+    runs-on: ubuntu-24.04
+    outputs:
+      artifact: ${{ steps.upload.outputs.artifact-id }}
+    steps:
+      # with its history and tags, for the notes
+      - uses: actions/checkout@v7.0.1
+        with:
+          fetch-depth: 0
+      - name: Check the tag against the manifest
+        if: github.event_name == 'push'
+        run: |
+          version=$(jq -r .version extensions/browser/manifest.json)
+          if [ "$GITHUB_REF_NAME" != "extension-v$version" ]; then
+            echo "::error::The tag is $GITHUB_REF_NAME, but extensions/browser/manifest.json has version $version"
+            exit 1
+          fi
+      - name: Package
+        run: |
+          scripts/extension-packages.py packages
+          cd packages
+          sha256sum ridgerunner-*.zip | tee SHA256SUMS
+      # the commits since the extension's last release that touch what's packed:
+      # GitHub's generated notes would list the app's as well
+      - name: Notes
+        run: |
+          last=$(git describe --tags --abbrev=0 --match 'extension-v*' HEAD^ 2>/dev/null || true)
+          {
+            echo "The packages of the Ridgerunner browser extension, for the Chrome Web Store and addons.mozilla.org. The app has releases of its own."
+            echo
+            echo "## Changes${last:+ since $last}"
+            echo
+            git log --no-merges --format='- %s' "${last:+$last..}HEAD" -- \
+              extensions/browser ':!extensions/browser/setup.html'
+          } | tee packages/notes.md
+      - uses: actions/upload-artifact@v7.0.2
+        id: upload
+        with:
+          name: extension-packages
+          path: packages/
+          if-no-files-found: error
+          retention-days: 7
+
+  # Mozilla's own checks, which addons.mozilla.org runs on an upload. web-ext
+  # is other people's code, so it has a job to itself, with a token that only
+  # reads.
+  lint:
+    name: Mozilla's checks
+    needs: package
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/download-artifact@v8.0.2
+        with:
+          artifact-ids: ${{ needs.package.outputs.artifact }}
+          path: packages
+      # one warning is expected, on Firefox for Android's version, where the
+      # extension isn't offered; only errors fail it
+      - name: web-ext lint
+        run: |
+          unzip -q packages/ridgerunner-firefox-*.zip -d firefox
+          npx --yes web-ext@10.10.0 lint --no-config-discovery --source-dir firefox
+
+  # The Chrome package and the helper in headless Chromium. A pull request has
+  # to pass it; publishing doesn't wait for it, as a browser on a runner can
+  # fail for reasons of its own.
+  e2e:
+    name: End to end in Chromium
+    needs: changes
+    if: needs.changes.outputs.build == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - name: Install Rust
+        run: rustup toolchain install
+      - uses: Swatinem/rust-cache@v2.9.3
+      # Ubuntu 24.04 refuses it the user namespaces its sandbox is made of
+      - name: Let Chromium have its sandbox
+        run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+      - run: extensions/checks/e2e.sh chrome
+
+  # The required check, for all the jobs above. It always runs, as GitHub takes
+  # a skipped check for a passed one, and a job is skipped when one it needs
+  # fails.
+  required:
+    name: Browser extension
+    if: always() && github.event_name == 'pull_request'
+    needs: [changes, package, lint, e2e]
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Look at how the jobs ended
+        env:
+          BUILD: ${{ needs.changes.outputs.build }}
+          CHANGES: ${{ needs.changes.result }}
+          RESULTS: ${{ needs.package.result }} ${{ needs.lint.result }} ${{ needs.e2e.result }}
+        run: |
+          echo "changes: $CHANGES (build: $BUILD); package, lint, end to end: $RESULTS"
+          case "$CHANGES $BUILD $RESULTS" in
+          "success true success success success") ;;
+          "success false skipped skipped skipped") ;;
+          *) exit 1 ;;
+          esac
+
+  publish:
+    name: Publish
+    if: startsWith(github.ref, 'refs/tags/extension-v')
+    needs: [package, lint]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    steps:
+      # by its ID, so it's the one the package job uploaded: an artifact can't
+      # be changed, only replaced by another with an ID of its own
+      - uses: actions/download-artifact@v8.0.2
+        with:
+          artifact-ids: ${{ needs.package.outputs.artifact }}
+          path: packages
+      # before the release, so what it publishes is always attested
+      - name: Attest the packages
+        uses: actions/attest-build-provenance@v4.2.2
+        with:
+          subject-path: packages/ridgerunner-*.zip
+      # never the latest release: scripts/install.sh and docs/install.md
+      # download the app from releases/latest
+      - name: Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" \
+            --verify-tag --latest=false \
+            --title "Browser extension ${GITHUB_REF_NAME#extension-v}" --notes-file packages/notes.md \
+            packages/ridgerunner-*.zip packages/SHA256SUMS
