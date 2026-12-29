@@ -39,7 +39,7 @@ impl Place {
             Place::Terminal => "In a terminal",
             Place::Page => "In a page",
             Place::File => "In a file",
-            Place::FilesTab => "In the files tab's list",
+            Place::FilesTab => "In the list of files",
         }
     }
 
@@ -63,6 +63,8 @@ pub enum Id {
     NewRun,
     NextRun,
     PreviousRun,
+    ShowBench,
+    ShowFiles,
     NextWorkspace,
     PreviousWorkspace,
     NewShell,
@@ -164,6 +166,20 @@ pub const TABLE: &[Shortcut] = &[
         "Previous run",
         Everywhere,
         &["ctrl-shift-pageup"],
+    ),
+    row(
+        Id::ShowBench,
+        "show-bench",
+        "Show Bench",
+        Everywhere,
+        &["ctrl-1"],
+    ),
+    row(
+        Id::ShowFiles,
+        "show-files",
+        "Show Files",
+        Everywhere,
+        &["ctrl-2"],
     ),
     row(
         Id::NewShell,
@@ -890,7 +906,7 @@ mod tests {
         assert_eq!(taking.conflict, Some(Id::NewShell));
         let taking = keys.taking(Id::NewShell, &combo("ctrl-l"));
         assert_eq!(taking.conflict, Some(Id::EditAddress));
-        // A page and the files tab never have the keys at once.
+        // A page and the files never have the keys at once.
         assert_eq!(keys.taking(Id::Refresh, &combo("ctrl-l")).conflict, None);
         // Its own keys aren't a conflict.
         assert_eq!(

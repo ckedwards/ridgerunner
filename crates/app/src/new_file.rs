@@ -1,4 +1,4 @@
-//! A new file's name, typed in the files tab's tree or Save As: judged
+//! A new file's name, typed in Files' tree or Save As: judged
 //! before anything is made on the host, so a name that would leave the
 //! worktree, or name a file that's there, is refused as it's typed.
 
@@ -118,7 +118,7 @@ pub fn save_target(folder: &str, typed: &str) -> Result<String, Refused> {
 }
 
 /// A file tab's path for the file at `full`: from the run's `worktree` when
-/// it's in it, as the files tab names it, or else the full path.
+/// it's in it, as Files names it, or else the full path.
 pub fn tab_path(worktree: &str, full: &str) -> String {
     match full
         .strip_prefix(worktree)

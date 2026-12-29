@@ -1,4 +1,4 @@
-//! A run's tabs after its files tab, each with a number of its own. An
+//! The tabs on a run's bench, each with a number of its own. An
 //! agent names a tab by its number, so it stays with the tab for its life:
 //! closing or moving one doesn't renumber the others, as their places in the
 //! row would, and a number isn't used again.
@@ -6,8 +6,8 @@
 use crate::workspace::Tab;
 use std::ops::{Deref, DerefMut};
 
-/// The tabs in the row's order, read as a slice of them. The files tab is 0,
-/// so the first is 1.
+/// The tabs in the row's order, read as a slice of them. The first number
+/// is 1.
 #[derive(Default)]
 pub struct Tabs {
     tabs: Vec<Tab>,

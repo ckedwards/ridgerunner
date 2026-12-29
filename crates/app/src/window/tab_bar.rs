@@ -24,7 +24,7 @@ pub(super) enum Bar {
     Workspaces,
     /// The active workspace's runs, under it.
     Runs,
-    /// The active run's tabs, the files tab first.
+    /// The tabs on the active run's bench.
     Tabs,
 }
 
@@ -47,9 +47,6 @@ const THUMB_MIN: f32 = 24.;
 
 /// A row of tabs' scrolling and dragging.
 pub(super) struct TabBar {
-    /// The tabs at the row's start that stay there, neither dragged nor
-    /// passed: the files tab in a run's row.
-    fixed: usize,
     scroll: ScrollHandle,
     /// The tab last brought into view, with what it was brought into view
     /// for: what the row showed and how wide it was.
@@ -188,8 +185,8 @@ fn ease_out(t: f32) -> f32 {
 }
 
 /// The place a tab dragged from `from` by `dx` takes: past each tab its far
-/// edge has passed the middle of, never before the first `fixed`.
-pub(super) fn slot(spans: &[Span], fixed: usize, from: usize, dx: f32) -> usize {
+/// edge has passed the middle of.
+pub(super) fn slot(spans: &[Span], from: usize, dx: f32) -> usize {
     let Some(tab) = spans.get(from) else {
         return from;
     };
@@ -200,7 +197,7 @@ pub(super) fn slot(spans: &[Span], fixed: usize, from: usize, dx: f32) -> usize 
     if after > 0 {
         return from + after;
     }
-    let before = (fixed.min(from)..from)
+    let before = (0..from)
         .rev()
         .take_while(|&j| left < spans[j].middle())
         .count();
@@ -230,20 +227,13 @@ pub(super) fn shifts(spans: &[Span], from: usize, to: usize) -> Vec<f32> {
 
 /// How far a tab dragged from `from` is drawn from its place, the mouse
 /// wanting its left edge at `left`: kept within the part of the row in
-/// sight, from `seen.0` to `seen.1`, and after the first `fixed` tabs and
-/// before the row's end.
-pub(super) fn drag_offset(
-    spans: &[Span],
-    fixed: usize,
-    from: usize,
-    left: f32,
-    seen: (f32, f32),
-) -> f32 {
+/// sight, from `seen.0` to `seen.1`, and between the row's ends.
+pub(super) fn drag_offset(spans: &[Span], from: usize, left: f32, seen: (f32, f32)) -> f32 {
     let Some(tab) = spans.get(from) else {
         return 0.;
     };
     let left = left.min(seen.1 - tab.width).max(seen.0);
-    let first = spans.get(fixed.min(from)).map_or(tab.left, |s| s.left);
+    let first = spans.first().map_or(tab.left, |s| s.left);
     let last = spans.last().map_or(tab.right(), Span::right) - tab.width;
     left.min(last).max(first) - tab.left
 }
@@ -286,9 +276,8 @@ fn hash(of: impl Hash) -> u64 {
 }
 
 impl TabBar {
-    pub(super) fn new(fixed: usize) -> Self {
+    pub(super) fn new() -> Self {
         Self {
-            fixed,
             scroll: ScrollHandle::new(),
             in_view: Cell::new(None),
             shows: Cell::new(None),
@@ -403,13 +392,7 @@ impl TabBar {
         // From across the window to along the row.
         let along = |x: f32| x - start - scrolled;
         let seen = (along(start), along(start + f32::from(row.size.width)));
-        drag_offset(
-            &drag.spans,
-            self.fixed,
-            from,
-            along(f32::from(at) - drag.grab),
-            seen,
-        )
+        drag_offset(&drag.spans, from, along(f32::from(at) - drag.grab), seen)
     }
 
     /// The tabs' places along the row, as last drawn, less any slide still
@@ -509,7 +492,7 @@ impl Bars for Root {
         match which {
             Bar::Workspaces => self.select_workspace(i, window, cx),
             Bar::Runs => self.select_run(i, window, cx),
-            Bar::Tabs => self.select_position(i, window, cx),
+            Bar::Tabs => self.select_tab(i, window, cx),
         }
     }
 
@@ -524,8 +507,7 @@ impl Bars for Root {
         match which {
             Bar::Workspaces => self.reorder_workspace(from, to, window, cx),
             Bar::Runs => self.reorder_run(from, to, window, cx),
-            // Less the files tab, which isn't one of the run's tabs.
-            Bar::Tabs => self.move_tab(from - 1, to - 1, window, cx),
+            Bar::Tabs => self.move_tab(from, to, window, cx),
         }
     }
 }
@@ -546,7 +528,7 @@ impl Root {
             (
                 Bar::Tabs,
                 hash((ws.map(|ws| ws.id), run.map(|r| r.id))),
-                run.map_or(0, |r| r.tabs.len() + 1),
+                run.map_or(0, |r| r.tabs.len()),
             ),
         ];
         self.tend(rows, window, cx);
@@ -571,7 +553,7 @@ pub(super) trait Bars: Sized + 'static {
     fn select(&mut self, which: Bar, i: usize, window: &mut Window, cx: &mut Context<Self>);
 
     /// The row's `i`th tab, `item`: shown as the mouse goes down on it; it
-    /// moves by dragging, past the row's fixed tabs, and is drawn where its
+    /// moves by dragging and is drawn where its
     /// drag or its slide has it, the one lifted over the others. A button
     /// in it, such as its ×, takes its press with [`own_press`].
     fn bar_tab(
@@ -583,7 +565,7 @@ pub(super) trait Bars: Sized + 'static {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let bar = self.bar(which);
-        let movable = i >= bar.fixed && count >= bar.fixed + 2;
+        let movable = count >= 2;
         let offset = bar.offset(i, Instant::now());
         let item = item
             .on_mouse_down(
@@ -819,7 +801,7 @@ pub(super) trait Bars: Sized + 'static {
             return;
         };
         let dx = bar.drag_dx(from, at, drag);
-        let to = slot(&drag.spans, bar.fixed, from, dx);
+        let to = slot(&drag.spans, from, dx);
         if to != drag.to {
             let shifts = shifts(&drag.spans, from, to);
             for (i, shift) in shifts.into_iter().enumerate() {
@@ -859,8 +841,8 @@ pub(super) trait Bars: Sized + 'static {
     }
 
     /// Moves the row's tab at `from` to `to` by its keys, the two sliding
-    /// past each other as a drag's tabs do. Not past the row's fixed tabs,
-    /// nor while a tab is held.
+    /// past each other as a drag's tabs do. Not while a tab is
+    /// held.
     fn bar_nudge(
         &mut self,
         which: Bar,
@@ -902,7 +884,7 @@ pub(super) trait Bars: Sized + 'static {
         let bar = self.bar_mut(which);
         let spans = bar.spans(now);
         let n = spans.len();
-        if bar.press.is_some() || from == to || from >= n || to >= n || to.min(from) < bar.fixed {
+        if bar.press.is_some() || from == to || from >= n || to >= n {
             return;
         }
         let offset = f32::from(bar.scroll.offset().x);
@@ -915,7 +897,7 @@ pub(super) trait Bars: Sized + 'static {
                 let (max, width) = (bar.scroll.max_offset().x, bar.scroll.bounds().size.width);
                 follow_offset(
                     moved,
-                    to == bar.fixed,
+                    to == 0,
                     to + 1 == n,
                     offset,
                     f32::from(max),
@@ -1048,33 +1030,32 @@ mod tests {
     fn a_dragged_tab_passes_a_neighbor_once_its_edge_passes_the_middle() {
         // a b c d, 100 wide each; b's right edge at 200, c's middle at 250.
         let spans = row(&[100., 100., 100., 100.], 0.);
-        assert_eq!(slot(&spans, 0, 1, 0.), 1);
-        assert_eq!(slot(&spans, 0, 1, 49.), 1);
-        assert_eq!(slot(&spans, 0, 1, 51.), 2);
-        assert_eq!(slot(&spans, 0, 1, 151.), 3);
+        assert_eq!(slot(&spans, 1, 0.), 1);
+        assert_eq!(slot(&spans, 1, 49.), 1);
+        assert_eq!(slot(&spans, 1, 51.), 2);
+        assert_eq!(slot(&spans, 1, 151.), 3);
         // Leftward, its left edge past a's middle at 50.
-        assert_eq!(slot(&spans, 0, 1, -49.), 1);
-        assert_eq!(slot(&spans, 0, 1, -51.), 0);
+        assert_eq!(slot(&spans, 1, -49.), 1);
+        assert_eq!(slot(&spans, 1, -51.), 0);
         // Tabs of different widths: a wide one passes a narrow one sooner.
         let spans = row(&[200., 60., 60.], 4.);
         // c's middle is at 200 + 4 + 60 + 4 + 30 = 298; a's right edge 200.
-        assert_eq!(slot(&spans, 0, 0, 97.), 1);
-        assert_eq!(slot(&spans, 0, 0, 99.), 2);
+        assert_eq!(slot(&spans, 0, 97.), 1);
+        assert_eq!(slot(&spans, 0, 99.), 2);
     }
 
     #[test]
-    fn a_dragged_tab_never_goes_before_the_fixed_ones() {
-        // files a b c: c dragged as far left as it goes stops after files.
+    fn a_dragged_tab_stays_within_its_row() {
+        // a b c d: d dragged as far left as it goes is first.
         let spans = row(&[60., 100., 100., 100.], 0.);
-        assert_eq!(slot(&spans, 1, 3, -1000.), 1);
-        // And the order after it's let go there keeps files first.
-        let mut tabs = vec!["files", "a", "b", "c"];
-        move_item(&mut tabs, 3, slot(&spans, 1, 3, -1000.));
-        assert_eq!(tabs, ["files", "c", "a", "b"]);
-        // Its offset is kept after the files tab, and before the row's end.
+        assert_eq!(slot(&spans, 3, -1000.), 0);
+        let mut tabs = vec!["a", "b", "c", "d"];
+        move_item(&mut tabs, 3, slot(&spans, 3, -1000.));
+        assert_eq!(tabs, ["d", "a", "b", "c"]);
+        // Its offset is kept between the row's ends.
         let seen = (-1000., 1000.);
-        assert_eq!(drag_offset(&spans, 1, 3, -500., seen), 60. - 260.);
-        assert_eq!(drag_offset(&spans, 1, 1, 900., seen), 260. - 60.);
+        assert_eq!(drag_offset(&spans, 3, -500., seen), -260.);
+        assert_eq!(drag_offset(&spans, 1, 900., seen), 260. - 60.);
     }
 
     #[test]
@@ -1082,8 +1063,8 @@ mod tests {
         // The row scrolled to show 150 to 350 of it: a tab 100 wide wanted
         // at 400 is held at 250, its right edge at the row's.
         let spans = row(&[100., 100., 100., 100.], 0.);
-        assert_eq!(drag_offset(&spans, 0, 1, 400., (150., 350.)), 150.);
-        assert_eq!(drag_offset(&spans, 0, 1, 0., (150., 350.)), 50.);
+        assert_eq!(drag_offset(&spans, 1, 400., (150., 350.)), 150.);
+        assert_eq!(drag_offset(&spans, 1, 0., (150., 350.)), 50.);
     }
 
     #[test]
@@ -1099,8 +1080,7 @@ mod tests {
         assert_eq!(shifts(&spans, 2, 2), vec![0.; 4]);
     }
 
-    /// A row of tabs, 100 wide, each with a × at its right end, the first
-    /// fixed, as a run's files tab.
+    /// A row of tabs, 100 wide, each with a × at its right end.
     struct Row {
         bar: TabBar,
         tabs: Vec<usize>,
@@ -1201,7 +1181,7 @@ mod tests {
         kept: Option<usize>,
     ) -> (Entity<Row>, &mut gpui::VisualTestContext) {
         let (row, cx) = cx.add_window_view(|_, cx| Row {
-            bar: TabBar::new(1),
+            bar: TabBar::new(),
             tabs: (0..count).collect(),
             clicked: Vec::new(),
             selected: None,
@@ -1284,7 +1264,7 @@ mod tests {
         cx.simulate_mouse_down(gpui::point(px(250.), px(15.)), MouseButton::Left, none);
         cx.run_until_parked();
         row.read_with(cx, |row, _| assert_eq!(row.selected, Some(2)));
-        // The fixed tab too, though it doesn't drag.
+        // Another, once it's let go.
         cx.simulate_mouse_up(gpui::point(px(250.), px(15.)), MouseButton::Left, none);
         cx.simulate_mouse_down(gpui::point(px(50.), px(15.)), MouseButton::Left, none);
         cx.run_until_parked();
@@ -1297,7 +1277,7 @@ mod tests {
         let has_keys = |cx: &mut gpui::VisualTestContext, tab: usize| {
             cx.update(|window, cx| row.read(cx).shows[tab].is_focused(window))
         };
-        // The fixed tab, others, and the one shown already.
+        // The first tab, others, and the one shown already.
         for (x, tab) in [(250., 2), (50., 0), (150., 1), (150., 1)] {
             let at = gpui::point(px(x), px(15.));
             cx.simulate_mouse_down(at, MouseButton::Left, gpui::Modifiers::none());
@@ -1349,9 +1329,9 @@ mod tests {
         cx.run_until_parked();
         assert_eq!(cx.debug_bounds("tab-2").unwrap().left(), px(300.));
         assert_eq!(cx.debug_bounds("tab-3").unwrap().left(), px(200.));
-        // Never before the fixed tab.
+        // Never past the row's end.
         cx.update(|window, cx| {
-            row.update(cx, |row, cx| row.bar_nudge(Bar::Tabs, 1, 0, window, cx))
+            row.update(cx, |row, cx| row.bar_nudge(Bar::Tabs, 4, 5, window, cx))
         });
         row.read_with(cx, |row, _| assert_eq!(row.tabs, [0, 1, 3, 2, 4]));
     }
@@ -1395,23 +1375,22 @@ mod tests {
         assert_eq!(scrolled(&row, cx, Duration::from_millis(20)), -max);
         assert_eq!(scrolled(&row, cx, Duration::from_millis(20)), -max);
         assert_eq!(cx.debug_bounds("tab-1").unwrap().right(), px(1000.));
-        // Back to the front, the row scrolls to its start, the fixed tab
-        // in view too.
-        send(cx, 14, 1);
+        // Back to the front, the row scrolls to its start.
+        send(cx, 14, 0);
         assert_eq!(scrolled(&row, cx, GLIDE_MAX), 0.);
-        assert_eq!(cx.debug_bounds("tab-1").unwrap().left(), px(100.));
+        assert_eq!(cx.debug_bounds("tab-1").unwrap().left(), px(0.));
     }
 
     #[gpui::test]
     fn a_tab_sent_to_an_end_in_sight_moves_without_scrolling(cx: &mut gpui::TestAppContext) {
         let (row, cx) = shown_with(cx, 15, None);
-        cx.update(|window, cx| row.update(cx, |row, cx| row.bar_send(Bar::Tabs, 6, 1, window, cx)));
+        cx.update(|window, cx| row.update(cx, |row, cx| row.bar_send(Bar::Tabs, 6, 0, window, cx)));
         row.read_with(cx, |row, _| {
-            assert_eq!(row.tabs[1], 6);
+            assert_eq!(row.tabs[0], 6);
             assert_eq!(row.bar.glide, None);
         });
         assert_eq!(scrolled(&row, cx, SLIDE), 0.);
-        assert_eq!(cx.debug_bounds("tab-6").unwrap().left(), px(100.));
+        assert_eq!(cx.debug_bounds("tab-6").unwrap().left(), px(0.));
     }
 
     #[test]
@@ -1463,21 +1442,18 @@ mod tests {
     }
 
     #[gpui::test]
-    fn the_fixed_tab_stays_first(cx: &mut gpui::TestAppContext) {
+    fn a_tab_dragged_past_an_end_stops_there(cx: &mut gpui::TestAppContext) {
         let (row, cx) = shown(cx);
-        // Tab 3 dragged far past the start stops after the fixed tab.
+        // Tab 3 dragged far past the start is first.
         drag(cx, (350., 15.), (-400., 15.), false);
-        assert_eq!(cx.debug_bounds("tab-3").unwrap().left(), px(100.));
+        assert_eq!(cx.debug_bounds("tab-3").unwrap().left(), px(0.));
         cx.simulate_mouse_up(
             gpui::point(px(-400.), px(15.)),
             MouseButton::Left,
             gpui::Modifiers::none(),
         );
         cx.run_until_parked();
-        row.read_with(cx, |row, _| assert_eq!(row.tabs, [0, 3, 1, 2, 4]));
-        // The fixed tab doesn't drag.
-        drag(cx, (50., 15.), (450., 15.), true);
-        row.read_with(cx, |row, _| assert_eq!(row.tabs, [0, 3, 1, 2, 4]));
+        row.read_with(cx, |row, _| assert_eq!(row.tabs, [3, 0, 1, 2, 4]));
     }
 
     #[test]

@@ -207,7 +207,7 @@ pub struct SavedRun {
     /// Which agent it has.
     #[serde(default)]
     pub agent: crate::workspace::AgentKind,
-    /// The tabs after the files tab, in order.
+    /// The tabs on its bench, in order.
     #[serde(default)]
     pub tabs: Vec<SavedTab>,
     /// The highest number a tab of it has had: the next gets one more.
@@ -215,9 +215,10 @@ pub struct SavedRun {
     pub last_tab: u32,
     #[serde(default)]
     pub active_tab: usize,
+    /// Which of its views was shown.
     #[serde(default)]
-    pub showing_changes: bool,
-    /// The files open in the files tab, the one shown, and whether its tree
+    pub view: crate::workspace::View,
+    /// The files open in Files, the one shown, and whether its tree
     /// has every file.
     #[serde(default)]
     pub files: Vec<String>,
@@ -242,7 +243,7 @@ pub struct SavedRun {
     pub stopped: Option<String>,
 }
 
-/// A tab after the files tab, with the name it was given and the number the
+/// A tab on a run's bench, with the name it was given and the number the
 /// agent's tools know it by.
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 pub struct SavedTab {

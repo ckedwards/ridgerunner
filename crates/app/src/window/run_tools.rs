@@ -148,13 +148,20 @@ impl Root {
             Ok(()) => "Your run is on the user's screen.".to_string(),
             Err(away) => away,
         });
-        out.push_str("\nIts tabs, by the number the other tools take:");
-        let shown = |i: usize| match run.showing_changes {
-            true => i == 0,
-            false => i == run.active_tab + 1,
+        let views: Vec<&str> = View::ALL.iter().map(|v| v.name()).collect();
+        out.push_str(&format!(
+            "\nIts views: {}. It shows {}.",
+            views.join(", "),
+            run.view.name()
+        ));
+        out.push_str(match run.tabs.is_empty() {
+            true => "\nNo tabs on its Bench.",
+            false => "\nThe tabs on its Bench, by the number the other tools take:",
+        });
+        let mark = |i: usize| match (run.view, i == run.active_tab) {
+            (View::Bench, true) => " (shown)",
+            _ => "",
         };
-        let mark = |i: usize| if shown(i) { " (shown)" } else { "" };
-        out.push_str(&format!("\n  0  the files tab{}", mark(0)));
         for (i, tab) in run.tabs.iter().enumerate() {
             let title = tab.title(cx);
             let what = match tab {
@@ -164,7 +171,7 @@ impl Root {
                 Tab::Page { .. } => page_says(tab, cx),
             };
             let number = run.tabs.number(i);
-            out.push_str(&format!("\n  {number}  {what}{}", mark(i + 1)));
+            out.push_str(&format!("\n  {number}  {what}{}", mark(i)));
         }
         let mut hidden = (self.agent_browser.hidden_of(&run.agent.session)).peekable();
         if hidden.peek().is_some() {
@@ -184,16 +191,16 @@ impl Root {
         };
         if self.agent_open && self.agent_wide {
             out.push_str(
-                "You fill the run, its tabs hidden: the user is looking at your conversation. \
+                "You fill the run, its view hidden: the user is looking at your conversation. \
                  Behind you is:\n",
             );
         }
-        if run.showing_changes {
+        if run.view == View::Files {
             out.push_str(&run.changes.read(cx).viewing(cx));
             return out;
         }
         let Some(tab) = run.tabs.get(run.active_tab) else {
-            out.push_str("No tab.");
+            out.push_str("Its Bench, with no tab.");
             return out;
         };
         let number = run.tabs.number(run.active_tab);
@@ -380,9 +387,9 @@ impl Root {
         self.save(cx);
 
         let run = &self.workspaces[w].runs[r];
-        let tab = match run.showing_changes {
-            true => "the files tab".to_string(),
-            false => format!("tab {}", run.tabs.number(run.active_tab)),
+        let tab = match run.view {
+            View::Files => "Files".to_string(),
+            View::Bench => format!("tab {}", run.tabs.number(run.active_tab)),
         };
         // As it is now: one open already may be on its source.
         let shown_as = match (&in_worktree, run.active()) {
@@ -402,7 +409,7 @@ impl Root {
         }
         if self.on_screen(w, r) && self.agent_open && self.agent_wide {
             out.push_str(
-                " You fill the run, its tabs hidden: the user sees it once they narrow you.",
+                " You fill the run, its view hidden: the user sees it once they narrow you.",
             );
         }
         Ok(out)
@@ -507,9 +514,6 @@ fn to_show(arguments: &Value, place: &terminal_link::RunPaths) -> Result<ToShow,
 /// The tab a tool's `tab` names, with its number, as `run` lists them.
 pub(super) fn tab_named<'a>(arguments: &Value, run: &'a Run) -> Result<(u32, &'a Tab), String> {
     let number = (arguments["tab"].as_u64()).ok_or("`tab` is missing: `run` lists the tabs.")?;
-    if number == 0 {
-        return Err("Tab 0 is the files tab: `viewing` describes it.".into());
-    }
     let index = (u32::try_from(number).ok()).and_then(|n| Some((n, run.tabs.numbered(n)?)));
     match index {
         Some((number, index)) => Ok((number, &run.tabs[index])),

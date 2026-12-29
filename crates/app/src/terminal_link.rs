@@ -1,5 +1,5 @@
 //! Where a path or an address in a terminal's text opens, held with Ctrl and
-//! clicked: a file of the run's worktree in its files tab, any other file in
+//! clicked: a file of the run's worktree in its Files, any other file in
 //! a tab of its own, images among them, and a web address or an HTML page in
 //! a page tab. What an agent opens with `show` goes the same way.
 
@@ -41,7 +41,7 @@ pub enum Wanted {
 /// Where a link opens.
 #[derive(Debug, PartialEq, Eq)]
 pub enum Opening {
-    /// In the files tab, by the file's path in the worktree.
+    /// In Files, by the file's path in the worktree.
     RunFile {
         file: String,
         line: Option<u32>,
