@@ -7,7 +7,7 @@
 //! helper through, and telling who's at the other end of it.
 //!
 //! Its one use so far is the cookie handoff: a site's session from the
-//! user's browser for the pane, as `docs/design.md` says.
+//! user's browser for the pane, as `docs/design/pages.md` says.
 
 pub mod cookie;
 pub mod framing;

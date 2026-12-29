@@ -4,7 +4,7 @@
 //! the cookies the extension sends, as lines for the pane's jar; and where
 //! the browser starts a sign-in, from the user's own file. A page tab
 //! runs each handoff (`page_tab::strip`). See "Cookie handoff" in
-//! `docs/design.md`.
+//! `docs/design/pages.md`.
 
 use std::path::{Path, PathBuf};
 

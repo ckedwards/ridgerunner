@@ -13,5 +13,5 @@ Status: the spikes in the design are done up to the sixth; the app is being buil
   curl -fsSL https://raw.githubusercontent.com/ckedwards/ridgerunner/master/scripts/install.sh | sh
   ```
 
-- [Initial design](docs/design.md)
+- [Initial design](docs/design/README.md)
 - [Contributing](CONTRIBUTING.md)

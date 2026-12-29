@@ -2,8 +2,8 @@
 //! switch in the run's chip panel, beside Close when merged. The switch
 //! shows GitHub's own state, however auto-merge was turned on, and the chip
 //! says "auto-merge" while it's on. It never merges by surprise: a pull
-//! request that could merge as it is asks first. See `docs/design.md`,
-//! "Closing a run once it's merged".
+//! request that could merge as it is asks first. See
+//! `docs/design/workspaces-and-runs.md`, "Closing a run once it's merged".
 
 use super::auto_close::switch;
 use super::stack::note_button;

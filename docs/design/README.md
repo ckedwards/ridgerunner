@@ -1,0 +1,78 @@
+# Ridgerunner: initial design
+
+Status: spikes 1 to 6 done (their code isn't kept; the browser on Linux only), the window mocked
+up (in mockups kept outside the repository), the app being built in `crates/` · Started 2026-12-18
+
+A ridgerunner walks a stretch of the Appalachian Trail, keeps watch over it, and helps hikers along.
+This app does the same for coding agents working in their own worktrees.
+
+## What it is
+
+A lightweight desktop app for running and supervising coding agents across many workspaces,
+each with one or more runs: an agent in its own checkout or worktree.
+It is inspired by Herdr, but shaped around one person's workflow: terminals for agents, a fast
+read-first code and diff viewer, good markdown rendering, and a browser for pull requests, all in
+one window.
+
+## Goals
+
+- **Works anywhere the code lives:** local folders, SSH hosts, and containers behave the same.
+- **Agent terminals:** real terminals good enough to live in all day.
+- **Code viewer and editor:** folder explorer, syntax highlighting, a clear view of what
+  changed, and modest editing by 1.0.
+- **Markdown that looks right:** GitHub-flavored markdown, tables, task lists, mermaid, live reload.
+- **PDFs as documents:** a PDF opens in its file tab, from any host, in the browser's own viewer.
+- **The pull request in the app:** each run's pushed code, reviewed on GitHub's own page
+  in a view of the run's.
+- **Workspaces and runs:** a workspace opens a folder, on this machine or an SSH host, a
+  devcontainer or a container; a run is an agent in it, in its checkout or a new worktree.
+- **Picks up where it left off:** a restart reopens the workspaces, their runs and tabs and the agents'
+  conversations as they were.
+- **Light on resources:** an idle app with ten runs should cost close to nothing.
+- **Light and dark:** themes in pairs, a dark one and a light one, following the system's setting.
+
+## Principles
+
+These come from what Herdr gets wrong for this workflow: its interface is limited by being a
+terminal UI, and the app has grown more features than one person needs.
+
+- **Use what a desktop window can do:** real markdown, images, a browser, proper fonts, and a
+  diff you can work with a mouse. If a terminal UI could do it just as well, it is not the reason
+  this app exists.
+- **Small on purpose:** the feature list in this document is the product. A new feature needs a
+  case made from daily use, and "another tool has it" is not one.
+- **One way to do each thing:** no overlapping panels or modes for the same job.
+
+Out of scope: scheduled automations, cloud machine management, remote control from a phone,
+checkpoints, and notes.
+
+## Non-goals (for now)
+
+- An IDE. Editing is in for 1.0 but stays modest: no debugger, refactoring tools or project-wide
+  rename.
+- Vim keys or any other modal editing.
+- Windows. Linux and macOS are the targets; Windows is "maybe later".
+- A general-purpose browser. A browser tab holds one page: there are no tabs inside it, and no
+  bookmarks, history or extensions.
+- Reviewing in general. Other people's pull requests are a job for a normal browser.
+- Hover docs and jump-to-definition in v1. Planned, but after the basics.
+
+## The design, by area
+
+- [Layout](layout.md): the window, getting your attention, the status bar, themes, the look and settings
+- [Workspaces and runs](workspaces-and-runs.md): adding a workspace, starting, closing and restoring runs, the agent and commands
+- [Stack](stack.md): what it's built with, what was ruled out, and licenses
+- [Architecture](architecture.md): the daemon, containers, the browser host, and the agent's tools
+- [Terminals](terminals.md)
+- [Files](files.md)
+- [Changes](changes.md)
+- [Pages](pages.md): browser pages, and the cookie handoff
+- [Pull requests](pull-requests.md): the pull request view, stacks, `gh` on the host
+- [Editing](editing.md): editing files, and choosing the editor component
+- [Resource rules](resource-rules.md)
+- [Releases](releases.md)
+
+Beside it:
+
+- [Decisions](../decisions/README.md) made but not yet written into the design
+- [History](history.md): risks and the order of work, the spikes, open questions, names, what's left to verify, and references; not design, kept for the record

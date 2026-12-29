@@ -1,5 +1,5 @@
 //! Ridgerunner: a desktop app for running and supervising coding agents
-//! across many workspaces. See `docs/design.md`.
+//! across many workspaces. See `docs/design/README.md`.
 //!
 //! ridge [place…]
 //!

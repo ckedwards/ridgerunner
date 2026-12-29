@@ -3,7 +3,7 @@
 //! while it isn't 100%, the page's size, handing it to the agent, and a ⋯
 //! menu, with find in page over it, and a bar under it for what the page
 //! asked for and can't have: a window that can't be all it should, or a
-//! download; see "Pages" in `docs/design.md`. What the page is, its address,
+//! download; see `docs/design/pages.md`. What the page is, its address,
 //! history, zoom and size, is the page's (`PageView`): this only shows it
 //! and asks for changes.
 

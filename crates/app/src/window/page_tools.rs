@@ -3,7 +3,7 @@
 //! evaluated to find elements and read text, the mouse and keys sent to click
 //! and type, and the page's newest frame for a screenshot. Which page a tool
 //! is for is `agent_browser`'s. See "The agent and the browser" in
-//! `docs/design.md`.
+//! `docs/design/architecture.md`.
 //!
 //! And `size`: the page's size is the app's, set as the size button on its
 //! bar sets it.
