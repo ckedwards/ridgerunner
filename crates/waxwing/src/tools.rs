@@ -18,7 +18,12 @@ use crate::host::{Command, Host};
 
 /// What a `read` shows of a file that named no range.
 const READ_LINES: usize = 400;
-/// The most of a command's output that goes back to the model.
+/// The most a `read` answers with, in bytes, whatever its ranges.
+const READ_BYTES: usize = 50_000;
+/// The most of one line a `read` shows: a minified file's lines run long.
+const LINE_BYTES: usize = 2_000;
+/// The most of a command's output that goes back to the model: its start
+/// and, mostly, its end, where summaries and errors are.
 pub const OUTPUT_LIMIT: usize = 30_000;
 
 pub const READ: &str = "read";
@@ -247,15 +252,7 @@ impl Tools {
             .await
         {
             Ok(ran) => {
-                let mut text = ran.output;
-                if text.len() > OUTPUT_LIMIT {
-                    let mut cut = OUTPUT_LIMIT;
-                    while !text.is_char_boundary(cut) {
-                        cut -= 1;
-                    }
-                    text.truncate(cut);
-                    text.push_str("\n[cut at 30,000 bytes]");
-                }
+                let text = keep_ends(&ran.output, OUTPUT_LIMIT);
                 let status = match ran.status {
                     Some(s) => format!("exit status {s}"),
                     None => "ended by a signal".into(),
@@ -306,13 +303,30 @@ impl Tools {
             let whole = ranges.is_empty();
             let ranges = if whole { vec![(1, READ_LINES)] } else { ranges };
             text.push_str(&format!("== {name} ({} lines) ==\n", lines.len()));
-            for (i, (from, to)) in ranges.iter().enumerate() {
+            let mut full = false;
+            'ranges: for (i, (from, to)) in ranges.iter().enumerate() {
                 if i > 0 {
                     text.push_str("    …\n");
                 }
                 for n in *from..=(*to).min(lines.len()) {
-                    text.push_str(&format!("{n:>5}\t{}\n", lines[n - 1]));
+                    let line = numbered(n, lines[n - 1]);
+                    if text.len() + line.len() > READ_BYTES {
+                        text.push_str(&format!(
+                            "[the answer reached {READ_BYTES} bytes here. To continue: {name}:{n}-{}]\n",
+                            (*to).min(lines.len())
+                        ));
+                        full = true;
+                        break 'ranges;
+                    }
+                    text.push_str(&line);
                 }
+            }
+            if full {
+                for rest in &paths[paths.iter().position(|p| p == spec).unwrap_or(0) + 1..] {
+                    text.push_str(&format!("\n== {rest} ==\n[not read: read it on its own]\n"));
+                }
+                text.push('\n');
+                break;
             }
             if whole && lines.len() > READ_LINES {
                 text.push_str(&format!(
@@ -617,6 +631,48 @@ fn backgrounds(command: &str) -> bool {
         .any(|w| w == "nohup" || w == "setsid")
 }
 
+/// Line `n` of a file as `read` shows it, with a long line cut.
+fn numbered(n: usize, line: &str) -> String {
+    if line.len() <= LINE_BYTES {
+        return format!("{n:>5}\t{line}\n");
+    }
+    let cut = floor_char(line, LINE_BYTES);
+    format!(
+        "{n:>5}\t{}… [{} more bytes on this line]\n",
+        &line[..cut],
+        line.len() - cut
+    )
+}
+
+/// `text` within `limit` bytes: its start and its end, with what's cut
+/// marked between them. The end gets more, as a command says how it went
+/// last.
+pub fn keep_ends(text: &str, limit: usize) -> String {
+    if text.len() <= limit {
+        return text.to_string();
+    }
+    let head = floor_char(text, limit / 4);
+    let mut tail = text.len() - (limit - head);
+    while !text.is_char_boundary(tail) {
+        tail += 1;
+    }
+    format!(
+        "{}\n[… {} bytes cut …]\n{}",
+        &text[..head],
+        tail - head,
+        &text[tail..]
+    )
+}
+
+/// The largest char boundary in `text` at or under `at`.
+fn floor_char(text: &str, mut at: usize) -> usize {
+    at = at.min(text.len());
+    while !text.is_char_boundary(at) {
+        at -= 1;
+    }
+    at
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -698,6 +754,58 @@ mod tests {
             std::fs::read_to_string(outer.path().join("secret.txt")).unwrap(),
             "the secret"
         );
+    }
+
+    #[test]
+    fn a_read_stays_within_its_bytes() {
+        let dir = tempfile::tempdir().unwrap();
+        // A minified file: few lines, each long.
+        let long = "x".repeat(100_000);
+        std::fs::write(dir.path().join("min.js"), format!("{long}\n{long}\n")).unwrap();
+        let big: String = (0..20_000)
+            .map(|n| format!("line {n} of the log\n"))
+            .collect();
+        std::fs::write(dir.path().join("big.log"), big).unwrap();
+        let t = tools(dir.path());
+
+        let min = t.read(&json!({"paths": ["min.js"]}));
+        assert!(min.text.len() < 2 * LINE_BYTES + 500, "{}", min.text.len());
+        assert!(min.text.contains("[98000 more bytes on this line]"));
+
+        let log = t.read(&json!({"paths": ["big.log:1-", "min.js"]}));
+        assert!(log.text.len() <= READ_BYTES + 500, "{}", log.text.len());
+        let next = log
+            .text
+            .lines()
+            .rev()
+            .find(|l| l.contains("To continue"))
+            .unwrap();
+        let from: usize = next
+            .rsplit(':')
+            .next()
+            .unwrap()
+            .split('-')
+            .next()
+            .unwrap()
+            .parse()
+            .unwrap();
+        assert!(log.text.contains(&format!("line {} of the log", from - 2)));
+        assert!(!log.text.contains(&format!("line {} of the log", from - 1)));
+        assert!(
+            log.text
+                .contains("== min.js ==\n[not read: read it on its own]")
+        );
+    }
+
+    #[test]
+    fn long_output_keeps_its_start_and_end() {
+        let out: String = (0..10_000).map(|n| format!("{n}é\n")).collect();
+        let kept = keep_ends(&out, 3_000);
+        assert!(kept.len() <= 3_100, "{}", kept.len());
+        assert!(kept.starts_with("0é\n1é\n"));
+        assert!(kept.ends_with("9998é\n9999é\n"));
+        assert!(kept.contains(" bytes cut …]"));
+        assert_eq!(keep_ends("short", 3_000), "short");
     }
 
     #[tokio::test]
