@@ -609,7 +609,13 @@ worktree and back, also across a restart. The rest needs clicks, GitHub or a rea
 - [ ] **Create stack,** on a branch in no stack with gh stack installed: the same field, and
       Enter makes the branch the bottom of a new stack with the new one on top, checked out;
       the chip then shows "2/2" and the panel the stack. On the trunk itself the new branch
-      alone is the stack ("1/1"). Without gh stack there's no Create stack row.
+      alone is the stack ("1/1").
+- [ ] **Create stack without gh stack,** on a branch in no stack, in a repository on GitHub: the
+      row is grayed out and takes no click, with "Needs gh stack, which isn't installed.", the
+      command, Copy and Fix with AI, and the chip has no amber. Seen in the dev build on Linux,
+      on a headless display: Fix with AI had Claude install it, and the row worked when the
+      turn ended. In a repository elsewhere the row isn't there. Light themes and a Mac are
+      untried.
 - [ ] **A stack made on another machine:** with a stack of two or more pull requests pushed
       from elsewhere and none of it here, start a run on one of its branches ("A branch that
       exists", or `start_run`'s `existing_branch`, such as `origin/<branch>`). A moment after
