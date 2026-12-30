@@ -402,6 +402,10 @@ into a run they started from the "+".
   or stack starts a run also when another agent asks for it; and other worktrees are reached
   with `git -C`, since a `cd` can move the run. The tool's description says how, the
   instructions when.
+- **Advice on stacks is in the instructions too, not tools for them:** run the project's checks
+  on the top branch after a rebase, bring in commits added on the remote before a push, and set
+  titles and auto-merge right after `gh stack submit`. The user decided this on 2026-12-30, to be
+  looked at again if a restack breaks a branch with this advice in place.
 - **Left out:** driving another run's agent once it has started. Closing runs is
   [`close_run`](#the-agent-closes-a-run)'s.
 

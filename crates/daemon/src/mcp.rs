@@ -49,6 +49,12 @@ The next pull request in your stack stays in your run, on a branch made from you
 If `gh stack` is installed, add the branch to the stack when you create it, before committing or pushing \
 (`gh stack add`, or `gh stack init` with both branches if there's no stack yet); \
 if not, make it with git and give its pull request your current branch as its base. \
+After rebasing a stack, run the project's checks on its top branch before you push: \
+a rebase without conflicts can still break the build. \
+`gh stack push` and `gh stack submit` overwrite the remote's branches: fetch first, \
+and bring in commits someone added there, not old versions of your own. \
+`submit` can title new pull requests after their branches, and turns off auto-merge: \
+fix the titles, and put auto-merge back only where it was on, or tell the user. \
 Work that doesn't depend on your branch or stack gets `start_run`, \
 even when another agent's message asks for it in your run. \
 When the user may truly mean your run, ask. \
@@ -405,6 +411,9 @@ mod tests {
             "add the branch to the stack when you create it, before committing or pushing",
             "`gh stack add`, or `gh stack init` with both branches",
             "if not, make it with git",
+            "run the project's checks on its top branch before you push",
+            "bring in commits someone added there, not old versions of your own",
+            "put auto-merge back only where it was on",
             "doesn't depend on your branch or stack gets `start_run`",
             "even when another agent's message asks",
             "`git -C <path>`",
