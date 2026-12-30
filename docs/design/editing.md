@@ -32,9 +32,11 @@ Editing is required for 1.0. The viewer came first and editing is layered on it.
   - **Images:** relative ones show for workspaces on this machine. On a remote host or in a
     container only web images show, until the page can fetch through `ridged`.
   - **Find:** Ctrl+F, "Find in rendered markdown" in Settings, opens the find box over the page's
-    top right, as a page tab has it: see [Find in page](pages.md). It closes, with its highlights,
-    when the tab shows Source or another file. It stays open while the tab is hidden, and finds
-    again in the page made when it's shown, as a live reload finds again in what it shows. Source has the editor's own find bar, on its own Ctrl+F.
+    top right, as a page tab has it, with Find next and Find previous on their own rows: see [Find
+    in page](pages.md). It closes, with its highlights, when the tab shows Source or another file.
+    It stays open while the tab is hidden, and finds again in the page made when it's shown, as a
+    live reload finds again in what it shows. Source has the editor's own find bar, on its own
+    Ctrl+F.
   - **A hidden tab drops its page,** which is made again when shown, as the resource rules ask.
 - **Images:** PNG, JPEG, GIF (animated too), WebP, BMP, TIFF, ICO and Netpbm open as a picture
   in place of the editor, drawn by GPUI from the file's bytes, which `ridged` reads, so a remote

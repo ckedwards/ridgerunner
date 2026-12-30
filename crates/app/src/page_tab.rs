@@ -350,6 +350,12 @@ impl PageTab {
         let in_page = !in_address && !in_find;
         match id {
             Id::Find => self.open_find(window, cx),
+            Id::FindNext | Id::FindPrevious => {
+                self.menu.close();
+                let forward = id == Id::FindNext;
+                self.find.update(cx, |f, cx| f.next(forward, window, cx));
+                cx.notify();
+            }
             Id::EditAddress if self.bar => self.edit_address(window, cx),
             Id::ZoomIn => self.page.update(cx, |p, cx| p.step_zoom(1, cx)),
             Id::ZoomOut => self.page.update(cx, |p, cx| p.step_zoom(-1, cx)),

@@ -82,6 +82,8 @@ pub enum Id {
     Copy,
     Paste,
     Find,
+    FindNext,
+    FindPrevious,
     EditAddress,
     ZoomIn,
     ZoomOut,
@@ -99,6 +101,8 @@ pub enum Id {
     ReplaceNext,
     ReplaceAll,
     FindRendered,
+    FindNextRendered,
+    FindPreviousRendered,
     PreviousFile,
     NextFile,
     Unstaged,
@@ -298,6 +302,26 @@ pub const TABLE: &[Shortcut] = &[
     row(Id::Copy, "copy", "Copy", Terminal, &["ctrl-shift-c"]),
     row(Id::Paste, "paste", "Paste", Terminal, &["ctrl-shift-v"]),
     row(Id::Find, "find-in-page", "Find in page", Page, &["ctrl-f"]),
+    Shortcut {
+        mac: Some(&["cmd-g"]),
+        ..row(
+            Id::FindNext,
+            "find-next",
+            "Find next",
+            Page,
+            &["f3", "ctrl-g"],
+        )
+    },
+    Shortcut {
+        mac: Some(&["cmd-shift-g"]),
+        ..row(
+            Id::FindPrevious,
+            "find-previous",
+            "Find previous",
+            Page,
+            &["shift-f3", "ctrl-shift-g"],
+        )
+    },
     row(
         Id::EditAddress,
         "edit-address",
@@ -369,6 +393,26 @@ pub const TABLE: &[Shortcut] = &[
         File,
         &["ctrl-f"],
     ),
+    Shortcut {
+        mac: Some(&["cmd-g"]),
+        ..row(
+            Id::FindNextRendered,
+            "find-next-in-markdown",
+            "Find next in rendered markdown",
+            File,
+            &["f3", "ctrl-g"],
+        )
+    },
+    Shortcut {
+        mac: Some(&["cmd-shift-g"]),
+        ..row(
+            Id::FindPreviousRendered,
+            "find-previous-in-markdown",
+            "Find previous in rendered markdown",
+            File,
+            &["shift-f3", "ctrl-shift-g"],
+        )
+    },
     row(
         Id::PictureZoomIn,
         "image-zoom-in",
@@ -884,6 +928,11 @@ mod tests {
         // Find, in a page and in rendered markdown, each changed apart.
         assert_eq!(found(Page, "ctrl-f"), Some(Id::Find));
         assert_eq!(found(File, "ctrl-f"), Some(Id::FindRendered));
+        // Find next and previous, as Ladybird has them.
+        assert_eq!(found(Page, "f3"), Some(Id::FindNext));
+        assert_eq!(found(Page, "ctrl-shift-g"), Some(Id::FindPrevious));
+        assert_eq!(found(File, "ctrl-g"), Some(Id::FindNextRendered));
+        assert_eq!(found(File, "shift-f3"), Some(Id::FindPreviousRendered));
         assert_eq!(found(Terminal, "ctrl-shift-c"), Some(Id::Copy));
         // The character, with or without the Shift that made it.
         assert_eq!(found(Page, "ctrl-shift-="), Some(Id::ZoomIn));

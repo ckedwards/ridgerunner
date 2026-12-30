@@ -59,9 +59,15 @@ tab has a bar over it, after VS Code's integrated browser, kept to what checking
   another page there, the agent's tools see the source. It isn't kept with the layout: a restart,
   or a page dropped to free memory, comes back to the page it's the source of.
 - **Find in page:** a box over the page's top right corner, with the matches counted, Enter and
-  Shift+Enter for the next and previous, and Esc to close, through Ladybird's own find. As in
-  Ladybird's browser, a click in the page takes the highlights away, and the box stays open
-  with its text and count; Enter or the arrows bring them back, from where the click was.
+  Shift+Enter for the next and previous, and Esc to close, through Ladybird's own find. It
+  works as Ladybird's own find bar does:
+  - **Ctrl+F** opens it with the text selected in the page, if there is any.
+  - **A click in the page** takes the highlights away and gives the page the keys, and the box
+    stays open with its text and count.
+  - **Find next and Find previous,** F3 and Ctrl+G and with Shift for the one before (Cmd+G on
+    macOS), work while the page has the keys: they bring the highlights back from where the
+    click was, and open a closed box again with the text it had. Enter or the arrows in the box
+    do it too.
 - **A pop-up** opens as a tab of its own, so it can't talk to the page that opened it, as some
   sign-ins need. A bar under the tab's own says so, in the pop-up's tab, until it's closed or
   another address is typed. Only a window asked for as a pop-up, by its size or the `popup`

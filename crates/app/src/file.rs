@@ -635,8 +635,8 @@ impl FileView {
         });
     }
 
-    /// The keys while the rendered markdown is shown: Ctrl+F, and Esc in
-    /// the find box, taken before the page's.
+    /// The keys while the rendered markdown is shown: Ctrl+F, Find Next and
+    /// Find Previous, and Esc in the find box, taken before the page's.
     fn rendered_key(
         &mut self,
         ev: &gpui::KeyDownEvent,
@@ -646,10 +646,15 @@ impl FileView {
         if self.find.update(cx, |f, cx| f.escape(ev, window, cx)) {
             return cx.stop_propagation();
         }
-        if let Some(Id::FindRendered) = cx.global::<Keys>().find(KeyPlace::File, &ev.keystroke) {
-            self.find.update(cx, |f, cx| f.open(window, cx));
-            cx.stop_propagation();
+        match cx.global::<Keys>().find(KeyPlace::File, &ev.keystroke) {
+            Some(Id::FindRendered) => self.find.update(cx, |f, cx| f.open(window, cx)),
+            Some(id @ (Id::FindNextRendered | Id::FindPreviousRendered)) => {
+                let forward = id == Id::FindNextRendered;
+                self.find.update(cx, |f, cx| f.next(forward, window, cx));
+            }
+            _ => return,
         }
+        cx.stop_propagation();
     }
 
     /// Shows `picture` in place of the one shown, letting that one's

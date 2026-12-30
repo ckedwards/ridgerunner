@@ -1,6 +1,7 @@
 //! Find in page: the box over a page's top right corner, through Ladybird's
-//! own find. A page tab has one, and so does rendered markdown in a file
-//! tab; each puts it where it goes, and opens it with its own keys.
+//! own find, and working as Ladybird's own find bar does. A page tab has
+//! one, and so does rendered markdown in a file tab; each puts it where it
+//! goes, and opens it with its own keys.
 
 use crate::field;
 use crate::page_tab::button;
@@ -18,6 +19,9 @@ pub struct FindBox {
     /// Whether it's shown.
     open: bool,
     field: Entity<InputState>,
+    /// The last ask for the page's selected text, which only the last one's
+    /// answer may fill in.
+    asked: u64,
     _field: Subscription,
     _page: Option<Subscription>,
 }
@@ -43,6 +47,7 @@ impl FindBox {
             page: None,
             open: false,
             field,
+            asked: 0,
             _field,
             _page: None,
         };
@@ -68,14 +73,63 @@ impl FindBox {
         self.open
     }
 
-    /// Opens it, its text selected and its keys, finding that again.
+    /// Opens it, its text selected and its keys, finding that again. As
+    /// in Ladybird, text selected in the page replaces what it had: asked
+    /// for before it finds, as finding moves the selection. A field that
+    /// has the keys already keeps its text.
     pub fn open(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let had_keys = self.has_keys(window, cx);
+        self.show(window, cx);
+        let (false, Some(page)) = (had_keys, self.page.clone()) else {
+            return self.run(cx);
+        };
+        self.asked += 1;
+        let asked = self.asked;
+        let before = field::value(&self.field, cx);
+        let selected = page.update(cx, |p, _| p.evaluate("getSelection().toString()"));
+        cx.spawn_in(window, async move |this, cx| {
+            // One line of it, as a field takes.
+            let selected = selected.await.ok().and_then(Result::ok);
+            let selected = selected.and_then(|s| {
+                let line = s.lines().find(|l| !l.trim().is_empty())?;
+                Some(line.to_string())
+            });
+            let _ = this.update_in(cx, |this, window, cx| {
+                // Closed, typed into or asked again since, it's out of date.
+                if this.asked != asked || field::value(&this.field, cx) != before {
+                    return;
+                }
+                if let Some(selected) = selected {
+                    this.field.update(cx, |s, cx| {
+                        s.set_value(selected, window, cx);
+                        s.select_all(window, cx);
+                    });
+                }
+                this.run(cx);
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// Find Next, or Find Previous: the next match, or the one before, the
+    /// keys staying where they are; a closed one opens again with what it
+    /// had, as in Ladybird.
+    pub fn next(&mut self, forward: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if self.open {
+            return self.step(forward, cx);
+        }
+        self.show(window, cx);
+        self.run(cx);
+    }
+
+    /// Shown, its text selected and its keys.
+    fn show(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.open = true;
         self.field.update(cx, |s, cx| {
             s.focus(window, cx);
             s.select_all(window, cx);
         });
-        self.run(cx);
         cx.notify();
     }
 
@@ -95,6 +149,8 @@ impl FindBox {
             return;
         }
         self.open = false;
+        // The selected text asked for isn't wanted now.
+        self.asked += 1;
         if let Some(page) = &self.page {
             page.update(cx, |p, cx| p.end_find(cx));
         }
@@ -152,7 +208,7 @@ impl Render for FindBox {
         let found = self.page.as_ref().and_then(|p| p.read(cx).found());
         let count = match (typed, found) {
             (false, _) | (true, None) => String::new(),
-            (true, Some((_, Some(0)))) => "No results".into(),
+            (true, Some((_, Some(0)))) => "No matches".into(),
             (true, Some((current, Some(total)))) => format!("{} of {total}", current + 1),
             (true, Some((current, None))) => format!("{}", current + 1),
         };
