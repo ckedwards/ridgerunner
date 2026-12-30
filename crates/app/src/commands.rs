@@ -732,6 +732,7 @@ pub fn how_it_ended(entry: &CommandEntry) -> String {
         (false, Some(crate::sync::STOPPED)) if entry.key == "builtin:sync" => {
             "agent stopped".into()
         }
+        (false, Some(crate::sync::KEPT)) if entry.key == "builtin:sync" => "stopped".into(),
         (false, Some(code)) => format!("exit {code}"),
         (false, None) => "ended".into(),
     }

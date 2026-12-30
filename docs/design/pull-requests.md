@@ -94,6 +94,16 @@ top branch down to the trunk.
 - **The page doesn't move the run:** going to another pull request of the stack on GitHub's
   page, from its stack menu or Shift+J and Shift+K, only changes the page. The run stays on
   its branch.
+- **Sync stack never deletes commits that are only on GitHub,** such as a suggestion accepted
+  there, which `gh stack sync` and `gh stack push` overwrite without a word
+  ([gh-stack #380](https://github.com/github/gh-stack/issues/380)). With Push after on, it
+  asks the remote for its branches before the rebase and again before the push, and stops,
+  naming the branch and the commits, with the command that brings them in, when the push would
+  delete any: when the remote's tip was never in the local branch, by its reflog. So a commit
+  amended or rebased here is replaced as before, and a branch without a reflog stops it where
+  it can't tell. Before the rebase, a branch that's only behind is fine, as `gh stack` brings
+  it up first. One that's merged or queued isn't pushed, so it's left out. Sync branch stops
+  the same way, also when the branch is only behind, as nothing brings that one up.
 - **Needs rebase:** a branch that doesn't hold the tip of the branch below, because the
   branch below moved or was merged, is marked on the run, so its changes aren't mistaken for
   the branch's own. The chip's note starts Sync stack, as in [Commands](workspaces-and-runs.md#commands).

@@ -3,7 +3,8 @@
 //! stack rebase`, or a fetch and `git rebase` for a branch in no stack. On a
 //! conflict, a separate agent in the worktree resolves it, its steps shown
 //! through `ridged steps`, and runs the project's checks on the result; then,
-//! with Push after and the checks passing, `gh stack sync` or a push.
+//! with Push after and the checks passing, `gh stack sync` or a push. It stops
+//! before either would delete commits that are only on the remote.
 
 use crate::checks::{self, Check};
 use crate::workspace::AgentKind;
@@ -11,6 +12,10 @@ use crate::workspace::AgentKind;
 /// The script's exit when the agent stopped and the rebase is left going:
 /// for Hand to Claude, Abort and a shell.
 pub const STOPPED: u32 = 76;
+
+/// The script's exit when it stopped before a push that would delete commits
+/// that are only on the remote.
+pub const KEPT: u32 = 77;
 
 /// The variable the agent's prompt is given in, as the script is in
 /// `commands::LINE_VARIABLE`: nothing to quote.
@@ -192,6 +197,15 @@ impl Plan {
     /// out: the rebase again, without fetching.
     fn carry_up(&self) -> String {
         format!("{} --no-trunk", self.rebase())
+    }
+
+    /// The branches its push sends: a stack's all, also when only those up to
+    /// this one are rebased.
+    fn pushed(&self) -> Vec<String> {
+        match &self.stack {
+            Some(branches) => branches.clone(),
+            None => vec![self.branch.clone()],
+        }
     }
 
     /// What each moved branch must hold once rebased, as (held, holder):
@@ -386,6 +400,108 @@ const CHECKS_STOP: &str = "Stopped after the rebase: ";
 const STILL_FAIL: &str = "the checks still fail: ";
 const UNREPORTED: &str = "the agent didn't say how the checks went";
 const SYNCED: &str = "Synced.";
+const KEEPS: &str = "Stopped: a push would delete commits that are only on ";
+const UNCHECKED: &str =
+    "Stopped before the push: the remote couldn't be checked for commits that are only there.";
+const BRING_IN: &str = "To bring them in: ";
+
+/// The script's `guard`, run before the rebase and again before the push. It
+/// stops, naming the branch and the commits, when the push would delete
+/// commits that are only on the remote. The lease of `gh stack push` doesn't
+/// see to that: it fetches first and expects what it just fetched
+/// (github/gh-stack#380), and `gh stack sync` does the same.
+///
+/// A branch is safe when the remote's tip was once in the local one, by its
+/// reflog, as git's `--force-if-includes` has it: whatever was amended or
+/// rebased since was replaced here. A commit made on GitHub never was. With
+/// no reflog, only what the branch holds now counts, so it stops where it
+/// can't tell.
+///
+/// The remote is asked for its tips, rather than its tracking refs read, as
+/// those keep a branch deleted there, and a clone of one branch has none.
+fn guard(plan: &Plan) -> String {
+    let refs: Vec<String> = (plan.pushed().iter())
+        .map(|b| quote(&format!("refs/heads/{b}")))
+        .collect();
+    let looks: String = (plan.pushed().iter())
+        .map(|b| {
+            // The command shown, to run from the branch checked out.
+            let switch = match *b == plan.branch {
+                true => String::new(),
+                false => format!("git switch {} && ", quote(b)),
+            };
+            format!(
+                "  look \"$1\" {} {} {} || return 1\n",
+                quote(b),
+                quote(&switch),
+                quote(&quote(b))
+            )
+        })
+        .collect();
+    // As `gh stack` picks it, for the branch checked out.
+    let remote = match plan.stack {
+        Some(_) => format!(
+            r#"$(git config --get {push} || git config --get remote.pushDefault ||
+  git config --get {fetch} || git config --get gh-stack.remote ||
+  {{ [ "$(git remote | wc -l)" -eq 1 ] && git remote; }} || echo origin)"#,
+            push = quote(&format!("branch.{}.pushRemote", plan.branch)),
+            fetch = quote(&format!("branch.{}.remote", plan.branch)),
+        ),
+        None => "origin".into(),
+    };
+    // `gh stack` brings a branch that's only behind up to the remote's before
+    // it rebases, and neither moves nor pushes one that's merged or queued.
+    let safe_in_stack = match plan.stack {
+        Some(_) => {
+            r#"  if [ "$1" = rebase ] && git merge-base --is-ancestor "refs/heads/$2" "$tip"; then return 0; fi
+  if skipped "$2"; then return 0; fi
+"#
+        }
+        None => "",
+    };
+    format!(
+        r#"remote={remote}
+skipped() {{
+  [ -n "$view" ] || view=$(gh stack view --json </dev/null 2>/dev/null)
+  printf '%s\n' "$view" | awk -v name="\"name\": \"$1\"" '
+    /^ *"name": / {{ here = index($0, name) }}
+    here && /"is(Merged|Queued)": true/ {{ found = 1 }}
+    END {{ exit !found }}'
+}}
+look() {{
+  tip=$(printf '%s\n' "$tips" | awk -v ref="refs/heads/$2" '$2 == ref {{ print $1 }}')
+  [ -n "$tip" ] || return 0
+  git cat-file -e "$tip^{{commit}}" 2>/dev/null || git fetch -q "$remote" "refs/heads/$2" || return 1
+  git cat-file -e "$tip^{{commit}}" || return 1
+  only=$({{
+    printf '%s\n' "$tip" "^refs/heads/$2" "^refs/remotes/$remote/"{trunk}
+    git reflog show --format='^%H' "refs/heads/$2" --
+  }} | git rev-list --ignore-missing --stdin) || return 1
+  [ -n "$only" ] || return 0
+{safe_in_stack}  lost="$lost
+  $2: $(printf '%s\n' "$only" | awk 'END {{ print NR (NR == 1 ? " commit" : " commits") }}')
+$(printf '%s\n' "$only" | git log --no-walk=unsorted --format='    %h "%s", by %an' --stdin)
+  {BRING_IN}$3git pull --rebase $remote $4"
+}}
+guard() {{
+  lost=''; view=''
+  tips=$(git ls-remote "$remote" {refs}) || return 1
+{looks}  [ -n "$lost" ] || return 0
+  step "{KEEPS}$remote."
+  printf '%s\n' "${{lost#?}}"
+  case "$1" in
+    rebase) printf '\nNothing was changed here. ';;
+    push) printf '\nThe rebase is done, but not this push. ';;
+  esac
+  printf 'Bring them in, then sync again. If you do not want them, this replaces them with yours:\n  %s\n' '{push}'
+  exit {KEPT}
+}}
+"#,
+        trunk = quote(&plan.trunk),
+        refs = refs.join(" "),
+        push = plan.push_command(),
+    )
+}
 
 /// The script Sync stack runs, with `agent` as the agent's command line:
 /// plain first, `gh stack sync` when it pushes the whole stack, else the
@@ -450,7 +566,8 @@ pub fn script(plan: &Plan, agent: &str) -> String {
     };
     let push = match plan.push {
         true => format!(
-            "step '$ {cmd}'\n{cmd} || exit $?\n",
+            "guard push || {{ step \"{UNCHECKED}\"; exit 1; }}\n\
+             step '$ {cmd}'\n{cmd} || exit $?\n",
             cmd = plan.push_command()
         ),
         false => String::new(),
@@ -530,7 +647,7 @@ run_agent() {{
     exit {STOPPED}
   fi
 {checks}{verdict}}}
-step '{UNDO}'
+{guard}step '{UNDO}'
 for b in {branches}; do
   printf '  git update-ref refs/heads/%s %s\n' "$b" "$(git rev-parse -q --verify "refs/heads/$b")"
 done
@@ -550,6 +667,11 @@ code=$?
         branches = branches.join(" "),
         plain = plan.plain(),
         name = plan.agent.short(),
+        // With no push after, nothing on the remote can go.
+        guard = match plan.push {
+            true => guard(plan) + &format!("guard rebase || {{ step '{NO_CONFLICT}'; exit 1; }}\n"),
+            false => String::new(),
+        },
     )
 }
 
@@ -579,6 +701,21 @@ pub struct Progress {
     /// The push's command, once started.
     pub push: Option<String>,
     pub synced: bool,
+    /// The remote it stopped for, before a push that would delete commits
+    /// only there.
+    pub kept_on: Option<String>,
+    /// The branches with those commits.
+    pub kept: Vec<Kept>,
+}
+
+/// A branch with commits that are only on the remote.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Kept {
+    pub branch: String,
+    /// `1a2b3c4 "Its title", by Someone`, the newest first.
+    pub commits: Vec<String>,
+    /// The command that brings them into the branch.
+    pub bring_in: String,
 }
 
 /// The separate agent's part, from its step lines.
@@ -810,6 +947,28 @@ pub fn progress(text: &str) -> Progress {
                 None => in_undo = false,
             }
         }
+        if p.kept_on.is_some() {
+            if let Some(commit) = line.strip_prefix("    ") {
+                if let Some(kept) = p.kept.last_mut() {
+                    kept.commits.push(commit.to_string());
+                }
+            } else if let Some(command) =
+                (line.strip_prefix("  ")).and_then(|l| l.strip_prefix(BRING_IN))
+            {
+                if let Some(kept) = p.kept.last_mut() {
+                    kept.bring_in = command.to_string();
+                }
+            } else if let Some((branch, count)) =
+                (line.strip_prefix("  ")).and_then(|l| l.split_once(": "))
+                && count.contains(" commit")
+            {
+                p.kept.push(Kept {
+                    branch: branch.to_string(),
+                    ..Kept::default()
+                });
+            }
+            continue;
+        }
         let agent_going = p.agent.as_ref().is_some_and(|a| a.to.is_none());
         if let Some(rest) = line.strip_prefix(AGENT_ENDED) {
             if let Some(agent) = &mut p.agent {
@@ -883,6 +1042,8 @@ pub fn progress(text: &str) -> Progress {
             p.not_done = Some(why.trim_end_matches('.').to_string());
         } else if line == NO_CONFLICT {
             p.no_conflict = true;
+        } else if let Some(remote) = line.strip_prefix(KEEPS) {
+            p.kept_on = Some(remote.trim_end_matches('.').to_string());
         } else if line == SYNCED {
             p.synced = true;
         }
@@ -1864,5 +2025,515 @@ Fix what the rebase broke until the checks pass (`cargo build`, `cargo clippy`, 
             message.contains("Still failing: `false`: it fails."),
             "{message}"
         );
+    }
+
+    // Commits that are only on the remote. A stack's tests run with a
+    // stand-in for `gh stack`, as CI has none, and with the real one too
+    // where it's installed: the remote is a folder, so it reaches no GitHub.
+
+    /// What `gh stack` does to the branches in `$STACK`, with git: `rebase`
+    /// and `sync` bring up a branch that's only behind, then rebase each on
+    /// the one below; `sync` and `push` overwrite the remote's, with a lease
+    /// on what they just fetched. A branch in `$MERGED` is left alone.
+    const GH: &str = r#"#!/bin/sh
+[ "$1" = stack ] || exit 1
+at=$(git symbolic-ref --short HEAD) || exit 1
+active=''
+for b in $STACK; do case " $MERGED " in *" $b "*) ;; *) active="$active $b";; esac; done
+fetch() {
+  git fetch -q origin main
+  for b in $active; do git fetch -q origin "+refs/heads/$b:refs/remotes/origin/$b" 2>/dev/null; done
+}
+rebase() {
+  for b in $active; do
+    if git merge-base --is-ancestor "$b" "origin/$b" 2>/dev/null; then
+      git checkout -q "$b" && git merge -q --ff-only "origin/$b"
+    fi
+  done
+  for b in $active; do eval "was_$b=$(git rev-parse "$b")"; done
+  onto=origin/main; from=origin/main
+  for b in $active; do
+    git rebase -q --onto "$onto" "$from" "$b" || exit 1
+    onto=$b; eval "from=\$was_$b"
+  done
+  git checkout -q "$at"
+}
+push() {
+  leases=''
+  for b in $active; do
+    leases="$leases --force-with-lease=$b:$(git rev-parse -q --verify "refs/remotes/origin/$b")"
+  done
+  git push -q $leases origin $active
+}
+case "$2" in
+  sync) fetch; rebase; push; echo 'Branches synced';;
+  rebase) fetch; rebase;;
+  push) fetch; push;;
+  view) for b in $STACK; do
+      m=false; case " $MERGED " in *" $b "*) m=true;; esac
+      printf '      "name": "%s",\n      "isMerged": %s,\n      "isQueued": false\n' "$b" "$m"
+    done;;
+esac
+"#;
+
+    /// A clone with the stack a, b, c on `main`, each pushed, on c; and
+    /// `other`, a clone that stands for GitHub's side.
+    struct Stacked {
+        repos: Repos,
+        /// The folder of the `gh` used, first in `PATH`; none for the real one.
+        gh: Option<PathBuf>,
+        merged: String,
+    }
+
+    impl Stacked {
+        /// One with the stand-in, and one with the real `gh stack` if it's
+        /// installed.
+        fn each(name: &str) -> Vec<Self> {
+            let real = Command::new("gh")
+                .args(["stack", "--version"])
+                .output()
+                .is_ok_and(|o| o.status.success());
+            let mut all = vec![Self::new(&format!("{name}-stand-in"), false)];
+            if real {
+                all.push(Self::new(&format!("{name}-gh"), true));
+            }
+            all
+        }
+
+        fn new(name: &str, real: bool) -> Self {
+            let repos = Repos::new(name, "readme.md=hello\n");
+            let bin = repos.top.join("bin");
+            std::fs::create_dir_all(&bin).unwrap();
+            std::fs::write(bin.join("gh"), GH).unwrap();
+            let made = Command::new("chmod").arg("+x").arg(bin.join("gh")).status();
+            assert!(made.unwrap().success());
+            let stacked = Self {
+                gh: (!real).then_some(bin),
+                repos,
+                merged: String::new(),
+            };
+            let work = stacked.repos.work();
+            stacked.git(&["fetch", "-q"], &work);
+            stacked.git(&["branch", "-q", "-f", "main", "origin/main"], &work);
+            stacked.git(&["checkout", "-qb", "a", "origin/main"], &work);
+            for (i, b) in ["a", "b", "c"].into_iter().enumerate() {
+                if i > 0 {
+                    stacked.git(&["checkout", "-qb", b], &work);
+                }
+                stacked.commit(b, b, &format!("{b} 1"));
+            }
+            if real {
+                let out = stacked
+                    .command("gh")
+                    .args(["stack", "init", "--base", "main", "a", "b", "c"])
+                    .output()
+                    .unwrap();
+                assert!(out.status.success(), "{out:?}");
+            }
+            stacked.git(&["push", "-q", "origin", "a", "b", "c"], &work);
+            stacked
+        }
+
+        fn git(&self, args: &[&str], dir: &Path) -> String {
+            self.repos.git(args, dir)
+        }
+
+        /// A command in the clone, with this `gh` and none of the user's
+        /// settings.
+        fn command(&self, program: &str) -> Command {
+            let mut command = Command::new(program);
+            let path = std::env::var("PATH").unwrap_or_default();
+            if let Some(bin) = &self.gh {
+                command.env("PATH", format!("{}:{path}", bin.display()));
+            }
+            command
+                .env("STACK", "a b c")
+                .env("MERGED", &self.merged)
+                .env("GH_TOKEN", "none")
+                .env("GIT_CONFIG_GLOBAL", "/dev/null")
+                .env("GIT_CONFIG_NOSYSTEM", "1")
+                .env("GIT_AUTHOR_NAME", "t")
+                .env("GIT_AUTHOR_EMAIL", "t@t")
+                .env("GIT_COMMITTER_NAME", "t")
+                .env("GIT_COMMITTER_EMAIL", "t@t")
+                .current_dir(self.repos.work());
+            command
+        }
+
+        /// Commits `text` to `file` on the branch checked out in the clone.
+        fn commit(&self, file: &str, text: &str, message: &str) {
+            self.repos.write(file, &format!("{text}\n"));
+            self.git(&["add", "."], &self.repos.work());
+            self.git(&["commit", "-qm", message], &self.repos.work());
+        }
+
+        /// Commits to `branch` here, and goes back to c.
+        fn commit_on(&self, branch: &str, message: &str) {
+            let work = self.repos.work();
+            self.git(&["checkout", "-q", branch], &work);
+            self.commit(&format!("{branch}-more"), message, message);
+            self.git(&["checkout", "-q", "c"], &work);
+        }
+
+        /// A suggestion accepted on GitHub: a commit on the remote's branch.
+        fn accept_suggestion(&self, branch: &str) {
+            let other = self.repos.top.join("other");
+            self.git(&["fetch", "-q"], &other);
+            let from = format!("origin/{branch}");
+            self.git(&["checkout", "-q", "-B", branch, &from], &other);
+            std::fs::write(other.join("suggestion"), "s\n").unwrap();
+            self.git(&["add", "."], &other);
+            self.git(&["commit", "-qm", "accepted on GitHub"], &other);
+            self.git(&["push", "-q", "origin", branch], &other);
+        }
+
+        fn main_moves(&self) {
+            let other = self.repos.top.join("other");
+            self.git(&["checkout", "-q", "-B", "main", "origin/main"], &other);
+            std::fs::write(other.join("moved"), "m\n").unwrap();
+            self.git(&["add", "."], &other);
+            self.git(&["commit", "-qm", "main moves"], &other);
+            self.git(&["push", "-q", "origin", "main"], &other);
+        }
+
+        fn plan(&self) -> Plan {
+            Plan {
+                branch: "c".into(),
+                ..plan(Some(&["a", "b", "c"]), true, true)
+            }
+        }
+
+        fn sync(&self, plan: &Plan) -> (Option<i32>, String) {
+            let out = self
+                .command("sh")
+                .args(["-c", &script(plan, "echo the agent ran; exit 1")])
+                .output()
+                .unwrap();
+            let text = String::from_utf8_lossy(&out.stdout).into_owned()
+                + &String::from_utf8_lossy(&out.stderr);
+            (out.status.code(), text)
+        }
+
+        /// The titles of a branch's own commits on the remote, oldest first.
+        fn on_remote(&self, branch: &str) -> String {
+            let origin = self.repos.top.join("origin.git");
+            let range = format!("main..{branch}");
+            self.git(&["log", "--reverse", "--format=%s", &range], &origin)
+                .replace('\n', ", ")
+        }
+
+        /// Everything the remote has, by branch.
+        fn remote_tips(&self) -> String {
+            let origin = self.repos.top.join("origin.git");
+            self.git(&["for-each-ref", "refs/heads"], &origin)
+        }
+
+        fn local_tips(&self) -> String {
+            self.git(&["for-each-ref", "refs/heads"], &self.repos.work())
+        }
+
+        /// Sync stack stops before it changes anything, naming `branch` and
+        /// the suggestion; and once what it says to run is run, it syncs.
+        fn stops_then_syncs(&self, plan: &Plan, branch: &str) {
+            let (remote, local) = (self.remote_tips(), self.local_tips());
+            let (code, out) = self.sync(plan);
+            assert_eq!(code, Some(KEPT as i32), "{out}");
+            assert_eq!(self.remote_tips(), remote, "{out}");
+            assert_eq!(self.local_tips(), local, "{out}");
+            let p = progress(&out);
+            assert_eq!(p.kept_on.as_deref(), Some("origin"), "{out}");
+            assert_eq!((p.plain, p.push, p.synced), (None, None, false), "{out}");
+            let [kept] = p.kept.as_slice() else {
+                panic!("{out}");
+            };
+            assert_eq!(kept.branch, branch);
+            assert_eq!(kept.commits.len(), 1, "{out}");
+            assert!(
+                kept.commits[0].ends_with(" \"accepted on GitHub\", by t"),
+                "{out}"
+            );
+            let brought = self.command("sh").args(["-c", &kept.bring_in]).output();
+            let brought = brought.unwrap();
+            assert!(brought.status.success(), "{brought:?}");
+            self.git(&["checkout", "-q", "c"], &self.repos.work());
+            self.syncs(plan);
+            assert!(self.on_remote(branch).contains("accepted on GitHub"));
+        }
+
+        /// Sync stack goes through, and the remote has the stack as it is
+        /// here, on main.
+        fn syncs(&self, plan: &Plan) {
+            let (code, out) = self.sync(plan);
+            assert_eq!(code, Some(0), "{out}");
+            assert!(progress(&out).synced, "{out}");
+            let work = self.repos.work();
+            let mut below = "origin/main".to_string();
+            for b in ["a", "b", "c"] {
+                let remote = self.git(&["ls-remote", "origin", &format!("refs/heads/{b}")], &work);
+                let here = self.git(&["rev-parse", b], &work);
+                assert!(remote.starts_with(&here), "{b}: {remote}\n{out}");
+                self.git(&["merge-base", "--is-ancestor", &below, b], &work);
+                below = b.to_string();
+            }
+        }
+    }
+
+    #[test]
+    fn an_ordinary_sync_still_goes_through() {
+        for s in Stacked::each("ordinary") {
+            s.syncs(&s.plan());
+            s.main_moves();
+            s.commit_on("b", "b 2");
+            s.syncs(&s.plan());
+            assert_eq!(s.on_remote("c"), "a 1, b 1, b 2, c 1");
+            // Rebasing up to this branch pushes the whole stack too.
+            s.git(&["checkout", "-q", "b"], &s.repos.work());
+            s.commit("b-third", "3", "b 3");
+            s.git(&["rebase", "-q", "b", "c"], &s.repos.work());
+            let mut down = s.plan();
+            down.whole = false;
+            s.syncs(&down);
+            assert_eq!(s.on_remote("c"), "a 1, b 1, b 2, b 3, c 1");
+        }
+    }
+
+    #[test]
+    fn commits_on_both_sides_stop_it_before_the_rebase() {
+        for s in Stacked::each("both-sides") {
+            s.accept_suggestion("b");
+            s.commit_on("b", "b 2");
+            s.main_moves();
+            s.stops_then_syncs(&s.plan(), "b");
+            assert_eq!(s.on_remote("b"), "a 1, b 1, accepted on GitHub, b 2");
+        }
+    }
+
+    #[test]
+    fn it_stops_too_when_it_rebases_before_it_pushes() {
+        for s in Stacked::each("rebase-first") {
+            s.accept_suggestion("b");
+            s.commit_on("b", "b 2");
+            let mut checked = s.plan();
+            checked.check_clean = true;
+            checked.checks = cargo_checks()[..1].to_vec();
+            checked.checks[0].line = "true".into();
+            assert_eq!(checked.plain(), "gh stack rebase");
+            s.stops_then_syncs(&checked, "b");
+        }
+    }
+
+    #[test]
+    fn a_branch_restacked_by_hand_stops_it_only_for_the_remotes_commits() {
+        for s in Stacked::each("restacked") {
+            let work = s.repos.work();
+            let restack = |s: &Stacked| {
+                s.main_moves();
+                s.git(&["fetch", "-q", "origin", "main"], &work);
+                s.git(
+                    &["rebase", "-q", "--update-refs", "origin/main", "c"],
+                    &work,
+                );
+            };
+            restack(&s);
+            assert_ne!(
+                s.git(&["rev-parse", "b"], &work),
+                s.git(&["rev-parse", "origin/b"], &work)
+            );
+            s.syncs(&s.plan());
+            s.accept_suggestion("b");
+            std::fs::remove_file(s.repos.top.join("other/moved")).ok();
+            s.git(&["checkout", "-q", "a"], &work);
+            s.commit("a-more", "2", "a 2");
+            s.git(&["rebase", "-q", "--update-refs", "a", "c"], &work);
+            s.stops_then_syncs(&s.plan(), "b");
+            assert_eq!(s.on_remote("b"), "a 1, a 2, b 1, accepted on GitHub");
+        }
+    }
+
+    #[test]
+    fn a_branch_thats_only_behind_is_brought_up_and_pushed() {
+        for s in Stacked::each("behind") {
+            s.accept_suggestion("b");
+            s.main_moves();
+            s.syncs(&s.plan());
+            assert_eq!(s.on_remote("c"), "a 1, b 1, accepted on GitHub, c 1");
+        }
+    }
+
+    #[test]
+    fn a_commit_amended_after_its_push_is_replaced() {
+        for s in Stacked::each("amended") {
+            let work = s.repos.work();
+            s.git(&["checkout", "-q", "b"], &work);
+            s.repos.write("b-more", "more\n");
+            s.git(&["add", "."], &work);
+            s.git(&["commit", "-q", "--amend", "-m", "b, amended"], &work);
+            s.git(&["checkout", "-q", "c"], &work);
+            s.syncs(&s.plan());
+            assert_eq!(s.on_remote("b"), "a 1, b, amended");
+        }
+    }
+
+    #[test]
+    fn with_no_push_after_it_rebases_and_the_remote_keeps_its_commits() {
+        for s in Stacked::each("no-push") {
+            s.accept_suggestion("b");
+            s.commit_on("b", "b 2");
+            let mut quiet = s.plan();
+            quiet.push = false;
+            let remote = s.remote_tips();
+            let (code, out) = s.sync(&quiet);
+            assert_eq!(code, Some(0), "{out}");
+            assert_eq!(s.remote_tips(), remote, "{out}");
+        }
+    }
+
+    #[test]
+    fn a_commit_that_lands_during_the_rebase_stops_it_before_the_push() {
+        // Only the stand-in: a check that commits on the remote is the one
+        // moment in between that a test can take.
+        let s = Stacked::new("during", false);
+        let other = s.repos.top.join("other");
+        let mut checked = s.plan();
+        checked.check_clean = true;
+        checked.checks = cargo_checks()[..1].to_vec();
+        checked.checks[0].line = format!(
+            "cd {} && git fetch -q && git checkout -q -B b origin/b && git commit -q \
+             --allow-empty -m 'accepted on GitHub' && git push -q origin b",
+            quote(&other.display().to_string())
+        );
+        s.main_moves();
+        let (code, out) = s.sync(&checked);
+        assert_eq!(code, Some(KEPT as i32), "{out}");
+        assert_eq!(s.on_remote("b"), "a 1, b 1, accepted on GitHub");
+        let p = progress(&out);
+        assert_eq!(p.plain.as_deref(), Some("gh stack rebase"));
+        assert_eq!(p.kept.len(), 1, "{out}");
+        assert!(p.push.is_none() && !p.synced, "{out}");
+        assert!(out.contains("The rebase is done, but not this push."));
+    }
+
+    #[test]
+    fn a_branch_with_no_reflog_stops_it_only_where_it_cant_tell() {
+        for s in Stacked::each("no-reflog") {
+            let logs = s.repos.work().join(".git/logs/refs/heads");
+            for b in ["a", "b", "c"] {
+                std::fs::remove_file(logs.join(b)).unwrap();
+            }
+            // The same on both sides, or only ahead: nothing to lose.
+            s.commit_on("c", "c 2");
+            std::fs::remove_file(logs.join("c")).ok();
+            s.syncs(&s.plan());
+            // Amended, with nothing to say the old commit was ever here.
+            s.git(&["checkout", "-q", "c"], &s.repos.work());
+            s.git(
+                &["commit", "-q", "--amend", "-m", "c, amended"],
+                &s.repos.work(),
+            );
+            std::fs::remove_file(logs.join("c")).unwrap();
+            let (code, out) = s.sync(&s.plan());
+            assert_eq!(code, Some(KEPT as i32), "{out}");
+            assert_eq!(progress(&out).kept[0].branch, "c", "{out}");
+        }
+    }
+
+    #[test]
+    fn a_branch_just_checked_out_from_the_remote_syncs() {
+        for s in Stacked::each("checked-out") {
+            let work = s.repos.work();
+            s.accept_suggestion("b");
+            s.git(&["fetch", "-q"], &work);
+            s.git(&["branch", "-q", "-D", "b"], &work);
+            s.git(&["branch", "-q", "b", "origin/b"], &work);
+            s.commit_on("b", "b 2");
+            s.syncs(&s.plan());
+            assert_eq!(s.on_remote("b"), "a 1, b 1, accepted on GitHub, b 2");
+        }
+    }
+
+    #[test]
+    fn branches_not_on_the_remote_yet_or_deleted_there_have_nothing_to_lose() {
+        for s in Stacked::each("absent") {
+            let work = s.repos.work();
+            let origin = s.repos.top.join("origin.git");
+            // b was deleted there after a commit only it had was fetched, so
+            // its tracking ref still has it; c was never pushed.
+            s.accept_suggestion("b");
+            s.commit_on("b", "b 2");
+            s.git(&["fetch", "-q"], &work);
+            s.git(&["branch", "-q", "-D", "b", "c"], &origin);
+            s.git(&["update-ref", "-d", "refs/remotes/origin/c"], &work);
+            assert!(!s.git(&["rev-parse", "origin/b"], &work).is_empty());
+            let (code, out) = s.sync(&s.plan());
+            assert!(progress(&out).kept.is_empty(), "{out}");
+            assert_ne!(code, Some(KEPT as i32), "{out}");
+        }
+    }
+
+    #[test]
+    fn a_merged_branch_isnt_pushed_so_it_doesnt_stop_it() {
+        let mut s = Stacked::new("merged", false);
+        s.accept_suggestion("a");
+        s.commit_on("a", "a 2");
+        s.merged = "a".into();
+        let (code, out) = s.sync(&s.plan());
+        assert_eq!(code, Some(0), "{out}");
+        assert_eq!(s.on_remote("a"), "a 1, accepted on GitHub");
+        s.merged.clear();
+        assert_eq!(s.sync(&s.plan()).0, Some(KEPT as i32));
+    }
+
+    #[test]
+    fn it_looks_on_the_remote_gh_stack_pushes_to() {
+        for s in Stacked::each("fork") {
+            let work = s.repos.work();
+            s.accept_suggestion("b");
+            s.commit_on("b", "b 2");
+            s.git(&["remote", "rename", "origin", "fork"], &work);
+            s.git(&["remote", "add", "origin", "/nowhere.git"], &work);
+            s.git(&["config", "remote.pushDefault", "fork"], &work);
+            let (code, out) = s.sync(&s.plan());
+            assert_eq!(code, Some(KEPT as i32), "{out}");
+            let p = progress(&out);
+            assert_eq!(p.kept_on.as_deref(), Some("fork"));
+            assert_eq!(
+                p.kept[0].bring_in,
+                "git switch b && git pull --rebase fork b"
+            );
+        }
+    }
+
+    #[test]
+    fn a_branch_alone_stops_for_the_remotes_commits_too() {
+        let repos = Repos::new("alone", "readme.md=hello\n");
+        let (code, out) = repos.sync("");
+        assert_eq!(code, Some(0), "{out}");
+        let other = repos.top.join("other");
+        repos.git(&["fetch", "-q"], &other);
+        repos.git(
+            &[
+                "checkout",
+                "-q",
+                "-b",
+                "feat-receipt",
+                "origin/feat-receipt",
+            ],
+            &other,
+        );
+        repos.git(
+            &["commit", "-q", "--allow-empty", "-m", "accepted on GitHub"],
+            &other,
+        );
+        repos.git(&["push", "-q", "origin", "feat-receipt"], &other);
+        // Fetched, the lease on it holds; and nothing brings it up first, so
+        // being only behind isn't safe here.
+        repos.git(&["fetch", "-q"], &repos.work());
+        let before = repos.git(&["rev-parse", "HEAD"], &repos.work());
+        let (code, out) = repos.sync("");
+        assert_eq!(code, Some(KEPT as i32), "{out}");
+        assert_eq!(repos.git(&["rev-parse", "HEAD"], &repos.work()), before);
+        let p = progress(&out);
+        assert_eq!(p.kept[0].branch, "feat-receipt");
+        assert_eq!(p.kept[0].bring_in, "git pull --rebase origin feat-receipt");
     }
 }
