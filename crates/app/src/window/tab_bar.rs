@@ -54,6 +54,11 @@ pub(super) struct TabBar {
     /// What the row shows: another workspace's runs, or another run's tabs,
     /// drop a drag and any tab sliding.
     shows: Cell<Option<u64>>,
+    /// The time the row was last drawn for, by [`Bars::tend`]: its scrolling
+    /// and its tabs are all drawn where they are at this one time. Were each
+    /// to read the clock, a frame held up between them would draw a tab
+    /// further along than the row has scrolled with it, out of view.
+    drawn: Instant,
     /// While a dragged tab is held near an end of the row, how fast the row
     /// scrolls that way, in pixels a frame: less than 0 to the start.
     edge_speed: f32,
@@ -281,6 +286,7 @@ impl TabBar {
             scroll: ScrollHandle::new(),
             in_view: Cell::new(None),
             shows: Cell::new(None),
+            drawn: Instant::now(),
             edge_speed: 0.,
             edge_scrolling: None,
             thumb_grab: None,
@@ -329,8 +335,8 @@ impl TabBar {
         }
     }
 
-    /// Where the tab at `i` is drawn from its place in the row, at `now`.
-    fn offset(&self, i: usize, now: Instant) -> f32 {
+    /// Where the tab at `i` is drawn from its place in the row.
+    fn offset(&self, i: usize) -> f32 {
         if let Some(Press {
             from,
             at,
@@ -341,8 +347,14 @@ impl TabBar {
         {
             return self.drag_dx(*from, *at, drag);
         }
+        self.slid(i)
+    }
+
+    /// How far its slide has the tab at `i` from its place in the row, as
+    /// last drawn.
+    fn slid(&self, i: usize) -> f32 {
         match self.slides.get(i) {
-            Some(Some(slide)) => slide.at(now),
+            Some(Some(slide)) => slide.at(self.drawn),
             _ => 0.,
         }
     }
@@ -397,16 +409,12 @@ impl TabBar {
 
     /// The tabs' places along the row, as last drawn, less any slide still
     /// going.
-    fn spans(&self, now: Instant) -> Vec<Span> {
+    fn spans(&self) -> Vec<Span> {
         let row = self.scroll.bounds();
         let mut spans = Vec::new();
         while let Some(b) = self.scroll.bounds_for_item(spans.len()) {
-            let slid = match self.slides.get(spans.len()) {
-                Some(Some(slide)) => slide.at(now),
-                _ => 0.,
-            };
             spans.push(Span {
-                left: f32::from(b.left() - row.left()) - slid,
+                left: f32::from(b.left() - row.left()) - self.slid(spans.len()),
                 width: f32::from(b.size.width),
             });
         }
@@ -431,12 +439,7 @@ impl TabBar {
         for (i, shift) in shifts.into_iter().enumerate() {
             let drawn = match (i == from, dx) {
                 (true, Some(dx)) => dx,
-                _ => self
-                    .slides
-                    .get(i)
-                    .copied()
-                    .flatten()
-                    .map_or(0., |s| s.at(now)),
+                _ => self.slid(i),
             };
             let from_place = drawn - shift;
             if from_place.abs() >= 0.5 {
@@ -452,13 +455,12 @@ impl TabBar {
         self.settling = Some(to);
     }
 
-    /// Sends the tab at `i` sliding toward `to`, from wherever it's drawn
-    /// now.
+    /// Sends the tab at `i` sliding toward `to`, from wherever it's drawn.
     fn slide(&mut self, i: usize, to: f32, now: Instant) {
         if self.slides.len() <= i {
             self.slides.resize(i + 1, None);
         }
-        let from = self.slides[i].map_or(0., |s| s.at(now));
+        let from = self.slid(i);
         self.slides[i] = match (from - to).abs() < 0.5 && to == 0. {
             true => None,
             false => Some(Slide {
@@ -566,7 +568,7 @@ pub(super) trait Bars: Sized + 'static {
     ) -> AnyElement {
         let bar = self.bar(which);
         let movable = count >= 2;
-        let offset = bar.offset(i, Instant::now());
+        let offset = bar.offset(i);
         let item = item
             .on_mouse_down(
                 MouseButton::Left,
@@ -604,11 +606,12 @@ pub(super) trait Bars: Sized + 'static {
         window: &Window,
         cx: &mut Context<Self>,
     ) {
-        let now = Instant::now();
+        let now = cx.background_executor().now();
         let still = cx.reduce_motion();
         let mut sliding = false;
         for (which, shows, count) in rows {
             let bar = self.bar_mut(which);
+            bar.drawn = now;
             bar.shows(shows);
             if (bar.press.as_ref().and_then(|p| p.drag.as_ref()))
                 .is_some_and(|d| d.spans.len() != count)
@@ -757,7 +760,7 @@ pub(super) trait Bars: Sized + 'static {
     /// pixels the tab is dragged, the others sliding aside as it passes
     /// them, and held near an end it scrolls the row.
     fn bar_drag_to(&mut self, which: Bar, x: Pixels, cx: &mut Context<Self>) {
-        let now = Instant::now();
+        let now = cx.background_executor().now();
         let bar = self.bar_mut(which);
         let Some((from, down, dragging)) = bar.press.as_mut().map(|press| {
             press.at = x;
@@ -770,7 +773,7 @@ pub(super) trait Bars: Sized + 'static {
                 return;
             }
             let row = bar.scroll.bounds();
-            let spans = bar.spans(now);
+            let spans = bar.spans();
             let Some(tab) = spans.get(from) else {
                 bar.press = None;
                 return;
@@ -820,7 +823,7 @@ pub(super) trait Bars: Sized + 'static {
     /// sliding the rest of the way there, and true is returned, as the
     /// mouse going up is the drag's and not a click.
     fn bar_let_go(&mut self, which: Bar, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        let now = Instant::now();
+        let now = cx.background_executor().now();
         let bar = self.bar_mut(which);
         bar.edge_speed = 0.;
         let Some(press) = bar.press.take() else {
@@ -879,10 +882,10 @@ pub(super) trait Bars: Sized + 'static {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let now = Instant::now();
+        let now = cx.background_executor().now();
         let still = cx.reduce_motion();
         let bar = self.bar_mut(which);
-        let spans = bar.spans(now);
+        let spans = bar.spans();
         let n = spans.len();
         if bar.press.is_some() || from == to || from >= n || to >= n {
             return;
@@ -964,7 +967,7 @@ pub(super) trait Bars: Sized + 'static {
                     let x = (offset.x - px(bar.edge_speed)).clamp(-max.x, px(0.));
                     if x != offset.x {
                         bar.scroll.set_offset(gpui::point(x, offset.y));
-                        this.bar_dragged(which, Instant::now(), cx);
+                        this.bar_dragged(which, cx.background_executor().now(), cx);
                     }
                     true
                 });
@@ -1094,6 +1097,9 @@ mod tests {
         focus: FocusHandle,
         /// What each tab shows, by tab.
         shows: Vec<FocusHandle>,
+        /// How long each frame is held up between the row being scrolled
+        /// and its tabs being drawn.
+        held_up: Duration,
     }
 
     impl Bars for Row {
@@ -1126,6 +1132,11 @@ mod tests {
     impl Render for Row {
         fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
             self.tend([(Bar::Tabs, 0, self.tabs.len())], window, cx);
+            // Only the clock: running what's due, as the executor's own
+            // `advance_clock` does, can't be done while drawing.
+            let dispatcher = cx.background_executor().dispatcher().clone();
+            let clock = dispatcher.as_test().unwrap().scheduler().clock();
+            clock.advance(self.held_up);
             if let Some(at) = (self.kept).and_then(|k| self.tabs.iter().position(|&t| t == k)) {
                 self.bar.keep_in_view(0, at);
             }
@@ -1189,6 +1200,7 @@ mod tests {
             kept,
             focus: cx.focus_handle(),
             shows: (0..count).map(|_| cx.focus_handle()).collect(),
+            held_up: Duration::ZERO,
         });
         cx.simulate_resize(gpui::size(px(1000.), px(200.)));
         cx.run_until_parked();
@@ -1222,7 +1234,7 @@ mod tests {
         let held = cx.debug_bounds("tab-1").unwrap();
         assert_eq!((held.left(), held.top()), (px(210.), top));
         // Tab 2 slides into the space it left, and stays there.
-        std::thread::sleep(SLIDE + Duration::from_millis(20));
+        cx.executor().advance_clock(SLIDE);
         cx.update(|window, _| window.refresh());
         cx.run_until_parked();
         assert_eq!(cx.debug_bounds("tab-2").unwrap().left(), px(100.));
@@ -1240,7 +1252,7 @@ mod tests {
             assert_eq!(row.selected, Some(1));
         });
         // Settled into its place.
-        std::thread::sleep(SLIDE + Duration::from_millis(20));
+        cx.executor().advance_clock(SLIDE);
         cx.update(|window, _| window.refresh());
         cx.run_until_parked();
         assert_eq!(cx.debug_bounds("tab-1").unwrap().left(), px(200.));
@@ -1324,7 +1336,7 @@ mod tests {
         // Drawn from where it was, on its way to its new place.
         let left = cx.debug_bounds("tab-2").unwrap().left();
         assert!(left < px(300.), "{left:?}");
-        std::thread::sleep(SLIDE + Duration::from_millis(20));
+        cx.executor().advance_clock(SLIDE);
         cx.update(|window, _| window.refresh());
         cx.run_until_parked();
         assert_eq!(cx.debug_bounds("tab-2").unwrap().left(), px(300.));
@@ -1336,9 +1348,29 @@ mod tests {
         row.read_with(cx, |row, _| assert_eq!(row.tabs, [0, 1, 3, 2, 4]));
     }
 
+    #[gpui::test]
+    fn a_tabs_place_is_known_while_it_slides(cx: &mut gpui::TestAppContext) {
+        let (row, cx) = shown(cx);
+        cx.update(|window, cx| {
+            row.update(cx, |row, cx| row.bar_nudge(Bar::Tabs, 2, 3, window, cx))
+        });
+        cx.executor().advance_clock(SLIDE / 3);
+        cx.update(|window, _| window.refresh());
+        cx.run_until_parked();
+        let left = cx.debug_bounds("tab-2").unwrap().left();
+        assert!(px(200.) < left && left < px(300.), "{left:?}");
+        // Some time after it was drawn, the next frame not drawn yet.
+        cx.executor().advance_clock(SLIDE / 3);
+        row.read_with(cx, |row, _| {
+            for (i, span) in row.bar.spans().into_iter().enumerate() {
+                assert!((span.left - i as f32 * 100.).abs() < 1., "{i}: {span:?}");
+            }
+        });
+    }
+
     /// The row's scroll offset, after waiting `wait` and drawing it again.
     fn scrolled(row: &Entity<Row>, cx: &mut gpui::VisualTestContext, wait: Duration) -> f32 {
-        std::thread::sleep(wait);
+        cx.executor().advance_clock(wait);
         cx.update(|window, _| window.refresh());
         cx.run_until_parked();
         row.read_with(cx, |row, _| f32::from(row.bar.scroll.offset().x))
@@ -1357,15 +1389,19 @@ mod tests {
                 row.update(cx, |row, cx| row.bar_send(Bar::Tabs, from, to, window, cx))
             });
         };
+        // Each frame is held up, and the tab stays in view all the same: for
+        // long enough that one drawn further along than the row has scrolled
+        // would be out of view by whole pixels.
+        row.update(cx, |row, _| row.held_up = Duration::from_millis(40));
         send(cx, 1, 14);
         row.read_with(cx, |row, _| assert_eq!(row.tabs[14], 1));
         // Frame by frame on its way, the row scrolls toward the end, the
         // tab in view with it.
         let partway = scrolled(&row, cx, Duration::from_millis(60));
         assert!(-max < partway && partway < 0., "{partway}");
-        let start = Instant::now();
-        while start.elapsed() < GLIDE_MAX {
-            let at = scrolled(&row, cx, Duration::from_millis(16));
+        let frame = Duration::from_millis(16);
+        for _ in 0..GLIDE_MAX.div_duration_f32(frame).ceil() as usize {
+            let at = scrolled(&row, cx, frame);
             assert!(-max <= at && at <= partway, "{at}");
             let tab = cx.debug_bounds("tab-1").unwrap();
             assert!(tab.left() >= px(0.) && tab.right() <= px(1000.), "{tab:?}");
