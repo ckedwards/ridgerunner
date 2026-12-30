@@ -64,7 +64,7 @@ rustfmt decides the layout, with its defaults. A pre-commit hook checks the stag
 
 Text that can be cut off with "…" is drawn with `Clipped` (`crates/app/src/clipped.rs`), not `.truncate()`, so it shows its full value in a tooltip on hover when it's cut. The user can always read what the window shortened.
 
-An area that scrolls has gpui-kit's `Scrollbar` (`gpui_kit::component::scroll`), over the area's `ScrollHandle`, `UniformListScrollHandle` or `ListState`, as the last child of a `relative()` box around it, so the user can see there's more and drag to it. When it shows, how wide it is and its colors are left to the theme, as the source view's are, unless `docs/design/` says otherwise for that place.
+An area that scrolls has gpui-kit's `Scrollbar` (`gpui_kit::component::scroll`), over the area's `ScrollHandle`, `UniformListScrollHandle` or `ListState`, as the last child of a `relative()` box around it, so the user can see there's more and drag to it. When it shows, how wide it is and its colors are left to the theme, as the source view's are, unless `docs/design/` says otherwise for that place. An area that scrolls inside another keeps the wheel while it has more to show, with `scroll::own_wheel` (`crates/app/src/scroll.rs`), so the outer one doesn't scroll with it: GPUI scrolls every area under the pointer otherwise.
 
 A keyboard shortcut is a row in `crates/app/src/shortcuts.rs`, so Settings lists it and the user can change it: handlers match keys with `Keys::find`, and menus and tooltips show them with `Keys::label`, never written in. Defaults avoid keys a terminal program reads. A dialog's Enter, Esc and arrows, and text editing keys, aren't shortcuts.
 

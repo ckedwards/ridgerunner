@@ -27,6 +27,7 @@ mod menu;
 mod new_file;
 mod page_tab;
 mod pdf;
+mod scroll;
 mod shortcuts;
 mod source_find;
 mod split;
