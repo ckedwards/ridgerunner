@@ -175,6 +175,7 @@ pub(super) fn review_words(pr: &PullRequest, t: &Theme) -> Vec<(&'static str, Hs
 fn pull_request_marks(pr: &PullRequest, t: &Theme) -> Vec<Div> {
     let (passed, failed, pending) = pr.checks;
     let checks = match (failed, pending) {
+        (0, _) if pr.cancelled > 0 => Some((format!("✗ {}", pr.cancelled), t.deleted)),
         (0, 0) if passed > 0 => Some((format!("✓ {passed}"), t.added)),
         (0, 0) => None,
         (0, n) => Some((format!("● {n}"), t.input)),

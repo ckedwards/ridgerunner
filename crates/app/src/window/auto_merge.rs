@@ -497,6 +497,7 @@ mod tests {
             draft,
             review: None,
             checks: (0, 0, 0),
+            cancelled: 0,
             failed: None,
             base: "main".into(),
             auto_merge,

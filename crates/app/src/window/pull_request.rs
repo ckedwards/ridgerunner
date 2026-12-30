@@ -51,7 +51,7 @@ pub(super) fn standing(pr: &PullRequest) -> Option<Standing> {
         "CLOSED" => return None,
         _ => {}
     }
-    if failed > 0 || pr.review.as_deref() == Some("CHANGES_REQUESTED") {
+    if failed + pr.cancelled > 0 || pr.review.as_deref() == Some("CHANGES_REQUESTED") {
         return Some(Standing::Failing);
     }
     match (running, passed) {
@@ -61,10 +61,12 @@ pub(super) fn standing(pr: &PullRequest) -> Option<Standing> {
     }
 }
 
-/// The checks in words, the worst of them only.
+/// The checks in words, the worst of them only. A cancelled one is worse than
+/// one running: GitHub doesn't merge past a required check that was cancelled
+/// until it's run again.
 pub(super) fn checks_say(pr: &PullRequest) -> String {
     let (passed, failed, running) = pr.checks;
-    let all = passed + failed + running;
+    let all = passed + failed + running + pr.cancelled;
     let of = |n: u32| match all {
         1 => "1 check".to_string(),
         _ if n == all => format!("{all} checks"),
@@ -72,6 +74,7 @@ pub(super) fn checks_say(pr: &PullRequest) -> String {
     };
     match (failed, running) {
         _ if all == 0 => "no checks".into(),
+        (0, _) if pr.cancelled > 0 => format!("{} cancelled", of(pr.cancelled)),
         (0, 0) => format!("{} passed", of(passed)),
         (0, _) => format!("{} running", of(running)),
         _ => match (&pr.failed, failed) {
@@ -300,7 +303,7 @@ impl Root {
     ) -> Div {
         let (run_id, open) = (run.id, pr.state == "OPEN");
         let (passed, failed, running) = pr.checks;
-        let (sign, color) = match (failed, running, passed) {
+        let (sign, color) = match (failed + pr.cancelled, running, passed) {
             (0, 0, 0) => ("", t.muted),
             (0, 0, _) => ("✓", t.done),
             (0, ..) => ("●", t.working),
@@ -352,6 +355,7 @@ mod tests {
             draft: false,
             review: review.map(String::from),
             checks,
+            cancelled: 0,
             failed: (checks.1 > 0).then(|| "Build".into()),
             base: "main".into(),
             auto_merge: None,
@@ -367,6 +371,11 @@ mod tests {
         let asked = Some("CHANGES_REQUESTED");
         assert_eq!(stands((3, 0, 2), asked), Some(Standing::Failing));
         assert_eq!(stands((0, 0, 0), None), None);
+        let cancelled = PullRequest {
+            cancelled: 2,
+            ..pr("OPEN", (11, 0, 1), None)
+        };
+        assert_eq!(standing(&cancelled), Some(Standing::Failing));
         // What the checks said no longer matters.
         let merged = pr("MERGED", (3, 1, 0), None);
         assert_eq!(standing(&merged), Some(Standing::Merged));
@@ -382,6 +391,16 @@ mod tests {
         assert_eq!(say((14, 0, 0)), "14 checks passed");
         assert_eq!(say((1, 0, 0)), "1 check passed");
         assert_eq!(say((0, 0, 0)), "no checks");
+        let cancelled = |checks| {
+            checks_say(&PullRequest {
+                cancelled: 1,
+                ..pr("OPEN", checks, None)
+            })
+        };
+        assert_eq!(cancelled((13, 0, 0)), "1 of 14 checks cancelled");
+        assert_eq!(cancelled((12, 0, 1)), "1 of 14 checks cancelled");
+        assert_eq!(cancelled((12, 1, 0)), "1 of 14 checks failed: Build");
+        assert_eq!(cancelled((0, 0, 0)), "1 check cancelled");
     }
 
     #[test]

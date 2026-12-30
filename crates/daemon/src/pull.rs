@@ -3,24 +3,105 @@
 //! logs' last lines, and how many review threads aren't resolved.
 
 use crate::commands::Plain;
-use crate::in_login_shell;
+use crate::{gh_output, in_login_shell};
 use proto::{FailedCheck, LOG_LINES};
+use serde_json::Value;
+use std::collections::HashMap;
+
+/// A pull request's checks, each counted once, by what came of it.
+#[derive(Default)]
+pub struct Checks {
+    pub passed: u32,
+    /// Running, or waiting to.
+    pub running: u32,
+    /// Cancelled, with no newer run of their workflow in their place. They
+    /// didn't fail, so there's nothing in them to fix.
+    pub cancelled: u32,
+    /// By name, their logs not read yet.
+    pub failed: Vec<FailedCheck>,
+}
+
+/// Counts `gh pr view --json statusCheckRollup`'s checks: a check run by its
+/// conclusion, or its status while it runs; a commit status by its state.
+/// What the app says of a pull request and what Fix CI is given both come
+/// from here, so they agree on what fails.
+///
+/// A check that ran more than once, as when a re-run or an edit to the pull
+/// request starts it again, counts once, by its latest run, as GitHub's own
+/// page does. One cancelled for a newer run of its workflow doesn't count: its
+/// name may match nothing in the newer run, as a matrix job cancelled before
+/// it expanded is still named `Build (${{ matrix.platform }})`.
+pub fn count_checks(rollup: &Value) -> Checks {
+    let all = || rollup.as_array().into_iter().flatten();
+    let mut newest: HashMap<&str, u64> = HashMap::new();
+    for check in all() {
+        if let Some(run) = run_id(word(check, "detailsUrl")) {
+            let newest = newest.entry(word(check, "workflowName")).or_default();
+            *newest = run.max(*newest);
+        }
+    }
+    let superseded = |check: &Value| {
+        outcome(check) == "CANCELLED"
+            && run_id(word(check, "detailsUrl"))
+                .is_some_and(|run| run < newest[word(check, "workflowName")])
+    };
+    let mut latest: HashMap<_, &Value> = HashMap::new();
+    for check in all().filter(|check| !superseded(check)) {
+        let name = ["__typename", "workflowName", "name", "context"].map(|key| word(check, key));
+        latest
+            .entry(name)
+            .and_modify(|kept| {
+                if word(check, "startedAt") > word(kept, "startedAt") {
+                    *kept = check;
+                }
+            })
+            .or_insert(check);
+    }
+    let mut checks = Checks::default();
+    for check in latest.into_values() {
+        match outcome(check) {
+            "SUCCESS" | "NEUTRAL" | "SKIPPED" => checks.passed += 1,
+            "PENDING" | "EXPECTED" | "QUEUED" | "IN_PROGRESS" | "" => checks.running += 1,
+            "CANCELLED" => checks.cancelled += 1,
+            _ => {
+                let (name, link) = match word(check, "__typename") {
+                    "StatusContext" => ("context", "targetUrl"),
+                    _ => ("name", "detailsUrl"),
+                };
+                checks.failed.push(FailedCheck {
+                    name: word(check, name).into(),
+                    workflow: word(check, "workflowName").into(),
+                    link: word(check, link).into(),
+                    log: String::new(),
+                });
+            }
+        }
+    }
+    (checks.failed).sort_by(|a, b| (&a.name, &a.workflow).cmp(&(&b.name, &b.workflow)));
+    checks
+}
+
+/// What came of a check: its conclusion, or a commit status' state;
+/// `PENDING` while it runs.
+fn outcome(check: &Value) -> &str {
+    match (word(check, "__typename"), word(check, "status")) {
+        ("StatusContext", _) => word(check, "state"),
+        (_, "COMPLETED") => word(check, "conclusion"),
+        _ => "PENDING",
+    }
+}
+
+/// The text at `key`, empty when there's none.
+fn word<'a>(check: &'a Value, key: &str) -> &'a str {
+    check[key].as_str().unwrap_or_default()
+}
 
 /// The failing checks of the pull request of the branch checked out at
 /// `path`, each Actions job's with the last lines of its failed steps.
 pub fn failed_checks(path: &str) -> Result<Vec<FailedCheck>, String> {
-    let args = ["pr", "checks", "--json", "name,bucket,link,workflow"].map(String::from);
-    // It exits 1 with checks failing and 8 with some pending, still
-    // answering.
-    let output = in_login_shell("gh", &args)
-        .current_dir(path)
-        .output()
-        .map_err(|e| format!("gh: {e}"))?;
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    let Ok(checks) = serde_json::from_str::<serde_json::Value>(&stdout) else {
-        return Err(String::from_utf8_lossy(&output.stderr).trim().to_string());
-    };
-    let mut failed = parse_failed(&checks);
+    let answer = gh_output(path, &["pr", "view", "--json", "statusCheckRollup"])?;
+    let answer: Value = serde_json::from_str(&answer).map_err(|e| e.to_string())?;
+    let mut failed = count_checks(&answer["statusCheckRollup"]).failed;
     for check in &mut failed {
         let Some(job) = job_id(&check.link) else {
             continue;
@@ -35,19 +116,11 @@ pub fn failed_checks(path: &str) -> Result<Vec<FailedCheck>, String> {
     Ok(failed)
 }
 
-/// `gh pr checks --json`'s failing checks, their logs not read yet.
-fn parse_failed(checks: &serde_json::Value) -> Vec<FailedCheck> {
-    let text =
-        |check: &serde_json::Value, key: &str| check[key].as_str().unwrap_or_default().to_string();
-    (checks.as_array().into_iter().flatten())
-        .filter(|check| check["bucket"] == "fail")
-        .map(|check| FailedCheck {
-            name: text(check, "name"),
-            workflow: text(check, "workflow"),
-            link: text(check, "link"),
-            log: String::new(),
-        })
-        .collect()
+/// The id of the Actions run a job's page is in: `…/actions/runs/1/job/2` is
+/// 1. A newer run's is higher.
+fn run_id(link: &str) -> Option<u64> {
+    let (_, rest) = link.split_once("/actions/runs/")?;
+    rest.split(['/', '?', '#']).next()?.parse().ok()
 }
 
 /// An Actions job's id, from its page: `…/actions/runs/1/job/2` is 2.
@@ -143,25 +216,67 @@ fn count_unresolved(json: &str) -> Result<u32, String> {
 mod tests {
     use super::*;
 
+    fn job(workflow: &str, name: &str, run: u64, started: &str, conclusion: &str) -> Value {
+        serde_json::json!({
+            "__typename": "CheckRun", "workflowName": workflow, "name": name,
+            "status": "COMPLETED", "conclusion": conclusion,
+            "startedAt": format!("2026-12-29T22:18:{started}Z"),
+            "detailsUrl": format!("https://github.com/o/r/actions/runs/{run}/job/22"),
+        })
+    }
+
+    /// Passed, failed, running and cancelled.
+    fn counts(checks: &Checks) -> (u32, usize, u32, u32) {
+        let failed = checks.failed.len();
+        (checks.passed, failed, checks.running, checks.cancelled)
+    }
+
     #[test]
     fn only_failing_checks_are_kept() {
-        let checks = serde_json::json!([
-            {"name": "check", "bucket": "fail", "workflow": "CI",
-             "link": "https://github.com/o/r/actions/runs/11/job/22"},
-            {"name": "title", "bucket": "pass", "workflow": "Pull request", "link": ""},
-            {"name": "deploy", "bucket": "pending", "workflow": "", "link": ""},
-            {"name": "ext", "bucket": "fail", "workflow": "", "link": "https://ci.example/1"},
-        ]);
-        let failed = parse_failed(&checks);
+        let checks = count_checks(&serde_json::json!([
+            {"__typename": "StatusContext", "context": "ext", "state": "FAILURE",
+             "targetUrl": "https://ci.example/1"},
+            job("CI", "check", 11, "30", "FAILURE"),
+            job("Pull request", "title", 12, "30", "SUCCESS"),
+            {"__typename": "CheckRun", "name": "deploy", "status": "QUEUED"},
+        ]));
+        assert_eq!(counts(&checks), (1, 2, 1, 0));
+        let failed = checks.failed;
         let names: Vec<&str> = failed.iter().map(|c| c.name.as_str()).collect();
         assert_eq!(names, ["check", "ext"]);
         assert_eq!(failed[0].workflow, "CI");
         assert_eq!(job_id(&failed[0].link), Some("22"));
+        assert_eq!(failed[1].link, "https://ci.example/1");
         assert_eq!(job_id(&failed[1].link), None, "not an Actions job");
         assert_eq!(
             job_id("https://github.com/o/r/actions/runs/1/job/2?pr=3"),
             Some("2")
         );
+    }
+
+    #[test]
+    fn a_check_cancelled_for_a_newer_run_doesnt_count() {
+        let unexpanded = "Ladybird (${{ matrix.platform }})";
+        let checks = count_checks(&serde_json::json!([
+            // Cancelled after the newer run's had started.
+            job("Ladybird", "Engine changes", 77, "38", "CANCELLED"),
+            job("Ladybird", unexpanded, 77, "35", "CANCELLED"),
+            job("Ladybird", "Engine changes", 79, "37", "SUCCESS"),
+            job("Ladybird", "Ladybird (linux-aarch64)", 79, "44", "SUCCESS"),
+            job("Ladybird", "Ladybird (linux-x86_64)", 79, "45", "SUCCESS"),
+        ]));
+        assert_eq!(counts(&checks), (3, 0, 0, 0));
+    }
+
+    #[test]
+    fn a_check_cancelled_with_no_newer_run_isnt_a_failure() {
+        let checks = count_checks(&serde_json::json!([
+            job("Ladybird", "Ladybird (linux-x86_64)", 77, "35", "CANCELLED"),
+            // Newer, but another workflow's.
+            job("CI", "check", 79, "36", "FAILURE"),
+        ]));
+        assert_eq!(counts(&checks), (0, 1, 0, 1));
+        assert_eq!(checks.failed[0].name, "check");
     }
 
     #[test]
