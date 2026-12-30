@@ -9,7 +9,8 @@
 //! every keyboard shortcut, whose keys change from a click. Waxwing holds
 //! Waxwing's config: where its key comes from, its model and the rest.
 //! Advanced holds the cookie handoff, with the extension's state in each
-//! browser. The tabs are the same size, so switching doesn't move the dialog.
+//! browser, and Waxwing's tool calls as sent, for looking into what the
+//! model did. The tabs are the same size, so switching doesn't move the dialog.
 
 mod shortcuts;
 pub(super) mod waxwing_tab;
@@ -34,6 +35,7 @@ const AGENT_RUNS: usize = 7;
 const HANDOFF: usize = 8;
 const HANDOFF_404: usize = 9;
 const HANDOFF_STARTS: usize = 10;
+const RAW: usize = 17;
 
 /// How often Advanced looks at the browsers again while it's shown, so a
 /// browser turns connected once its extension is added.
@@ -51,9 +53,9 @@ const GENERAL: [usize; 8] = [
     AGENT_RUNS,
 ];
 
-/// Advanced's rows, in order, for the keys: all but the first only while
-/// the handoff is on.
-const ADVANCED: [usize; 3] = [HANDOFF, HANDOFF_STARTS, HANDOFF_404];
+/// Advanced's rows, in order, for the keys: the handoff's after its first
+/// only while it's on.
+const ADVANCED: [usize; 4] = [HANDOFF, HANDOFF_STARTS, HANDOFF_404, RAW];
 
 /// The grid's cells: a pair to a row, dark then light.
 const CELLS: usize = Pair::ALL.len() * 2;
@@ -366,6 +368,10 @@ impl Root {
             AGENT => self.default_agent = Some(AgentKind::ALL[index % AgentKind::ALL.len()]),
             AGENT_RUNS => self.agent_runs = AGENT_RUNS_ALL[index % AGENT_RUNS_ALL.len()],
             HANDOFF => self.set_cookie_handoff(!self.cookie_handoff, cx),
+            RAW => {
+                self.waxwing_raw = !self.waxwing_raw;
+                cx.set_global(crate::waxwing::Raw(self.waxwing_raw));
+            }
             waxwing_tab::SOURCE => self.pick_waxwing_source(SOURCES[index % SOURCES.len()], cx),
             waxwing_tab::EFFORT => {
                 let all = waxwing_wire::Effort::ALL;
@@ -496,15 +502,14 @@ impl Root {
                     }
                 }
                 (Tab::Advanced, Pick::Setting(setting)) => {
-                    let n = if self.cookie_handoff {
-                        ADVANCED.len()
-                    } else {
-                        1
-                    };
-                    let at = ADVANCED.iter().position(|s| *s == setting).unwrap_or(0) % n;
+                    let rows: Vec<usize> = (ADVANCED.into_iter())
+                        .filter(|&s| self.cookie_handoff || s == HANDOFF || s == RAW)
+                        .collect();
+                    let n = rows.len();
+                    let at = rows.iter().position(|s| *s == setting).unwrap_or(0);
                     match key {
-                        "up" => self.move_pick(Pick::Setting(ADVANCED[(at + n - 1) % n])),
-                        "down" => self.move_pick(Pick::Setting(ADVANCED[(at + 1) % n])),
+                        "up" => self.move_pick(Pick::Setting(rows[(at + n - 1) % n])),
+                        "down" => self.move_pick(Pick::Setting(rows[(at + 1) % n])),
                         "space" | "enter" if setting == HANDOFF_STARTS => {
                             crate::field::focus(&self.handoff_fields.0.clone(), window, cx)
                         }
@@ -1005,6 +1010,24 @@ impl Root {
             .children(starts)
             .children(not_found)
             .child(browsers)
+            .child(
+                self.setting_row(&t, pick, RAW, "Waxwing", cx)
+                    .items_start()
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap(px(4.))
+                            .min_w_0()
+                            .child(check(RAW, self.waxwing_raw, "Tool calls as sent", cx))
+                            .child(note(
+                                "An opened tool call shows the input the model sent and the \
+                                 answer it got back, whole and as they are, for looking into \
+                                 what it did."
+                                    .into(),
+                            )),
+                    ),
+            )
     }
 
     fn themes_page(&self, t: &Theme, settings: &Settings, cx: &mut Context<Self>) -> Div {

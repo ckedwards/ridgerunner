@@ -298,6 +298,10 @@ on one page (`identity/index.html`), with the files.
   its track moving there. Settings' themes show theirs always, the folder browser's shows on
   hover, and the rows of tabs have a thin one of their own. A terminal's scrollback has none
   yet: see [the open questions](history.md#open-questions).
+  An area that scrolls inside another, such as an opened tool call's box in Waxwing's
+  transcript, keeps the wheel while it can still move that way, and the area it's in stays
+  put; at its end, the wheel scrolls the area it's in again. One that fits lets the wheel
+  through.
 
 ## Settings
 
@@ -390,3 +394,6 @@ Advanced:
 - **Pages not found:** shown while the handoff is on: the sites the 404 strip's "Don't show
   again" was picked on, which offer no handoff, with Reset, which offers it on all of them
   again, and a note that some sites answer a page they show only signed in as not found.
+- **Waxwing:** "Tool calls as sent", a box, off to begin with: Waxwing's opened tool calls show
+  the input the model sent and the answer it got back, whole and as they are, as in
+  [Workspaces and runs](workspaces-and-runs.md).

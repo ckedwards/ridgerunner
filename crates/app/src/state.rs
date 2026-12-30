@@ -68,6 +68,10 @@ pub struct State {
     /// turned on.
     #[serde(default)]
     pub cookie_handoff: bool,
+    /// Waxwing's opened tool calls show what the model sent and got,
+    /// whole and as they are. Off unless turned on.
+    #[serde(default)]
+    pub waxwing_raw: bool,
     /// The sites whose pages that load as a 404 offer no handoff, from the
     /// strip's "Don't show again"; Settings' Reset empties it.
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
@@ -113,6 +117,7 @@ impl Default for State {
             default_agent: None,
             shortcuts: BTreeMap::new(),
             cookie_handoff: false,
+            waxwing_raw: false,
             handoff_quiet: BTreeSet::new(),
             handoff_starts: BTreeMap::new(),
         }
