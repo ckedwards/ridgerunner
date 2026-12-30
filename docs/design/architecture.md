@@ -30,7 +30,9 @@ One small static binary runs wherever a workspace lives. The app never touches a
   `ridged` runs as a server, one per user and build, in a session of its own, with its socket in
   `/tmp/ridgerunner-<uid>` rather than `XDG_RUNTIME_DIR`, which logind deletes when the user's
   last session on the host ends. What the app runs over `ssh` or `docker exec` only connects
-  its stdio to that server, and starts it if it isn't running.
+  its stdio to that server, and starts it if it isn't running. Two links opening at once, as
+  from two apps, may each start one: a server locks the folder while it looks for another and
+  begins to listen, so only one stays.
 - **Attaching again:** a terminal session keeps its recent output and sends it on attach, to
   draw the screen again from. The app's terminal is fed it without answering the queries in it:
   answered again, the answers would reach the program as typing.

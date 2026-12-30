@@ -654,14 +654,37 @@ fn watch_record(session: Arc<Session>, name: String) {
     });
 }
 
-fn serve(build: &str) {
-    let socket = socket_path(build);
+/// A server's sockets: the one the app's links connect to, and the control
+/// socket, which it can do without.
+type Listeners = (UnixListener, std::io::Result<UnixListener>);
+
+/// Listens on the sockets of build `build` in `dir`, in place of any left by
+/// a server that's gone; `None` if one is running.
+///
+/// One server at a time does this, with the folder locked: of two that both
+/// found none running, the second would take the first's sockets away, and no
+/// link would reach the sessions in the first again.
+fn listen(dir: &Path, build: &str) -> std::io::Result<Option<Listeners>> {
+    // Unlocked when closed, at the end or if this server dies.
+    let folder = std::fs::File::open(dir)?;
+    folder.lock()?;
+    let socket = dir.join(format!("ridged-{build}.sock"));
     if UnixStream::connect(&socket).is_ok() {
-        return; // Another server of this build is running.
+        return Ok(None);
     }
     let _ = std::fs::remove_file(&socket);
-    let listener = match UnixListener::bind(&socket) {
-        Ok(listener) => listener,
+    let listener = UnixListener::bind(&socket)?;
+    let control = builds::socket(dir, build);
+    let _ = std::fs::remove_file(&control);
+    Ok(Some((listener, UnixListener::bind(&control))))
+}
+
+fn serve(build: &str) {
+    let dir = runtime_dir();
+    let socket = socket_path(build);
+    let (listener, control_listener) = match listen(&dir, build) {
+        Ok(Some(listeners)) => listeners,
+        Ok(None) => return, // Another server of this build is running.
         Err(e) => {
             eprintln!("ridged: can't listen on {}: {e}", socket.display());
             std::process::exit(1);
@@ -672,10 +695,9 @@ fn serve(build: &str) {
         socket.display(),
         std::process::id()
     );
-    let server = Arc::new(Server::new(build, runtime_dir()));
+    let server = Arc::new(Server::new(build, dir));
     let control = builds::socket(&server.dir, build);
-    let _ = std::fs::remove_file(&control);
-    match UnixListener::bind(&control) {
+    match control_listener {
         Ok(listener) => {
             let server = server.clone();
             std::thread::spawn(move || answer_builds(&server, listener));
@@ -4974,6 +4996,34 @@ mod tests {
     impl Drop for Sockets {
         fn drop(&mut self) {
             let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    /// As when two apps connect to a host at once, or a link is tried again
+    /// while the server it started first is still coming up: a second to
+    /// listen would take the sockets from the first, whose sessions no link
+    /// would reach again.
+    #[test]
+    fn of_servers_starting_at_once_one_listens() {
+        const SERVERS: usize = 4;
+        let dir = Sockets::new("listen");
+        for round in 0..200 {
+            let build = format!("build{round}");
+            let together = std::sync::Barrier::new(SERVERS);
+            // Kept until all have looked, as a server keeps its own.
+            let listening: Vec<Option<Listeners>> = std::thread::scope(|scope| {
+                let starting: Vec<_> = (0..SERVERS)
+                    .map(|_| {
+                        scope.spawn(|| {
+                            together.wait();
+                            listen(&dir.0, &build).unwrap()
+                        })
+                    })
+                    .collect();
+                (starting.into_iter().map(|s| s.join().unwrap())).collect()
+            });
+            let count = listening.iter().flatten().count();
+            assert_eq!(count, 1, "servers listening in round {round}");
         }
     }
 

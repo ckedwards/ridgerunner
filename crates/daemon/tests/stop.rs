@@ -6,7 +6,7 @@
 use proto::{Event, Request, read_frame, write_frame};
 use std::{
     io::Write,
-    os::unix::fs::OpenOptionsExt,
+    os::unix::{fs::OpenOptionsExt, net::UnixStream},
     path::{Path, PathBuf},
     process::{Child, Command, Output, Stdio},
     time::{Duration, Instant},
@@ -91,6 +91,11 @@ fn running(pid: &str) -> bool {
 fn stop_ends_the_server_its_sessions_and_what_they_started() {
     let mut ridged = Ridged::new("stop");
     ridged.server = Some(ridged.command("serve").spawn().unwrap());
+    // Before the app connects: finding none, `connect` would start another,
+    // which could come up only after the stop, with sockets of its own.
+    until("the server listening", || {
+        UnixStream::connect(ridged.file("ctl")).is_ok()
+    });
 
     // An app opens a session, and stays attached to it.
     let mut app = (ridged.command("connect"))
