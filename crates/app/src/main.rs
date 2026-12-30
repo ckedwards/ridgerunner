@@ -27,6 +27,7 @@ mod new_file;
 mod page_tab;
 mod pdf;
 mod shortcuts;
+mod source_find;
 mod split;
 mod state;
 mod status;

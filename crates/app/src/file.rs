@@ -17,6 +17,7 @@ use crate::host::Host;
 use crate::menu::{self, Dropdown, context_menu};
 use crate::page_tab::{button, chip, rule};
 use crate::shortcuts::{Id, Keys, Place as KeyPlace};
+use crate::source_find::SourceFind;
 use crate::state;
 use crate::theme::Theme;
 use crate::zoom::{self, PADDING, Zoom};
@@ -29,7 +30,7 @@ use gpui::{
 use gpui_kit::component::highlighter::SyntaxHighlighter;
 use gpui_kit::component::input::{
     Editor, EditorState, GutterColumn, GutterDecoration, GutterDecorationCollection, InputEvent,
-    InputHitArea, Position, Rope, RopeExt, TabSize,
+    InputHitArea, Position, ReplaceAll, ReplaceNext, Rope, RopeExt, TabSize,
 };
 use gpui_kit::component::scroll::Scrollbar;
 use proto::{FileText, WriteRefused};
@@ -112,6 +113,8 @@ pub struct FileView {
     /// The file's path on the host.
     path: String,
     editor: Entity<EditorState>,
+    /// Find and replace in the source.
+    source_find: Entity<SourceFind>,
     window: AnyWindowHandle,
     /// Markdown or an SVG, shown rendered rather than as its source.
     rendered: Option<bool>,
@@ -353,7 +356,8 @@ impl FileView {
                 .language(language)
                 .line_number(true)
                 .soft_wrap(false)
-                .searchable(true)
+                // Its own find bar is off, for `SourceFind` in its place.
+                .searchable(false)
                 .tab_size(TabSize {
                     tab_size: 4,
                     hard_tabs: false,
@@ -389,10 +393,12 @@ impl FileView {
             }
         })
         .detach();
+        let source_find = cx.new(|cx| SourceFind::new(editor.clone(), window, cx));
         Self {
             host,
             path,
             editor,
+            source_find,
             window: window.window_handle(),
             rendered: (language == "markdown" || format == Some(gpui::ImageFormat::Svg))
                 .then_some(true),
@@ -658,7 +664,7 @@ impl FileView {
     }
 
     /// What find finds in, as shown now: the rendered markdown, with its
-    /// find box, or the source, with the editor's find bar. Neither for a
+    /// find box, or the source, with its find bar. Neither for a
     /// picture, a PDF (pdf.js has its own) or a conflict's list.
     fn finds_in(&self) -> Option<Finding> {
         if self.diff.is_some() || self.shows_picture() || self.pdf.is_some() {
@@ -670,20 +676,24 @@ impl FileView {
         })
     }
 
-    /// Find: the find box, or the editor's find bar, opened with the text
+    /// Find: the find box, or the source's find bar, opened with the text
     /// selected, or the text it had.
     fn find_action(&mut self, _: &Find, window: &mut Window, cx: &mut Context<Self>) {
         match self.finds_in() {
             Some(Finding::Rendered) => self.find.update(cx, |f, cx| f.open(window, cx)),
-            Some(Finding::Source) => self.editor.update(cx, |e, cx| e.open_search(false, cx)),
+            Some(Finding::Source) => {
+                (self.source_find).update(cx, |f, cx| f.open(false, window, cx));
+            }
             None => cx.propagate(),
         }
     }
 
-    /// Find and replace: the editor's find bar with its replace field.
-    fn replace_action(&mut self, _: &FindAndReplace, _: &mut Window, cx: &mut Context<Self>) {
+    /// Find and replace: the source's find bar with its replace field.
+    fn replace_action(&mut self, _: &FindAndReplace, window: &mut Window, cx: &mut Context<Self>) {
         match self.finds_in() {
-            Some(Finding::Source) => self.editor.update(cx, |e, cx| e.open_search(true, cx)),
+            Some(Finding::Source) => {
+                (self.source_find).update(cx, |f, cx| f.open(true, window, cx));
+            }
             _ => cx.propagate(),
         }
     }
@@ -693,16 +703,20 @@ impl FileView {
     fn find_next(&mut self, forward: bool, window: &mut Window, cx: &mut Context<Self>) {
         match self.finds_in() {
             Some(Finding::Rendered) => self.find.update(cx, |f, cx| f.next(forward, window, cx)),
-            Some(Finding::Source) => self.editor.update(cx, |e, cx| {
-                if !e.search_session().is_active() {
-                    e.open_search(false, cx);
-                } else if forward {
-                    e.next_search_match(cx);
-                } else {
-                    e.previous_search_match(cx);
-                }
-            }),
+            Some(Finding::Source) => {
+                (self.source_find).update(cx, |f, cx| f.next(forward, window, cx));
+            }
             None => cx.propagate(),
+        }
+    }
+
+    /// Replaces the source's current match, or every one, while its find
+    /// bar has its replace field.
+    fn replace_match(&mut self, all: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let replaced = self.finds_in() == Some(Finding::Source)
+            && (self.source_find).update(cx, |f, cx| f.replace(all, window, cx));
+        if !replaced {
+            cx.propagate();
         }
     }
 
@@ -1883,6 +1897,7 @@ impl Render for FileView {
                 .min_h_0()
                 .flex()
                 .flex_col()
+                .child(self.source_find.clone())
                 .child(
                     Editor::new(&self.editor)
                         .bordered(false)
@@ -1930,6 +1945,12 @@ impl Render for FileView {
             .on_action(cx.listener(|v, _: &FindNext, window, cx| v.find_next(true, window, cx)))
             .on_action(
                 cx.listener(|v, _: &FindPrevious, window, cx| v.find_next(false, window, cx)),
+            )
+            .on_action(
+                cx.listener(|v, _: &ReplaceNext, window, cx| v.replace_match(false, window, cx)),
+            )
+            .on_action(
+                cx.listener(|v, _: &ReplaceAll, window, cx| v.replace_match(true, window, cx)),
             )
             .children(changed)
             .children(header)
