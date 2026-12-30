@@ -18,8 +18,8 @@ one window.
 
 - **Works anywhere the code lives:** local folders, SSH hosts, and containers behave the same.
 - **Agent terminals:** real terminals good enough to live in all day.
-- **Code viewer and editor:** folder explorer, syntax highlighting, a clear view of what
-  changed, and modest editing by 1.0.
+- **Code viewer and editor:** folder explorer, each file with its type's icon, syntax
+  highlighting, a clear view of what changed, and modest editing by 1.0.
 - **Markdown that looks right:** GitHub-flavored markdown, tables, task lists, mermaid, live reload,
   and find in what's rendered.
 - **PDFs as documents:** a PDF opens in its file tab, from any host, in the browser's own viewer.
