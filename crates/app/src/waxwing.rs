@@ -1140,6 +1140,7 @@ impl WaxwingView {
                 handle
             })
             .clone();
+        let (look, hold) = crate::scroll::own_wheel(&handle);
         div()
             .relative()
             .child(
@@ -1148,9 +1149,9 @@ impl WaxwingView {
                     .max_h(px(BOX_HEIGHT))
                     .overflow_y_scroll()
                     .track_scroll(&handle)
-                    .on_scroll(crate::scroll::own_wheel(&handle))
+                    .on_scroll(hold)
                     // Clear of the scrollbar drawn over the right edge.
-                    .child(content.pl(px(8.)).pr(px(18.)).py(px(6.))),
+                    .child(content.pl(px(8.)).pr(px(18.)).py(px(6.)).on_scroll(look)),
             )
             .child(Scrollbar::vertical(&handle).id(SharedString::from(format!("bar-{key}"))))
     }
