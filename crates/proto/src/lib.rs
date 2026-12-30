@@ -1113,7 +1113,7 @@ pub struct PullRequest {
     /// Its checks: passed, failed, and still running or waiting.
     pub checks: (u32, u32, u32),
     /// Its checks that were cancelled, with no newer run in their place:
-    /// in none of `checks`' counts.
+    /// in none of `checks`' counts. They didn't fail, but they didn't pass.
     pub cancelled: u32,
     /// The name of a failed check, the first by name.
     pub failed: Option<String>,

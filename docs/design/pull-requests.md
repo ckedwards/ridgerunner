@@ -6,7 +6,8 @@ checks and, for a stack, its place in the stack.
 - **GitHub's page, not a copy of it:** the pull request view is GitHub's page for the run's branch. Review threads,
   suggestions and stack controls are GitHub's, so they stay current without work here.
 - **One row over it, and no address bar,** as the view has one place to be:
-  - **On the pull request,** its state: how many checks failed, with the first one's name, and Fix CI; the
+  - **On the pull request,** its state: how many checks failed, with the first one's name, and Fix CI; how many were
+    cancelled, with no Fix CI, as they need running again; the
     unresolved comments, whose button opens Address review comments; or that checks are running or
     passed, with the review's state. Both buttons open the command's options in
     [Commands](workspaces-and-runs.md#commands), and start nothing by themselves.
@@ -27,7 +28,7 @@ checks and, for a stack, its place in the stack.
   branch changes, as after a checkout, which moves `HEAD`, or when the run's chip opens its
   panel, unless a look is already waiting for its answer; one branch's pull request isn't
   shown on another. The run's chip, at the end of each view's top row, shows the number, draft,
-  merged or closed, the review decision, the checks: ✓ all passed, ✗ how many failed, ●
+  merged or closed, the review decision, the checks: ✓ all passed, ✗ how many failed or, with none failed, were cancelled, ●
   how many are still running, and "auto-merge" while GitHub's auto-merge is on. A pull request's number in the chip's panel opens it in the
   pull request view.
 - **Right base for local changes:** Changes' Branch mode compares against the pull

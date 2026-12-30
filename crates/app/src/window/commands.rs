@@ -2394,6 +2394,12 @@ impl Root {
             (Some(pr), Task::Ci) => match &run.commands.failed_checks {
                 None => what = what.child(muted("Reading the failing jobs' logs…".into())),
                 Some(Err(e)) => what = what.child(div().text_color(t.error).child(e.clone())),
+                Some(Ok(checks)) if checks.is_empty() && pr.cancelled > 0 => {
+                    what = what.child(muted(format!(
+                        "{}, with nothing to fix. Run them again on GitHub.",
+                        cancelled_say(pr)
+                    )))
+                }
                 Some(Ok(checks)) if checks.is_empty() => {
                     what = what.child(muted(format!(
                         "No checks are failing on #{} now.",
@@ -3148,6 +3154,14 @@ impl Root {
     }
 }
 
+/// How many of a pull request's checks were cancelled.
+fn cancelled_say(pr: &proto::PullRequest) -> String {
+    match pr.cancelled {
+        1 => format!("1 check cancelled on #{}", pr.number),
+        n => format!("{n} checks cancelled on #{}", pr.number),
+    }
+}
+
 /// What Fix CI's and Address review comments' rows say: the failing checks
 /// or the unresolved threads of the open pull request, or, dimmed, that
 /// there are none, or no pull request.
@@ -3165,6 +3179,8 @@ fn fix_notes(
         return (none.clone(), none);
     };
     let ci = match pr.checks.1 {
+        // Nothing in them to fix: they need running again.
+        0 if pr.cancelled > 0 => (cancelled_say(pr), t.error, true),
         0 => (format!("Checks pass on #{}", pr.number), t.muted, true),
         1 => (format!("1 check failing on #{}", pr.number), t.error, false),
         n => (

@@ -119,7 +119,7 @@ impl Root {
             View::PullRequest => {
                 let pr = ws.pull_request(&run.path, cx)?;
                 let stands = standing(pr)?;
-                let says = match (stands, pr.checks.1) {
+                let says = match (stands, pr.checks.1 + pr.cancelled) {
                     (Standing::Merged, _) => "merged".into(),
                     (Standing::Failing, 0) => "changes asked for".into(),
                     _ => checks_say(pr),

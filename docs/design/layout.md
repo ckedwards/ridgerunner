@@ -58,7 +58,7 @@
 - **The bar's marks** are small and still, one at most on an icon: a dot on the Bench while the
   agent works in one of its pages, in the accent; a dot on Files while a file in it has unsaved edits; on
   Changes how many files changed, in the comparison chosen there; and on the pull request the
-  worst of its state: ✗ checks failed or changes asked for, ● checks running, ✓ passed, and a
+  worst of its state: ✗ checks failed or cancelled, or changes asked for, ● checks running, ✓ passed, and a
   purple ✓ once merged.
 - **Each view has one row on top,** as high as the agent's sidebar's, with the run's chip at its
   end, so the branch and its stack stay in the same corner whichever view is shown. The rest of
