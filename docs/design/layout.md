@@ -299,8 +299,9 @@ on one page (`identity/index.html`), with the files.
   hover, and the rows of tabs have a thin one of their own. A terminal's scrollback has none
   yet: see [the open questions](history.md#open-questions).
   An area that scrolls inside another, such as an opened tool call's box in Waxwing's
-  transcript, keeps the wheel while it has more to show: the area it's in stays put. One that
-  fits lets the wheel through.
+  transcript, keeps the wheel while it can still move that way, and the area it's in stays
+  put; at its end, the wheel scrolls the area it's in again. One that fits lets the wheel
+  through.
 
 ## Settings
 
