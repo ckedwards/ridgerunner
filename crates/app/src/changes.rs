@@ -7,6 +7,7 @@
 
 use crate::clipped::{self, Clipped};
 use crate::file::{FileView, PageEngine, ShownAs, Spot};
+use crate::file_icon;
 use crate::host::Host;
 use crate::menu::{context_item, context_menu, icon};
 use crate::new_file::{self, Refused};
@@ -26,6 +27,8 @@ use proto::{Change, ChangeSet, DiffLine, LineKind, Mode, TreeEntry};
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 const ROW: f32 = 22.;
+/// The width before a row's name, for a folder's ▸ or a file's icon.
+const SLOT: f32 = 14.;
 const LINE: f32 = 19.;
 /// A section's header.
 const HEADER: f32 = 30.;
@@ -1188,10 +1191,12 @@ impl ChangesView {
                     (None, true) => t.muted,
                     (None, false) => t.text,
                 };
+                // A folder's ▸ or ▾, or a file's icon, in one slot, so names
+                // line up.
                 let icon = match (row.dir, row.open) {
-                    (true, true) => "▾",
-                    (true, false) => "▸",
-                    _ => "",
+                    (true, true) => div().child("▾").into_any_element(),
+                    (true, false) => div().child("▸").into_any_element(),
+                    (false, _) => file_icon::view(&row.path, px(14.), t.faint),
                 };
                 let right = match (&row.change, row.dir) {
                     // The old name, or the old folder if only that changed.
@@ -1221,7 +1226,15 @@ impl ChangesView {
                     .cursor_pointer()
                     .when(selected, |d| d.bg(t.select))
                     .when(!selected, |d| d.hover(|s| s.bg(t.hover)))
-                    .child(div().w(px(8.)).flex_none().text_color(t.faint).child(icon))
+                    .child(
+                        div()
+                            .w(px(SLOT))
+                            .flex_none()
+                            .flex()
+                            .justify_center()
+                            .text_color(t.faint)
+                            .child(icon),
+                    )
                     .child(
                         name.text()
                             .flex_1()
@@ -1282,7 +1295,15 @@ impl ChangesView {
             .gap(px(6.))
             .pl(px(10. + 14. * depth as f32))
             .pr(px(8.))
-            .child(div().w(px(8.)).flex_none().text_color(t.faint).child("+"))
+            .child(
+                div()
+                    .w(px(SLOT))
+                    .flex_none()
+                    .flex()
+                    .justify_center()
+                    .text_color(t.faint)
+                    .child("+"),
+            )
             .child(
                 div()
                     .flex_1()
@@ -1340,7 +1361,7 @@ impl ChangesView {
             .h(px(ROW))
             .flex()
             .items_center()
-            .pl(px(24. + 14. * depth as f32))
+            .pl(px(16. + SLOT + 14. * depth as f32))
             .pr(px(8.))
             .text_size(px(11.5))
             .child(text.text().flex_1().text_color(color))

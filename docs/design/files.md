@@ -6,6 +6,11 @@ Files is the run's worktree: every file, and the files open.
   chosen there: added, modified and renamed. A deleted file is only in Changes. When the
   comparison can't be made, as when the branch shares no history with its base, the tree still
   has every file, with no badges and no marks in the gutter.
+- **Each file has its type's icon** before its name, in the tree and in Changes' list: the
+  language's or format's logo, as VS Code draws them, from Material Icon Theme (MIT), in their own
+  colors. A type with none of its own has an outline file. A folder has its ▸ or ▾ in the same
+  place, so names line up. About 70 common types have one, matched by the whole name first
+  (`Cargo.lock`, `Dockerfile`, `README.md`) and then the extension (`crates/app/src/file_icon.rs`).
 - **The shown file** is always itself, a changed one with its changed lines marked in the editor's
   gutter: added, changed, and where lines went, in the badges' colors. "Diff" over a modified or
   renamed one goes to Changes, on that file.
