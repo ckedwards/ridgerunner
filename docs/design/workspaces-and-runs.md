@@ -201,12 +201,28 @@ Ridgerunner's own agent, on goose's loop library behind an engine of its own, as
 
 - **Drawn by the app,** not in a terminal: the transcript, and a prompt box under it.
 - **The transcript:** the user's prompts on a shade of their own, with no outline; the agent's
-  text as markdown, its links followed as a file's are; its thinking folded under "▸ Thinking";
-  and each tool call on a line: ✓, ✗ or · while it runs, what it did (Read, Search, Edit, Run,
-  Plan), and its files as links that show them in Files. A click on the line shows the end of
-  what the call gave back. A command's line has "terminal ↗", which shows its terminal in
-  Commands. What compaction hid isn't shown. A reply shows as it's written, and the saved entry
-  takes its place.
+  text as markdown, its links followed as a file's are; its thinking folded under "Thought"; and
+  its tool calls, after VS Code's chat (chosen from a mockup, 2026-12-30):
+  - **Grouped:** the calls between two pieces of the agent's text fold into one line that says
+    what they did, "Read 3 files, searched 1 time", with "N failed" if any did. It opens to a
+    line a call, and stays open while one of them runs. A call on its own is just its line.
+    Waxwing answers a reply's calls together, once they've all run, so which of a group's is
+    running isn't known: the group's line says "running…", and a call's line says it only on
+    its own.
+  - **A call's line:** an icon for what it did, then Read, Searched for, Edited, Ran or Planned;
+    its files as quiet chips with their type's icon, which show the file in Files, or what it
+    ran or looked for; and on the right what came of it: "running…", a read's lines, a search's
+    matches, an edit's lines added and taken out, a command's exit status when it failed.
+  - **Opened,** a call shows what it gave back, readably: a read's first lines, a search's
+    matches, an edit's diff in the change colors, a command with its output's end and
+    "terminal ↗", which shows its terminal in Commands.
+  - **The fold mark,** after a line that opens, shows on hover and stays while it's open, at
+    every level: a group, a call in it, the thinking.
+
+  What compaction hid isn't shown. A reply shows as it's written, and the saved entry takes its
+  place. Scrolled up from the end, a round ↓ at the bottom right goes back to it, with a dot
+  once something has come in below; at the end, the transcript follows what comes. The text
+  keeps clear of the scrollbar.
 - **The prompt box:** Enter sends, Shift+Enter starts a new line. While a turn runs it doesn't
   send: Send becomes Cancel, and the shortcut "Cancel the turn" (Esc, in Waxwing) cancels too.
   A message of the app's, such as Fix CI's or Ask Waxwing's, waits under the transcript, "Sent
