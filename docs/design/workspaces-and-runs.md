@@ -218,8 +218,10 @@ Ridgerunner's own agent, on goose's loop library behind an engine of its own, as
     call's others of that name (`api/src`, `server/src`). A folder's chip has a folder and a `/`,
     and shows the folder in Files' tree, opened. A line shows three chips and counts the rest,
     "+9 more".
-  - **Opened,** a call shows what it gave back, readably: a read's first lines, a search's
-    matches, an edit's diff in the change colors, a command with its output's end and
+  - **Opened,** a call shows what it gave back, readably: a read's files and folders, each
+    under a header with its icon and length that shows it in Files, then its first lines
+    numbered in a gutter (12 for one file, 4 each for more) and cut at the box's edge, not
+    wrapped; a search's matches, an edit's diff in the change colors, a command with its output's end and
     "terminal ↗", which shows its terminal in Commands.
   - **The fold mark,** after a line that opens, shows on hover and stays while it's open, at
     every level: a group, a call in it, the thinking.
