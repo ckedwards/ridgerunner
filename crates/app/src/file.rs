@@ -31,6 +31,7 @@ use gpui_kit::component::input::{
     InputHitArea, Position, Rope, RopeExt, TabSize,
 };
 use gpui_kit::component::scroll::Scrollbar;
+use gpui_kit::component::{Sizable, Size};
 use proto::{FileText, WriteRefused};
 use std::sync::Arc;
 use std::time::Duration;
@@ -232,6 +233,9 @@ struct Pdf {
     place: Option<String>,
 }
 
+/// The editor's size, which sets the padding around its text.
+const EDITOR_SIZE: Size = Size::Medium;
+
 /// Where the editor draws, from the top left of its area, measured as it's
 /// laid out, for the pinned lines to line up with it.
 #[derive(Clone, Copy)]
@@ -255,7 +259,9 @@ impl Gutter {
     fn measure(e: &EditorState, area: gpui::Bounds<gpui::Pixels>) -> Option<Self> {
         let bounds = e.text_bounds()?;
         let text = bounds.origin.x + e.text_origin_offset()? - e.scroll_offset().x - area.origin.x;
-        let view = e.input_bounds().origin.y;
+        // The editor's own bounds are inside its padding, but text scrolled
+        // up is drawn in the padding too: the text area starts above it.
+        let view = e.input_bounds().origin.y - EDITOR_SIZE.input_py();
         Some(Self {
             text,
             numbers: numbers_end(e, area.origin.x)
@@ -1771,6 +1777,7 @@ impl Render for FileView {
                 .flex_col()
                 .child(
                     Editor::new(&self.editor)
+                        .with_size(EDITOR_SIZE)
                         .bordered(false)
                         .readonly(!editable)
                         .flex_1(),
@@ -2156,7 +2163,8 @@ mod tests {
 
     impl Render for Shown {
         fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-            div().size_full().child(Editor::new(&self.0).size_full())
+            let editor = Editor::new(&self.0).with_size(EDITOR_SIZE);
+            (div().size_full().flex().flex_col()).child(editor.bordered(false).flex_1())
         }
     }
 
@@ -2164,7 +2172,10 @@ mod tests {
         cx.update(gpui_kit::init);
         let editor = std::cell::RefCell::new(None);
         let (_, cx) = cx.add_window_view(|window, cx| {
-            let state = cx.new(|cx| EditorState::new(window, cx).line_number(true));
+            let state = cx.new(|cx| {
+                let state = EditorState::new(window, cx);
+                state.line_number(true).searchable(true)
+            });
             *editor.borrow_mut() = Some(state.clone());
             let view = cx.new(|_| Shown(state));
             gpui_kit::base::Root::new(view, window, cx)
@@ -2502,6 +2513,60 @@ mod tests {
         cx.update(|window, cx| editor.update(cx, |e, cx| go_to_line(e, spot(3), 0., window, cx)));
         cx.run_until_parked();
         assert_eq!(drawn_at(&editor, 2, cx), 2.);
+    }
+
+    /// The pinned lines are drawn from the top of what the editor paints its
+    /// text in, its padding included, so no text shows over them; and under
+    /// the find bar, while it's open.
+    #[gpui::test]
+    fn the_pinned_lines_leave_no_text_over_them(cx: &mut gpui::TestAppContext) {
+        let (editor, cx) = shown(cx);
+        cx.update(|window, cx| editor.update(cx, |e, cx| e.set_value(text(500), window, cx)));
+        cx.run_until_parked();
+        let window = gpui::Bounds::new(gpui::Point::default(), gpui::size(px(800.), px(600.)));
+        let measured = |cx: &mut gpui::VisualTestContext| {
+            editor.read_with(cx, |e, _| {
+                let gutter = Gutter::measure(e, window).unwrap();
+                // Whether the editor's text can be at `y`.
+                let text_at = |y| e.hit_test(gpui::point(px(400.), y)).is_some();
+                assert!(text_at(gutter.area + px(0.5)), "pinned under the top");
+                assert!(
+                    !text_at(gutter.area - px(0.5)),
+                    "text over the pinned lines"
+                );
+                gutter
+            })
+        };
+        let closed = measured(cx);
+        assert_eq!(closed.area, px(0.));
+        assert!(closed.top > px(0.), "no padding");
+
+        // Scrolled as for a pinned line, a line is drawn in its place.
+        editor.update(cx, |e, cx| {
+            let height = f64::from(f32::from(e.line_height().unwrap()));
+            e.set_scroll_y_f64(-(100. * height + f64::from(f32::from(closed.top))), cx);
+        });
+        cx.run_until_parked();
+        let line = editor.read_with(cx, |e, _| e.row_bounds(100).unwrap());
+        assert!((line.origin.y - closed.area).abs() < px(0.1), "{line:?}");
+
+        editor.update(cx, |e, cx| e.open_search(false, cx));
+        cx.run_until_parked();
+        let open = measured(cx);
+        assert!(open.area > px(20.), "over the find bar: {:?}", open.area);
+        assert_eq!(open.top, closed.top);
+
+        // A line gone to is below them, however many there are.
+        let padding = f64::from(f32::from(open.top));
+        cx.update(|window, cx| {
+            editor.update(cx, |e, cx| go_to_line(e, spot(300), padding, window, cx))
+        });
+        cx.run_until_parked();
+        let (line, height) = editor.read_with(cx, |e, _| {
+            (e.row_bounds(299).unwrap(), e.line_height().unwrap())
+        });
+        let pinned = open.area + height * crate::sticky::MOST as f32;
+        assert!(line.origin.y >= pinned, "{line:?} under the pinned lines");
     }
 
     /// A file an agent opens at a line: what the user is typing elsewhere
