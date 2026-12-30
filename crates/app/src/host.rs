@@ -117,6 +117,9 @@ pub struct Native {
     start: Option<waxwing::Start>,
     /// The config and key are being read.
     reading: bool,
+    /// Waxwing's settings changed since it started: before its next prompt
+    /// it starts again with them, keeping its conversation.
+    restart: bool,
     /// The agent's state, as its events give it, and since when.
     pub agent: Option<(AgentState, Instant)>,
 }
@@ -442,6 +445,7 @@ impl Host {
             queued: Vec::new(),
             start: None,
             reading: false,
+            restart: false,
             agent: None,
         };
         self.waxwing.insert(name.clone(), native);
@@ -485,6 +489,7 @@ impl Host {
             compact_at: start.and_then(|s| s.compact_at),
             base_url: start.and_then(|s| s.base_url.clone()),
             attach_only: start.is_none(),
+            restart: start.is_some() && native.restart,
         };
         let request = match (&native.start, native.attach_only, native.reading) {
             (_, true, _) => open(None),
@@ -501,7 +506,19 @@ impl Host {
                 return;
             }
         };
+        if request.restart {
+            native.restart = false;
+        }
         self.send(Request::WaxwingOpen(Box::new(request)));
+    }
+
+    /// Waxwing's settings changed: each session reads them again, and one
+    /// running starts again with them before its next prompt.
+    pub fn waxwing_settings_changed(&mut self) {
+        for native in self.waxwing.values_mut() {
+            native.start = None;
+            native.restart = native.opened;
+        }
     }
 
     /// Waxwing's config and key, read for session `name`: it starts, or
@@ -541,6 +558,18 @@ impl Host {
         let Some(native) = self.waxwing.get_mut(name) else {
             return;
         };
+        // A prompt after the settings changed goes once the session has
+        // started again with them; it's resent then, as one not taken is.
+        let new_turn = matches!(
+            input,
+            proto::WaxwingInput::Prompt { .. } | proto::WaxwingInput::Resume
+        );
+        if native.restart && native.opened && up && new_turn {
+            native.opened = false;
+            native.queued.push(input);
+            self.open_native(name, cx);
+            return;
+        }
         if native.opened && up {
             let conversation = native.conversation.clone();
             self.send(Request::WaxwingInput {

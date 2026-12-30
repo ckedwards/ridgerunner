@@ -141,6 +141,20 @@ fn json(event: &waxwing_wire::Event) -> String {
 }
 
 impl Agent {
+    /// Whether `open` is answered by showing this session as it runs: it's
+    /// the conversation asked for, and not to be started again, or it can't
+    /// be yet, as a turn runs or waits on an approval.
+    fn shows(&self, open: &proto::WaxwingOpen) -> bool {
+        if self.conversation != open.conversation {
+            return false;
+        }
+        let state = match &self.view.lock().unwrap().opened {
+            Some(waxwing_wire::Event::Opened { state, .. }) => Some(*state),
+            _ => None,
+        };
+        !open.restart || !matches!(state, Some(State::Idle | State::Interrupted))
+    }
+
     /// Shows the session to a client: as it stands, then each change. Under
     /// the view's lock, so nothing is lost or sent twice. Only one app is
     /// shown it: one it was shown to before is told it ended, with why, so
@@ -233,7 +247,7 @@ fn program(build: &str) -> Result<PathBuf, String> {
 /// `WaxwingOpen`: attaches to the session if it runs, else starts it,
 /// unless it's only to attach.
 pub fn open(server: &Arc<Server>, client: u64, tx: &Sender<Event>, open: Box<proto::WaxwingOpen>) {
-    if attach(server, client, tx, &open.session, &open.conversation) {
+    if attach(server, client, tx, &open) {
         return;
     }
     if open.attach_only {
@@ -259,16 +273,10 @@ pub fn open(server: &Arc<Server>, client: u64, tx: &Sender<Event>, open: Box<pro
 
 /// Shows client `client` the session `name` if it runs, in conversation
 /// `conversation`.
-fn attach(
-    server: &Server,
-    client: u64,
-    tx: &Sender<Event>,
-    name: &str,
-    conversation: &str,
-) -> bool {
-    let agent = server.waxwing.lock().unwrap().get(name).cloned();
+fn attach(server: &Server, client: u64, tx: &Sender<Event>, open: &proto::WaxwingOpen) -> bool {
+    let agent = server.waxwing.lock().unwrap().get(&open.session).cloned();
     match agent {
-        Some(agent) if agent.conversation == conversation => {
+        Some(agent) if agent.shows(open) => {
             agent.attach(client, tx);
             true
         }
@@ -291,14 +299,20 @@ pub(crate) fn start(
     end_elsewhere(server, &open.owner, &open.session);
     let mut agents = server.waxwing.lock().unwrap();
     match agents.get(&open.session) {
-        Some(agent) if agent.conversation == open.conversation => {
+        Some(agent) if agent.shows(&open) => {
             agent.attach(client, tx);
             return;
         }
-        // The run's agent before this one, still running: it ends first.
+        // The run's agent before this one, still running, or this one to
+        // start again: it ends first.
         Some(_) => {
-            let old = agents.remove(&open.session).into_iter().collect();
+            let old: Vec<_> = agents.remove(&open.session).into_iter().collect();
             drop(agents);
+            // Started again, it's the same conversation to the app, which
+            // isn't told it ended.
+            for agent in old.iter().filter(|a| a.conversation == open.conversation) {
+                agent.view.lock().unwrap().attached = None;
+            }
             let terminals = stop(old);
             end_sessions(server, &terminals);
             agents = server.waxwing.lock().unwrap();
@@ -777,6 +791,7 @@ for line in sys.stdin:
                 compact_at: None,
                 base_url: None,
                 attach_only,
+                restart: false,
             }
         }
     }
@@ -934,9 +949,9 @@ for line in sys.stdin:
             "nothing of Waxwing's went to the app that left"
         );
         let (tx, again) = mpsc::channel();
-        assert!(attach(&fake.server, 2, &tx, "/w#1/agent", "c-1"));
+        assert!(attach(&fake.server, 2, &tx, &fake.message("c-1", false)));
         assert!(
-            !attach(&fake.server, 2, &tx, "/w#1/agent", "c-9"),
+            !attach(&fake.server, 2, &tx, &fake.message("c-9", false)),
             "another conversation"
         );
         let Some(waxwing_wire::Event::Opened { entries, state, .. }) =
@@ -1079,6 +1094,66 @@ for line in sys.stdin:
             !second.try_iter().any(|e| ended(&e)),
             "the new conversation took no turn"
         );
+    }
+
+    #[test]
+    fn a_restart_starts_the_conversation_again_with_the_new_key() {
+        let fake = Fake::new("restart");
+        let opened =
+            |e: &Event| matches!(waxwing_event(e), Some(waxwing_wire::Event::Opened { .. }));
+        let notice = |seen: &[Event]| {
+            seen.iter()
+                .filter_map(waxwing_event)
+                .find_map(|e| match e {
+                    waxwing_wire::Event::Notice { text } => Some(text),
+                    _ => None,
+                })
+                .unwrap_or_default()
+        };
+        let first = fake.open(1);
+        let seen = until(&first, opened);
+        assert!(notice(&seen).starts_with("key 18 "), "{seen:?}");
+        let old_pid = fake.server.waxwing.lock().unwrap()["/w#1/agent"].pid;
+
+        // Without asking for it, an open shows the session as it runs.
+        let (tx, again) = mpsc::channel();
+        let mut message = fake.message("c-1", false);
+        message.key = waxwing_wire::Secret::new("new-key".into());
+        start(
+            &fake.server,
+            1,
+            &tx,
+            message.clone(),
+            &fake.dir.join("waxwing"),
+        );
+        until(&again, opened);
+        assert_eq!(
+            fake.server.waxwing.lock().unwrap()["/w#1/agent"].pid,
+            old_pid
+        );
+
+        // Asked, it starts again, the same conversation, with the new key.
+        message.restart = true;
+        let (tx, restarted) = mpsc::channel();
+        start(&fake.server, 1, &tx, message, &fake.dir.join("waxwing"));
+        let seen = until(&restarted, opened);
+        assert!(
+            notice(&seen).starts_with("key 7 leaked False session c-1"),
+            "{seen:?}"
+        );
+        assert_ne!(
+            fake.server.waxwing.lock().unwrap()["/w#1/agent"].pid,
+            old_pid
+        );
+        // The app isn't told the old one ended: to it, nothing did.
+        std::thread::sleep(Duration::from_millis(300));
+        assert!(
+            !(first.try_iter().chain(again.try_iter()))
+                .any(|e| matches!(e, Event::WaxwingEnded { .. })),
+        );
+        // And it takes prompts.
+        prompt(&fake, "hold");
+        until(&restarted, ended);
     }
 
     #[test]
