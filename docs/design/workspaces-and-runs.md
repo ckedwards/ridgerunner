@@ -211,8 +211,13 @@ Ridgerunner's own agent, on goose's loop library behind an engine of its own, as
     its own.
   - **A call's line:** an icon for what it did, then Read, Searched for, Edited, Ran or Planned;
     its files as quiet chips with their type's icon, which show the file in Files, or what it
-    ran or looked for; and on the right what came of it: "running…", a read's lines, a search's
-    matches, an edit's lines added and taken out, a command's exit status when it failed.
+    ran or looked for; and on the right what came of it: "running…", a read's lines or its files
+    and folders, a search's matches, an edit's lines added and taken out, a command's exit status
+    when it failed.
+  - **Chips:** a chip's name is the file's, with as many folders before it as tell it from the
+    call's others of that name (`api/src`, `server/src`). A folder's chip has a folder and a `/`,
+    and shows the folder in Files' tree, opened. A line shows three chips and counts the rest,
+    "+9 more".
   - **Opened,** a call shows what it gave back, readably: a read's first lines, a search's
     matches, an edit's diff in the change colors, a command with its output's end and
     "terminal ↗", which shows its terminal in Commands.
