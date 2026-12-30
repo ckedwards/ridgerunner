@@ -121,6 +121,9 @@
   (`AskUserQuestion`) or a plan to approve means needs you; the end of a turn means done.
   `ridged` keeps each session's state and when it entered it, so an app that attaches later
   has them; a repeated report of the same state keeps that time.
+- **Waxwing's states come from its session,** not hooks: a turn running is working; one
+  waiting on an approval, or cut short when `waxwing` stopped, needs you; its end is done. The
+  state a session is found in when the app attaches, idle, is nothing new.
 - **Every way out of needs you reports,** or the run would stay there. A question answered,
   a plan approved or a permission allowed runs the tool, and its end (`PostToolUse`) means
   working. Declined so the turn ends, with Esc or "No", Claude Code sends only `Interrupt`:
@@ -318,7 +321,8 @@ Themes:
 Shortcuts:
 
 - **Every keyboard shortcut,** listed by where it applies: everywhere, in a terminal, in a
-  page, in a file, and in the lists of Files and Changes, each with its name and its keys. They come from
+  page, in a file, in the lists of Files and Changes, and in Waxwing, each with its name and
+  its keys. They come from
   one table in the app, `crates/app/src/shortcuts.rs`, which every key handler reads, with
   macOS's own keys where they differ (Cmd+S saves there).
 - **Changing one:** a click on its keys, or Enter on its row, records the next key press as its

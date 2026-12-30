@@ -700,6 +700,26 @@ pub fn ask_message(entry: &CommandEntry) -> Option<String> {
     ))
 }
 
+/// What Ask sends Waxwing, whose tools reach only the worktree, so not the
+/// output's file: the command, the code and the end of its output, `output`.
+pub fn ask_message_with_output(entry: &CommandEntry, output: &str) -> Option<String> {
+    let code = entry.code.filter(|_| failed(entry))?;
+    let lines: Vec<&str> = output.trim_end().lines().collect();
+    let from = lines.len().saturating_sub(ASKED_LINES);
+    let cut = match from {
+        0 => String::new(),
+        n => format!(" (its last {ASKED_LINES} lines; {n} before them)"),
+    };
+    Some(format!(
+        "`{}` exited with code {code}. Its output{cut}:\n\n```\n{}\n```",
+        entry.line,
+        lines[from..].join("\n")
+    ))
+}
+
+/// How much of a command's output Ask gives Waxwing.
+const ASKED_LINES: usize = 80;
+
 /// How a command ended, for its row and its output's header: `exit 101`,
 /// `stopped`, `ended`.
 pub fn how_it_ended(entry: &CommandEntry) -> String {
@@ -1325,6 +1345,21 @@ hide:
         assert!(ask_message(&entry("test", 10, Some(0), false, false)).is_none());
         assert!(ask_message(&entry("test", 10, None, false, false)).is_none());
         assert!(ask_message(&entry("test", 10, Some(130), true, false)).is_none());
+    }
+
+    #[test]
+    fn ask_waxwing_sends_the_end_of_the_output_itself() {
+        let failed = entry("test", 10, Some(101), false, false);
+        assert_eq!(
+            ask_message_with_output(&failed, "running 2 tests\nFAILED a\n").unwrap(),
+            "`cargo test` exited with code 101. Its output:\n\n```\nrunning 2 tests\nFAILED a\n```"
+        );
+        let long: String = (1..=100).map(|n| format!("line {n}\n")).collect();
+        let message = ask_message_with_output(&failed, &long).unwrap();
+        assert!(message.contains("(its last 80 lines; 20 before them):\n\n```\nline 21\n"));
+        assert!(message.ends_with("line 100\n```"));
+        let ok = entry("test", 10, Some(0), false, false);
+        assert!(ask_message_with_output(&ok, "fine").is_none());
     }
 
     #[test]

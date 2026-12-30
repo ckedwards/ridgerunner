@@ -28,9 +28,11 @@ impl Root {
         for (i, kind) in AgentKind::ALL.into_iter().enumerate() {
             let missing = missing(here, kind, cx);
             let note = match (missing, kind) {
+                (true, AgentKind::Waxwing) => "Not carried for this machine's system.".into(),
                 (true, _) => format!("Not installed: no `{}` here.", kind.command_name()),
                 (false, AgentKind::Claude) => "Anthropic's agent, the `claude` command.".into(),
                 (false, AgentKind::Copilot) => "GitHub's agent, the `copilot` command.".into(),
+                (false, AgentKind::Waxwing) => waxwing_note(),
             };
             card = card.child(agent_card(t, i, kind, note, missing).when(!missing, |d| {
                 d.on_click(cx.listener(move |this, _, window, cx| {
@@ -42,7 +44,7 @@ impl Root {
             div()
                 .text_color(t.faint)
                 .text_size(px(12.))
-                .child("1 Claude Code · 2 GitHub Copilot"),
+                .child("1 Claude Code · 2 GitHub Copilot · 3 Waxwing"),
         );
         Some(overlay(card))
     }
@@ -92,7 +94,7 @@ impl Root {
         cx.notify();
     }
 
-    /// The keys while the first launch's question is open: 1 or 2 answers
+    /// The keys while the first launch's question is open: 1, 2 or 3 answers
     /// it, and the rest go nowhere, save the app's own with a modifier.
     /// Whether it took the key.
     pub(super) fn onboarding_key(
@@ -111,6 +113,7 @@ impl Root {
         let kind = match ev.keystroke.key.as_str() {
             "1" => Some(AgentKind::Claude),
             "2" => Some(AgentKind::Copilot),
+            "3" => Some(AgentKind::Waxwing),
             _ => None,
         };
         if let Some(kind) = kind.filter(|k| !missing(self.local_host(cx), *k, cx)) {
@@ -125,9 +128,8 @@ impl Root {
             .and_then(|w| w.runs.iter().find(|r| r.id == run))
             .map(|r| r.kind);
         let Some(kind) = kind else { return };
-        let other = (AgentKind::ALL.into_iter())
-            .find(|k| *k != kind)
-            .unwrap_or(kind);
+        let at = AgentKind::ALL.iter().position(|k| *k == kind).unwrap_or(0);
+        let other = AgentKind::ALL[(at + 1) % AgentKind::ALL.len()];
         self.switching_agent = Some((ws, run, other));
         cx.notify();
     }
@@ -152,6 +154,7 @@ impl Root {
                         .child(agent_icon(to, 18., t))
                         .child(dialog_title(t, &format!("Switch to {}?", to.name()))),
                 )
+                .child(self.switch_choices(from, to, t, cx))
                 .child(div().text_color(t.text).child(format!(
                     "This run's {} conversation ends, and {} starts fresh in the same folder. \
                  Nothing of the conversation is handed over.",
@@ -164,6 +167,14 @@ impl Root {
                         to.name(),
                         to.command_name()
                     )))
+                })
+                .when(to == AgentKind::Waxwing && !missing, |card| {
+                    card.child(
+                        div()
+                            .text_color(t.muted)
+                            .text_size(px(12.))
+                            .child(waxwing_note()),
+                    )
                 })
                 .child(
                     div()
@@ -241,6 +252,51 @@ impl Root {
         cx.notify();
     }
 
+    /// The agents a run can switch to, side by side: the one picked
+    /// highlighted.
+    fn switch_choices(
+        &self,
+        from: AgentKind,
+        to: AgentKind,
+        t: &Theme,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let mut row = div().flex().gap(px(6.));
+        for (i, kind) in (AgentKind::ALL.into_iter())
+            .filter(|k| *k != from)
+            .enumerate()
+        {
+            let chosen = kind == to;
+            row = row.child(
+                div()
+                    .id(SharedString::from(format!("switch-to-{i}")))
+                    .flex()
+                    .items_center()
+                    .gap(px(6.))
+                    .px(px(10.))
+                    .py(px(3.))
+                    .rounded(px(6.))
+                    .border_1()
+                    .border_color(if chosen { t.accent } else { t.border })
+                    .text_size(px(12.))
+                    .text_color(if chosen { t.bright } else { t.muted })
+                    .when(!chosen, |d| {
+                        d.cursor_pointer()
+                            .hover(|s| s.bg(t.hover))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                if let Some(switching) = this.switching_agent.as_mut() {
+                                    switching.2 = kind;
+                                }
+                                cx.notify();
+                            }))
+                    })
+                    .child(agent_icon(kind, 13., t))
+                    .child(kind.name()),
+            );
+        }
+        row
+    }
+
     /// The new-run dialog's choice of agent, side by side, those its host
     /// doesn't have grayed out.
     pub(super) fn new_run_agents(&self, t: &Theme, on: AgentKind, cx: &mut Context<Self>) -> Div {
@@ -309,6 +365,15 @@ impl Root {
     }
 }
 
+/// What's said of Waxwing where it's picked: whose key it uses, and from
+/// where, as its config says.
+fn waxwing_note() -> String {
+    match crate::waxwing::key_source() {
+        Ok(source) => format!("Ridgerunner's own agent, on your Anthropic API key from {source}."),
+        Err(why) => format!("Ridgerunner's own agent. Its config doesn't read: {why}"),
+    }
+}
+
 /// Whether an agent is to be grayed out on `host`: it has said the agent
 /// isn't installed, and that another is. Until it has said, or when it has
 /// none of them, every agent can be picked, so there's always a choice.
@@ -338,7 +403,10 @@ fn agent_card(t: &Theme, i: usize, kind: AgentKind, note: String, missing: bool)
         })
         .child(agent_icon(kind, 24., t))
         .child(
+            // Shrinks to wrap a long note, as Waxwing's key source can be.
             div()
+                .flex_1()
+                .min_w_0()
                 .flex()
                 .flex_col()
                 .gap(px(2.))

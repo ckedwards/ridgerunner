@@ -230,9 +230,18 @@ fn program(build: &str) -> Result<PathBuf, String> {
     }
 }
 
-/// `WaxwingOpen`: attaches to the session if it runs, else starts it.
+/// `WaxwingOpen`: attaches to the session if it runs, else starts it,
+/// unless it's only to attach.
 pub fn open(server: &Arc<Server>, client: u64, tx: &Sender<Event>, open: Box<proto::WaxwingOpen>) {
     if attach(server, client, tx, &open.session, &open.conversation) {
+        return;
+    }
+    if open.attach_only {
+        let _ = tx.send(Event::WaxwingEnded {
+            session: open.session,
+            conversation: open.conversation,
+            error: None,
+        });
         return;
     }
     let (server, tx) = (server.clone(), tx.clone());
@@ -745,7 +754,18 @@ for line in sys.stdin:
 
         fn open_in(&self, client: u64, conversation: &str) -> mpsc::Receiver<Event> {
             let (tx, rx) = mpsc::channel();
-            let open = proto::WaxwingOpen {
+            start(
+                &self.server,
+                client,
+                &tx,
+                self.message(conversation, false),
+                &self.dir.join("waxwing"),
+            );
+            rx
+        }
+
+        fn message(&self, conversation: &str, attach_only: bool) -> proto::WaxwingOpen {
+            proto::WaxwingOpen {
                 session: "/w#1/agent".into(),
                 conversation: conversation.into(),
                 dir: self.dir.join("work").to_string_lossy().into_owned(),
@@ -756,9 +776,8 @@ for line in sys.stdin:
                 effort: None,
                 compact_at: None,
                 base_url: None,
-            };
-            start(&self.server, client, &tx, open, &self.dir.join("waxwing"));
-            rx
+                attach_only,
+            }
         }
     }
 
@@ -821,6 +840,36 @@ for line in sys.stdin:
 
     fn input_to(server: &Server, tx: &Sender<Event>, input: proto::WaxwingInput) {
         super::input(server, tx, "/w#1/agent".into(), "c-1".into(), input);
+    }
+
+    #[test]
+    fn an_attach_only_open_starts_nothing_but_shows_one_running() {
+        let fake = Fake::new("attach-only");
+        let (tx, rx) = mpsc::channel();
+        open(&fake.server, 1, &tx, Box::new(fake.message("c-1", true)));
+        match rx.recv_timeout(Duration::from_secs(5)).unwrap() {
+            Event::WaxwingEnded {
+                session,
+                conversation,
+                error,
+            } => {
+                assert_eq!(session, "/w#1/agent");
+                assert_eq!(conversation, "c-1");
+                assert_eq!(error, None);
+            }
+            other => panic!("{other:?}"),
+        }
+        assert!(!any(&fake.server));
+
+        let started = fake.open(1);
+        until(&started, |e| {
+            matches!(waxwing_event(e), Some(waxwing_wire::Event::Opened { .. }))
+        });
+        let (tx, rx) = mpsc::channel();
+        open(&fake.server, 2, &tx, Box::new(fake.message("c-1", true)));
+        until(&rx, |e| {
+            matches!(waxwing_event(e), Some(waxwing_wire::Event::Opened { .. }))
+        });
     }
 
     #[test]

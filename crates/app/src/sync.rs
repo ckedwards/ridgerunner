@@ -345,7 +345,8 @@ pub fn agent_command(plan: &Plan) -> String {
         .map(|m| format!(" --model {}", quote(m)))
         .unwrap_or_default();
     match plan.agent {
-        AgentKind::Claude => format!(
+        // Waxwing's separate agent is Claude Code's (`AgentKind::separate`).
+        AgentKind::Claude | AgentKind::Waxwing => format!(
             "claude -p \"${PROMPT_VARIABLE}\"{model} --output-format stream-json --verbose \
              --permission-mode acceptEdits --allowedTools 'Bash(git:*)' 'Bash(gh stack:*)' \
              {checks}Read Edit MultiEdit Write Grep Glob",
@@ -391,7 +392,7 @@ const SYNCED: &str = "Synced.";
 /// rebase; on a conflict, the agent; then the push, unless done.
 pub fn script(plan: &Plan, agent: &str) -> String {
     let kind = match plan.agent {
-        AgentKind::Claude => "claude",
+        AgentKind::Claude | AgentKind::Waxwing => "claude",
         AgentKind::Copilot => "copilot",
     };
     let branches: Vec<String> = plan.moved().iter().map(|b| quote(b)).collect();

@@ -25,6 +25,9 @@ impl AssetSource for Assets {
             "icons/monitor-smartphone.svg" => Ok(Some(Cow::Borrowed(include_bytes!(
                 "../assets/icons/monitor-smartphone.svg"
             )))),
+            "icons/bird.svg" => Ok(Some(Cow::Borrowed(include_bytes!(
+                "../assets/icons/bird.svg"
+            )))),
             "icons/code-xml.svg" => Ok(Some(Cow::Borrowed(include_bytes!(
                 "../assets/icons/code-xml.svg"
             )))),
@@ -104,11 +107,13 @@ pub fn mark(t: &Theme) -> impl IntoElement {
 }
 
 /// An agent's mark: Claude's in its orange, Copilot's in the theme's text,
-/// as its own is black or white.
+/// as its own is black or white, and Waxwing's bird in the theme's accent,
+/// as Ridgerunner's own.
 pub fn agent_icon(kind: AgentKind, size: f32, t: &Theme) -> gpui::Svg {
     let (path, color) = match kind {
         AgentKind::Claude => ("icons/claude.svg", gpui::rgb(0xD97757).into()),
         AgentKind::Copilot => ("icons/github-copilot.svg", t.bright),
+        AgentKind::Waxwing => ("icons/bird.svg", t.accent),
     };
     svg()
         .path(path)

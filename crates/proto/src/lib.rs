@@ -411,6 +411,10 @@ pub struct WaxwingOpen {
     pub compact_at: Option<u64>,
     /// The provider's address, for a proxy, from Waxwing's config.
     pub base_url: Option<String>,
+    /// Only shows the session if it runs, as after the app restarts: one
+    /// that doesn't is answered `WaxwingEnded` with no error, and starts
+    /// when its run is shown. The key is empty then.
+    pub attach_only: bool,
 }
 
 /// What the app asks of a running Waxwing session.
@@ -1025,7 +1029,8 @@ pub enum Event {
         terminal: String,
     },
     /// Waxwing session `session`'s `waxwing` has ended, or couldn't start:
-    /// why, if it didn't end as asked. `WaxwingOpen` starts it again.
+    /// why, if it didn't end as asked. `WaxwingOpen` starts it again. Also the
+    /// answer to an attach-only `WaxwingOpen` for a session that isn't running.
     WaxwingEnded {
         session: String,
         conversation: String,
@@ -1452,6 +1457,7 @@ mod tests {
             effort: Some(waxwing_wire::Effort::High),
             compact_at: Some(80_000),
             base_url: None,
+            attach_only: false,
         };
         write_frame(&mut bytes, &Request::WaxwingOpen(Box::new(open))).unwrap();
         let input = WaxwingInput::Approve {

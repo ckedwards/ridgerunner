@@ -6,6 +6,7 @@
 
 use crate::link::{Daemon, Delivery, Hop, Link, Sender, Target};
 use crate::status::{self, Health, LinkStatus, Quiet, Who};
+use crate::waxwing::{self, WaxwingView};
 use crate::workspace::AgentKind;
 use futures::{StreamExt, channel::mpsc};
 use gpui::{App, AppContext, Context, Entity};
@@ -16,6 +17,7 @@ use std::{
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 use term::{Colors, Pty, TerminalView};
+use waxwing_wire::Secret;
 
 /// How often the link is pinged. How long without an answer counts as slow,
 /// and as gone, is in [`crate::status`].
@@ -95,6 +97,38 @@ pub struct Elsewhere {
     pub input: bool,
 }
 
+/// A Waxwing session in `ridged`, and the view that draws it.
+pub struct Native {
+    pub view: Entity<WaxwingView>,
+    /// The worktree.
+    dir: String,
+    /// The run agent's conversation: Waxwing's ID for the session.
+    conversation: String,
+    /// Only attach to it, starting nothing, until it is woken.
+    attach_only: bool,
+    /// `ridged` doesn't run it: it starts when woken.
+    pub asleep: bool,
+    /// `ridged` has shown it, on this link: what's sent to it goes now.
+    opened: bool,
+    /// What's sent to it before then, sent once it has opened.
+    queued: Vec<proto::WaxwingInput>,
+    /// What it starts with, from Waxwing's config here, the key among
+    /// them: read once, and kept only in memory, for a start on a new link.
+    start: Option<waxwing::Start>,
+    /// The config and key are being read.
+    reading: bool,
+    /// The agent's state, as its events give it, and since when.
+    pub agent: Option<(AgentState, Instant)>,
+}
+
+/// A Waxwing session ran a command in terminal session `terminal`: for
+/// the Commands tab, which shows it.
+pub struct CommandStarted {
+    pub terminal: String,
+}
+
+impl gpui::EventEmitter<CommandStarted> for Host {}
+
 /// A session ended, or wasn't there to attach to: for the Commands tab,
 /// which reads how its commands ended from `ridged`.
 pub struct SessionEnded {
@@ -163,6 +197,10 @@ pub struct Host {
     generation: u64,
     pub link: LinkState,
     sessions: HashMap<String, Session>,
+    /// Waxwing's sessions, by name, as terminals are.
+    waxwing: HashMap<String, Native>,
+    /// The build of the `waxwing` beside the `ridged` last reached.
+    waxwing_build: Option<String>,
     /// Each workspace folder's branch, from `git status`; `None` when
     /// detached or not a repository.
     branches: HashMap<String, Option<String>>,
@@ -306,6 +344,8 @@ impl Host {
             },
             owner,
             sessions: HashMap::new(),
+            waxwing: HashMap::new(),
+            waxwing_build: None,
             branches: HashMap::new(),
             stacks: HashMap::new(),
             remote_stacks: HashMap::new(),
@@ -372,6 +412,146 @@ impl Host {
         session.attach_only |= session.record.is_some();
         self.sessions.insert(name, session);
         view
+    }
+
+    /// Opens Waxwing session `name` in the worktree `dir`, attaching to it
+    /// if `ridged` runs it; else starting it, with the key from Waxwing's
+    /// config here, unless it's `attach_only`: then it starts once woken.
+    pub fn open_waxwing(
+        &mut self,
+        name: String,
+        dir: String,
+        conversation: String,
+        attach_only: bool,
+        cx: &mut Context<Self>,
+    ) -> Entity<WaxwingView> {
+        if let Some(native) = self.waxwing.get(&name)
+            && native.conversation == conversation
+        {
+            return native.view.clone();
+        }
+        let host = cx.entity().downgrade();
+        let view = cx.new(|cx| WaxwingView::new(name.clone(), host, cx));
+        let native = Native {
+            view: view.clone(),
+            dir,
+            conversation,
+            attach_only,
+            asleep: false,
+            opened: false,
+            queued: Vec::new(),
+            start: None,
+            reading: false,
+            agent: None,
+        };
+        self.waxwing.insert(name.clone(), native);
+        self.open_native(&name, cx);
+        view
+    }
+
+    pub fn waxwing(&self, name: &str) -> Option<&Native> {
+        self.waxwing.get(name)
+    }
+
+    /// Asks `ridged` to show Waxwing session `name`: only if it runs, or
+    /// started, with what Waxwing's config says, read first. On the next
+    /// link if there's none.
+    fn open_native(&mut self, name: &str, cx: &mut Context<Self>) {
+        if !self.is_up() {
+            return;
+        }
+        let Some(build) = self.waxwing_build.clone() else {
+            if let Some(native) = self.waxwing.get_mut(name) {
+                native.asleep = true;
+                let why = "This app carries no Waxwing for this host's system.".to_string();
+                native.view.update(cx, |v, cx| v.end(Some(why), cx));
+            }
+            return;
+        };
+        let owner = self.owner.clone();
+        let Some(native) = self.waxwing.get_mut(name) else {
+            return;
+        };
+        native.opened = false;
+        let open = |start: Option<&waxwing::Start>| proto::WaxwingOpen {
+            session: name.into(),
+            conversation: native.conversation.clone(),
+            dir: native.dir.clone(),
+            owner,
+            build,
+            key: (start.map(|s| s.key.clone())).unwrap_or_else(|| Secret::new(String::new())),
+            model: start.and_then(|s| s.model.clone()),
+            effort: start.and_then(|s| s.effort),
+            compact_at: start.and_then(|s| s.compact_at),
+            base_url: start.and_then(|s| s.base_url.clone()),
+            attach_only: start.is_none(),
+        };
+        let request = match (&native.start, native.attach_only, native.reading) {
+            (_, true, _) => open(None),
+            (Some(start), false, _) => open(Some(start)),
+            (None, false, true) => return,
+            (None, false, false) => {
+                native.reading = true;
+                let name = name.to_string();
+                cx.spawn(async move |this, cx| {
+                    let read = cx.background_spawn(async { waxwing::start() }).await;
+                    let _ = this.update(cx, |host, cx| host.read_start(&name, read, cx));
+                })
+                .detach();
+                return;
+            }
+        };
+        self.send(Request::WaxwingOpen(Box::new(request)));
+    }
+
+    /// Waxwing's config and key, read for session `name`: it starts, or
+    /// says plainly why it can't, and tries again when woken.
+    fn read_start(
+        &mut self,
+        name: &str,
+        read: Result<waxwing::Start, String>,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(native) = self.waxwing.get_mut(name) else {
+            return;
+        };
+        native.reading = false;
+        match read {
+            Ok(start) => {
+                native.start = Some(start);
+                self.open_native(name, cx);
+            }
+            Err(why) => {
+                native.asleep = true;
+                native.queued.clear();
+                native.view.update(cx, |v, cx| v.end(Some(why), cx));
+            }
+        }
+    }
+
+    /// Sends Waxwing session `name` the user's input, or keeps it until
+    /// the session has opened, starting it if it isn't running.
+    pub fn waxwing_input(
+        &mut self,
+        name: &str,
+        input: proto::WaxwingInput,
+        cx: &mut Context<Self>,
+    ) {
+        let up = self.is_up();
+        let Some(native) = self.waxwing.get_mut(name) else {
+            return;
+        };
+        if native.opened && up {
+            let conversation = native.conversation.clone();
+            self.send(Request::WaxwingInput {
+                session: name.into(),
+                conversation,
+                input,
+            });
+            return;
+        }
+        native.queued.push(input);
+        self.wake(name, cx);
     }
 
     /// Stops a session's program, keeping it until `ridged` says it ended:
@@ -525,7 +705,7 @@ impl Host {
     /// Ends a session: its program is stopped, and everything it started,
     /// here or in another build's `ridged`.
     pub fn close_session(&mut self, name: &str) {
-        if self.sessions.remove(name).is_some() {
+        if self.sessions.remove(name).is_some() || self.waxwing.remove(name).is_some() {
             self.send(Request::PtyClose {
                 session: name.into(),
                 owner: self.owner.clone(),
@@ -545,7 +725,9 @@ impl Host {
         cx: &mut Context<Self>,
     ) {
         let sessions: Vec<String> = (names.iter())
-            .filter(|name| self.sessions.remove(*name).is_some())
+            .filter(|name| {
+                self.sessions.remove(*name).is_some() || self.waxwing.remove(*name).is_some()
+            })
             .cloned()
             .collect();
         if sessions.is_empty() || !self.is_up() {
@@ -583,8 +765,22 @@ impl Host {
         self.sessions.get(name)
     }
 
+    /// Whether a session waits to be woken, `ridged` having none to attach
+    /// to.
+    pub fn asleep(&self, name: &str) -> bool {
+        self.sessions.get(name).is_some_and(|s| s.asleep)
+            || self.waxwing.get(name).is_some_and(|n| n.asleep)
+    }
+
     /// Starts a session `ridged` didn't have to attach to.
-    pub fn wake(&mut self, name: &str) {
+    pub fn wake(&mut self, name: &str, cx: &mut Context<Self>) {
+        if let Some(native) = self.waxwing.get_mut(name) {
+            native.attach_only = false;
+            if std::mem::take(&mut native.asleep) {
+                self.open_native(name, cx);
+            }
+            return;
+        }
         let Some(session) = self.sessions.get_mut(name) else {
             return;
         };
@@ -604,7 +800,12 @@ impl Host {
 
     /// Whether the agent is installed here, once `ridged` has said.
     pub fn has_agent(&self, kind: AgentKind) -> Option<bool> {
-        (self.agents.as_ref()).map(|a| a.iter().any(|c| c == kind.command_name()))
+        let agents = self.agents.as_ref()?;
+        Some(match kind {
+            // Carried by the app, beside `ridged`, for each platform it has.
+            AgentKind::Waxwing => self.waxwing_build.is_some(),
+            _ => agents.iter().any(|c| c == kind.command_name()),
+        })
     }
 
     /// Asks for a folder's branch; it arrives in [`Host::branch`].
@@ -1518,6 +1719,7 @@ impl Host {
                     link.server_pid
                 );
                 let sender = link.sender();
+                self.waxwing_build = link.waxwing.clone();
                 self.ever_up = true;
                 self.link = LinkState::Up {
                     link,
@@ -1527,6 +1729,10 @@ impl Host {
                 for (name, session) in &self.sessions {
                     session.pty.set_sender(Some(sender.clone()));
                     self.send_open(name, session);
+                }
+                let natives: Vec<String> = self.waxwing.keys().cloned().collect();
+                for name in natives {
+                    self.open_native(&name, cx);
                 }
                 for path in self.branches.keys() {
                     self.send(Request::GitStatus { path: path.clone() });
@@ -1936,9 +2142,83 @@ impl Host {
                     }
                 }
             }
-            // Waxwing's sessions get a view of their own in the app; until
-            // then, nothing asks for them.
-            Event::Waxwing { .. } | Event::WaxwingCommand { .. } | Event::WaxwingEnded { .. } => {}
+            Event::Waxwing {
+                session,
+                conversation,
+                event,
+            } => {
+                let Ok(event) = serde_json::from_str::<waxwing_wire::Event>(&event) else {
+                    return;
+                };
+                let up = self.is_up();
+                // An earlier conversation's last events, as the run's agent
+                // switched or a new run took its number, aren't this one's.
+                let Some(native) = (self.waxwing.get_mut(&session))
+                    .filter(|native| native.conversation == conversation)
+                else {
+                    return;
+                };
+                let report = waxwing::reported(&event);
+                let opened = matches!(event, waxwing_wire::Event::Opened { .. });
+                native.view.update(cx, |v, cx| v.event(event, cx));
+                let mut queued = Vec::new();
+                if opened {
+                    native.opened = true;
+                    native.asleep = false;
+                    queued = std::mem::take(&mut native.queued);
+                    // The view sends its prompts again on opening, itself.
+                    queued.retain(|i| !matches!(i, proto::WaxwingInput::Prompt { .. }));
+                }
+                let changed =
+                    report.filter(|state| state.report(&mut native.agent, Instant::now()));
+                for input in queued.into_iter().filter(|_| up) {
+                    self.send(Request::WaxwingInput {
+                        session: session.clone(),
+                        conversation: conversation.clone(),
+                        input,
+                    });
+                }
+                if let Some(state) = changed {
+                    cx.emit(AgentChanged { session, state });
+                }
+            }
+            Event::WaxwingCommand {
+                session,
+                conversation,
+                call,
+                terminal,
+            } => {
+                let native = self.waxwing.get(&session);
+                if let Some(native) = native.filter(|n| n.conversation == conversation) {
+                    let shown = terminal.clone();
+                    native.view.update(cx, |v, cx| v.command(call, shown, cx));
+                }
+                cx.emit(CommandStarted { terminal });
+            }
+            Event::WaxwingEnded {
+                session,
+                conversation,
+                error,
+            } => {
+                let Some(native) = (self.waxwing.get_mut(&session))
+                    .filter(|native| native.conversation == conversation)
+                else {
+                    return;
+                };
+                // Found not running, or ended: it starts again when woken,
+                // as its run is next shown or sent something.
+                native.opened = false;
+                native.asleep = true;
+                native.queued.clear();
+                let was = native.agent.take();
+                native.view.update(cx, |v, cx| v.end(error, cx));
+                if was.is_some_and(|(state, _)| state != AgentState::Done) {
+                    cx.emit(AgentChanged {
+                        session,
+                        state: AgentState::Done,
+                    });
+                }
+            }
         }
     }
 }
@@ -2100,7 +2380,7 @@ mod tests {
             assert_eq!(s.agent.map(|(a, _)| a), Some(AgentState::Working));
             assert!(!s.asleep);
             // Shown, it doesn't start: it waits to be restarted here.
-            h.wake("agent");
+            h.wake("agent", cx);
             assert!(h.session("agent").unwrap().elsewhere.is_some());
             // Its agent finishing there is heard, as a hook would be.
             h.event(elsewhere("agent", Some(AgentState::Done)), cx);
@@ -2136,7 +2416,7 @@ mod tests {
         host.update(cx, |h, cx| {
             h.event(elsewhere("hidden", None), cx);
             h.event(elsewhere("shown", None), cx);
-            h.wake("shown");
+            h.wake("shown", cx);
             for name in ["hidden", "shown"] {
                 h.event(
                     Event::PtyMissing {
@@ -2194,5 +2474,174 @@ mod tests {
         cx.update(|_| drop(second));
         cx.run_until_parked();
         assert_eq!(followed(cx), ["/notes/other.md"]);
+    }
+
+    /// A Waxwing session's events reach its view, give the run its state,
+    /// and its end leaves it to start again when woken.
+    #[gpui::test]
+    fn a_waxwing_session_is_drawn_and_its_state_reported(cx: &mut TestAppContext) {
+        let host = host(cx);
+        let name = "/w#1/agent";
+        let view = host.update(cx, |h, cx| {
+            h.open_waxwing(name.into(), "/w".into(), "c-1".into(), true, cx)
+        });
+        let waxwing = |event: serde_json::Value| Event::Waxwing {
+            session: name.into(),
+            conversation: "c-1".into(),
+            event: event.to_string(),
+        };
+        let agent = |cx: &mut TestAppContext| {
+            host.read_with(cx, |h, _| h.waxwing(name).unwrap().agent.map(|(a, _)| a))
+        };
+        host.update(cx, |h, cx| {
+            h.event(
+                waxwing(serde_json::json!({
+                    "kind": "opened", "session": "s", "dir": "/w", "model": "claude-haiku-5-5",
+                    "effort": "medium", "compact_at": 1000, "state": "idle", "cost": 0.0,
+                    "entries": [{"id": "u1", "role": "user", "at": 0,
+                                 "blocks": [{"type": "text", "text": "hi"}]}],
+                })),
+                cx,
+            )
+        });
+        assert_eq!(agent(cx), None);
+        view.read_with(cx, |v, _| assert_eq!(v.transcript.entries.len(), 1));
+        host.update(cx, |h, cx| {
+            h.event(
+                waxwing(serde_json::json!({"kind": "state", "state": "running"})),
+                cx,
+            );
+            h.event(
+                Event::WaxwingCommand {
+                    session: name.into(),
+                    conversation: "c-1".into(),
+                    call: "t1".into(),
+                    terminal: "/w#1/cmd-t1".into(),
+                },
+                cx,
+            );
+        });
+        assert_eq!(agent(cx), Some(AgentState::Working));
+        host.update(cx, |h, cx| {
+            h.event(
+                Event::WaxwingEnded {
+                    session: name.into(),
+                    conversation: "c-1".into(),
+                    error: Some("waxwing ended: signal 9".into()),
+                },
+                cx,
+            )
+        });
+        assert_eq!(agent(cx), None);
+        assert!(host.read_with(cx, |h, _| h.asleep(name)));
+        view.read_with(cx, |v, _| {
+            assert_eq!(v.ended, Some(Some("waxwing ended: signal 9".into())));
+            assert!(!v.transcript.busy());
+        });
+        // Not connected: woken, it waits for the link, and closed, it's gone.
+        host.update(cx, |h, cx| {
+            h.wake(name, cx);
+            assert!(!h.asleep(name));
+            h.close_session(name);
+            assert!(h.waxwing(name).is_none());
+        });
+    }
+
+    /// A prompt not taken when the session opens again, as after the link
+    /// dropped, goes again with its ID, once; and the view sends what it
+    /// was holding for the turn's end without updating the host inside its
+    /// own update.
+    #[gpui::test]
+    fn a_prompt_not_taken_goes_again_with_its_id(cx: &mut TestAppContext) {
+        let host = host(cx);
+        let name = "/w#1/agent";
+        let view = host.update(cx, |h, cx| {
+            h.open_waxwing(name.into(), "/w".into(), "c-1".into(), false, cx)
+        });
+        let event = |event: serde_json::Value| Event::Waxwing {
+            session: name.into(),
+            conversation: "c-1".into(),
+            event: event.to_string(),
+        };
+        let opened = || {
+            event(serde_json::json!({
+                "kind": "opened", "session": "c-1", "dir": "/w", "model": "m",
+                "effort": "medium", "compact_at": 1000, "state": "idle", "cost": 0.0,
+                "entries": [],
+            }))
+        };
+        let prompts = |cx: &mut TestAppContext| {
+            host.read_with(cx, |h, _| {
+                (h.waxwing(name).unwrap().queued.iter())
+                    .filter_map(|i| match i {
+                        proto::WaxwingInput::Prompt { request, text } => {
+                            Some((request.clone(), text.clone()))
+                        }
+                        _ => None,
+                    })
+                    .collect::<Vec<_>>()
+            })
+        };
+        view.update(cx, |v, cx| assert!(v.send("fix it", cx)));
+        cx.run_until_parked();
+        let first = prompts(cx);
+        assert_eq!(first.len(), 1);
+        assert_eq!(first[0].1, "fix it");
+
+        // An earlier conversation's last events, under the same session
+        // name, change nothing here.
+        host.update(cx, |h, cx| {
+            let old = |kind: serde_json::Value| Event::Waxwing {
+                session: name.into(),
+                conversation: "c-0".into(),
+                event: kind.to_string(),
+            };
+            h.event(
+                old(serde_json::json!({"kind": "state", "state": "running"})),
+                cx,
+            );
+            h.event(
+                Event::WaxwingEnded {
+                    session: name.into(),
+                    conversation: "c-0".into(),
+                    error: None,
+                },
+                cx,
+            );
+        });
+        cx.run_until_parked();
+        assert_eq!(prompts(cx), first, "still queued");
+        view.read_with(cx, |v, _| {
+            assert_eq!(v.ended, None);
+            assert_eq!(v.transcript.state, None);
+        });
+
+        // Opened: the host drops its own copy, and the view sends it again.
+        // With no link here, that waits in the host's queue once more.
+        host.update(cx, |h, cx| h.event(opened(), cx));
+        cx.run_until_parked();
+        assert_eq!(prompts(cx), first, "the same ID, once");
+        assert!(view.read_with(cx, |v, _| v.transcript.busy()));
+
+        // Taken: a message held for the turn's end goes when it ends.
+        let accepted =
+            serde_json::json!({"kind": "accepted", "request": first[0].0, "duplicate": false});
+        host.update(cx, |h, cx| {
+            h.event(
+                event(serde_json::json!({"kind": "state", "state": "running"})),
+                cx,
+            );
+            h.event(event(accepted), cx);
+        });
+        view.update(cx, |v, cx| v.tell("and then this", cx));
+        host.update(cx, |h, cx| {
+            h.event(
+                event(serde_json::json!({"kind": "state", "state": "idle"})),
+                cx,
+            );
+        });
+        cx.run_until_parked();
+        let texts: Vec<_> = prompts(cx).into_iter().map(|(_, t)| t).collect();
+        assert_eq!(texts, ["fix it", "and then this"]);
     }
 }

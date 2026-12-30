@@ -39,6 +39,7 @@ mod tab_menu;
 
 use crate::file::{FileView, OpenLink, SaveAsWanted, Spot};
 use crate::menu::{self, Dropdown, context_item, context_menu, context_toggle, icon};
+use crate::waxwing::{WaxwingEvent, WaxwingView};
 use crate::{
     attention::{self, Sound},
     changes::{ChangesView, FilesEvent, Side},
@@ -46,8 +47,8 @@ use crate::{
     commands::Pane,
     field::{self, Field},
     host::{
-        AgentChanged, AgentMoved, Branches, ConversationChanged, FolderRemoved, Host, SessionEnded,
-        ToolCall,
+        AgentChanged, AgentMoved, Branches, CommandStarted, ConversationChanged, FolderRemoved,
+        Host, SessionEnded, ToolCall,
     },
     link::{Daemon, Target, parse_place},
     look,
@@ -694,6 +695,10 @@ impl Root {
             this.command_ended(ev, cx)
         })
         .detach();
+        cx.subscribe(&host, |this, _, ev: &CommandStarted, cx| {
+            this.command_changed(&ev.terminal, cx)
+        })
+        .detach();
         self.hosts.push(host.clone());
         host
     }
@@ -818,7 +823,7 @@ impl Root {
             (self.workspaces.iter())
                 .flat_map(|ws| {
                     ws.runs.iter().flat_map(move |r| {
-                        std::iter::once(r.agent.view.clone())
+                        (r.agent.view.terminal().cloned().into_iter())
                             .chain(r.tabs.iter().filter_map(|t| match t {
                                 Tab::Terminal(t) => Some(t.view.clone()),
                                 _ => None,
@@ -827,12 +832,42 @@ impl Root {
                     })
                 })
                 .collect();
+        let natives: Vec<(gpui::EntityId, u64, u32, Entity<WaxwingView>)> =
+            (self.workspaces.iter())
+                .flat_map(|ws| {
+                    (ws.runs.iter()).filter_map(move |r| {
+                        let v = r.agent.view.waxwing()?.clone();
+                        Some((v.entity_id(), ws.id, r.id, v))
+                    })
+                })
+                .collect();
         self.listening.retain(|id, _| {
             views.iter().any(|(v, ..)| v == id)
                 || pages.iter().any(|(v, ..)| v == id)
                 || files.iter().any(|(v, ..)| v == id)
                 || terminals.iter().any(|(v, ..)| v == id)
+                || natives.iter().any(|(v, ..)| v == id)
         });
+        for (id, ws, run, native) in natives {
+            if self.listening.contains_key(&id) {
+                continue;
+            }
+            let subscription = cx.subscribe_in(
+                &native,
+                window,
+                move |root, _, event: &WaxwingEvent, window, cx| match event {
+                    WaxwingEvent::ShowFile(path) => {
+                        root.show_file(ws, run, path.clone(), None, window, cx)
+                    }
+                    WaxwingEvent::OpenLink(url) => root.follow_link(ws, run, url, window, cx),
+                    WaxwingEvent::ShowCommand(session) => {
+                        root.show_pane(Pane::Commands, window, cx);
+                        root.show_command(ws, run, session.clone(), window, cx);
+                    }
+                },
+            );
+            self.listening.insert(id, vec![subscription]);
+        }
         for (id, ws, run, terminal) in terminals {
             if self.listening.contains_key(&id) {
                 continue;
@@ -1128,13 +1163,16 @@ impl Root {
         };
         let host = workspace.host.clone();
         let mut place = run_paths(workspace, r, cx);
-        let session = (std::iter::once(&r.agent))
-            .chain(r.tabs.iter().filter_map(|t| match t {
-                Tab::Terminal(t) => Some(t),
-                _ => None,
-            }))
-            .find(|t| t.view == view)
-            .map(|t| t.session.clone());
+        let session = match r.agent.view.terminal() {
+            Some(agent) if *agent == view => Some(r.agent.session.clone()),
+            _ => (r.tabs.iter())
+                .filter_map(|t| match t {
+                    Tab::Terminal(t) => Some(t),
+                    _ => None,
+                })
+                .find(|t| t.view == view)
+                .map(|t| t.session.clone()),
+        };
         let (this, handle) = (cx.entity().downgrade(), window.window_handle());
         let wants_folder = place.wants_folder(&link);
         let follow = move |place, cx: &mut App| {
@@ -1377,7 +1415,7 @@ impl Root {
             ) => return None,
             // The agent's terminal can't have the keys while it isn't drawn.
             (View::Bench, None) if self.agent_open && run.pane == crate::commands::Pane::Agent => {
-                run.agent.view.read(cx).focus.clone()
+                run.agent.view.focus(cx)
             }
             (View::Bench, None) => self.focus.clone(),
         })
@@ -1503,8 +1541,9 @@ impl Root {
             return;
         }
         run.conversation = ev.conversation.clone();
-        let command = run.kind.command(&run.conversation, None);
-        host.update(cx, |h, _| h.set_command(&ev.session, command));
+        if let Some(command) = run.kind.command(&run.conversation, None) {
+            host.update(cx, |h, _| h.set_command(&ev.session, command));
+        }
         self.save(cx);
     }
 
@@ -1605,7 +1644,7 @@ impl Root {
         self.agent_open = true;
         self.select_workspace(w, window, cx);
         if let Some(run) = self.workspace().and_then(|ws| ws.run()) {
-            let agent = run.agent.view.read(cx).focus.clone();
+            let agent = run.agent.view.focus(cx);
             window.focus(&agent, cx);
         }
     }
@@ -1990,8 +2029,8 @@ impl Root {
         if self.agent_open && run.pane == Pane::Commands {
             return self.show_pane(Pane::Agent, window, cx);
         }
-        let agent = run.agent.view.read(cx).focus.clone();
-        if self.agent_open && !agent.is_focused(window) {
+        let agent = run.agent.view.focus(cx);
+        if self.agent_open && !agent.contains_focused(window, cx) {
             window.focus(&agent, cx);
             cx.notify();
         } else {
@@ -2005,8 +2044,7 @@ impl Root {
         self.agent_open = open;
         self.agent_wide &= open;
         self.save(cx);
-        let agent = (self.workspace().and_then(|ws| ws.run()))
-            .map(|run| run.agent.view.read(cx).focus.clone());
+        let agent = (self.workspace().and_then(|ws| ws.run())).map(|run| run.agent.view.focus(cx));
         match agent {
             Some(agent) if open => window.focus(&agent, cx),
             _ => self.focus_active(window, cx),
@@ -2020,7 +2058,7 @@ impl Root {
         self.agent_wide = wide;
         self.save(cx);
         if let Some(run) = self.workspace().and_then(|ws| ws.run()) {
-            let agent = run.agent.view.read(cx).focus.clone();
+            let agent = run.agent.view.focus(cx);
             window.focus(&agent, cx);
         }
         cx.notify();
@@ -3242,7 +3280,7 @@ impl Root {
                     }),
             )
             .child(div().flex_1().min_h_0().child(match run.pane {
-                Pane::Agent => agent.view.clone().into_any_element(),
+                Pane::Agent => agent.view.element(),
                 Pane::Commands => self.commands_panel(ws, run, t, window, cx),
             }))
             // Last, so it's over the agent's terminal.

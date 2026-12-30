@@ -25,16 +25,18 @@ pub enum Place {
     Page,
     File,
     FileList,
+    Waxwing,
 }
 
 impl Place {
-    pub const ALL: [Place; 6] = [
+    pub const ALL: [Place; 7] = [
         Place::Everywhere,
         Place::Terminal,
         Place::PageAndFile,
         Place::Page,
         Place::File,
         Place::FileList,
+        Place::Waxwing,
     ];
 
     pub fn name(self) -> &'static str {
@@ -45,6 +47,7 @@ impl Place {
             Place::Page => "In a page",
             Place::File => "In a file",
             Place::FileList => "In the list of files",
+            Place::Waxwing => "In Waxwing",
         }
     }
 
@@ -121,6 +124,7 @@ pub enum Id {
     Uncommitted,
     Branch,
     Refresh,
+    CancelTurn,
 }
 
 /// One row of the table.
@@ -470,6 +474,14 @@ pub const TABLE: &[Shortcut] = &[
         &["3"],
     ),
     row(Id::Refresh, "refresh", "Look again", FileList, &["f5"]),
+    // As in Claude Code: no terminal reads the keys here.
+    row(
+        Id::CancelTurn,
+        "cancel-turn",
+        "Cancel the turn",
+        Waxwing,
+        &["escape"],
+    ),
 ];
 
 /// The table's row for `id`.
@@ -933,6 +945,7 @@ mod tests {
         assert_eq!(found(Page, &source), Some(Id::ViewSource));
         assert_eq!(found(Terminal, &source), None);
         assert_eq!(found(FileList, "f5"), Some(Id::Refresh));
+        assert_eq!(found(Waxwing, "escape"), Some(Id::CancelTurn));
         assert_eq!(found(FileList, "k"), Some(Id::PreviousFile));
         // Find, one set of keys for a page and a file alike.
         assert_eq!(found(Page, "ctrl-f"), Some(Id::Find));
