@@ -65,10 +65,9 @@ tab has a bar over it, after VS Code's integrated browser, kept to what checking
   - **Ctrl+F** opens it with the text selected in the page, if there is any.
   - **A click in the page** takes the highlights away and gives the page the keys, and the box
     stays open with its text and count.
-  - **Find next and Find previous,** F3 and Ctrl+G and with Shift for the one before (Cmd+G on
-    macOS), work while the page has the keys: they bring the highlights back from where the
-    click was, and open a closed box again with the text it had. Enter or the arrows in the box
-    do it too.
+  - **Find next and Find previous,** Ctrl+G and Ctrl+Shift+G (Cmd+G and Cmd+Shift+G on macOS),
+    work while the page has the keys: they bring the highlights back from where the click was, and
+    open a closed box again with the text it had. Enter or the arrows in the box do it too.
   - **The keys are find's in a file too,** in rendered markdown and the source: one row each in
     Settings, "In a page or a file", so they can't drift apart.
 - **A pop-up** opens as a tab of its own, so it can't talk to the page that opened it, as some

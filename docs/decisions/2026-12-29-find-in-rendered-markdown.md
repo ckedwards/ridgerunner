@@ -7,9 +7,11 @@ Proposed, the details, until the user decides them (pull request #16):
 
 - The page tab and rendered markdown share one find box.
 - The box works as Ladybird's own find bar does, the user's call (pull request #16): Find next and
-  Find previous (F3, Ctrl+G, and with Shift) work while the page has the keys, so they bring the
+  Find previous (Ctrl+G and Ctrl+Shift+G) work while the page has the keys, so they bring the
   highlights back after a click and open a closed box again, and Ctrl+F starts with the text
   selected in the page.
+- No F3 for them, though Ladybird has it, the user's call: one key each keeps keys free, and
+  Ctrl+G is the browsers' and the one the tooltips show.
 - Find's keys are the same in a page, rendered markdown and the source, the user's call (pull
   request #16): one row each in Settings, in a place of their own, "In a page or a file". The
   source's find bar, gpui-component's, gives up its own Ctrl+F and Ctrl+H for them, and takes

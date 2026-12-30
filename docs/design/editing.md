@@ -8,11 +8,11 @@ Editing is required for 1.0. The viewer came first and editing is layered on it.
   (Cmd+S on macOS). A file that isn't UTF-8 opens to view only, as saving it would change its bytes.
 - **Find, in the source:** the editor's own find bar, on the keys find has in a page and in
   rendered markdown, one row each in Settings, "In a page or a file": Find on Ctrl+F (Cmd+F on
-  macOS), opened with the text selected or the text it had; Find next and Find previous on F3 or
-  Ctrl+G, with Shift for the one before (Cmd+G on macOS), which work with the keys in the text
-  too, and open a closed bar again. Find and replace, Ctrl+H (Cmd+Alt+F on macOS), opens it with
-  its replace field; Ctrl+Shift+Enter and Ctrl+Alt+Enter replace the next match and every one.
-  Enter, Shift+Enter and Esc in the bar are as in a page's.
+  macOS), opened with the text selected or the text it had; Find next and Find previous on Ctrl+G
+  and Ctrl+Shift+G (Cmd+G and Cmd+Shift+G on macOS), which work with the keys in the text too, and
+  open a closed bar again. Find and replace, Ctrl+H (Cmd+Alt+F on macOS), opens it with its replace
+  field; Ctrl+Shift+Enter and Ctrl+Alt+Enter replace the next match and every one. Enter,
+  Shift+Enter and Esc in the bar are as in a page's.
 - **Save As:** Ctrl+Shift+S (Cmd+Shift+S on macOS) in a file, or "Save as…" in a file tab's
   menu, opens a dialog of a folder on the workspace's host and a name. The folder is listed
   through `ridged`, as the add-workspace dialog's browser lists one, so it's alike on this

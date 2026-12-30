@@ -313,8 +313,8 @@ pub const TABLE: &[Shortcut] = &[
     ),
     row(Id::Copy, "copy", "Copy", Terminal, &["ctrl-shift-c"]),
     row(Id::Paste, "paste", "Paste", Terminal, &["ctrl-shift-v"]),
-    // Find, alike in a page, rendered markdown and the source: Ladybird's
-    // find bar's keys, and the editor's find bar on the same ones.
+    // Find, alike in a page, rendered markdown and the source: the
+    // browsers' keys, Ladybird's among them, without F3, to keep keys free.
     Shortcut {
         mac: Some(&["cmd-f"]),
         ..row(Id::Find, "find", "Find", PageAndFile, &["ctrl-f"])
@@ -326,7 +326,7 @@ pub const TABLE: &[Shortcut] = &[
             "find-next",
             "Find next",
             PageAndFile,
-            &["f3", "ctrl-g"],
+            &["ctrl-g"],
         )
     },
     Shortcut {
@@ -336,7 +336,7 @@ pub const TABLE: &[Shortcut] = &[
             "find-previous",
             "Find previous",
             PageAndFile,
-            &["shift-f3", "ctrl-shift-g"],
+            &["ctrl-shift-g"],
         )
     },
     row(
@@ -937,10 +937,10 @@ mod tests {
         // Find, one set of keys for a page and a file alike.
         assert_eq!(found(Page, "ctrl-f"), Some(Id::Find));
         assert_eq!(found(File, "ctrl-f"), Some(Id::Find));
-        assert_eq!(found(Page, "f3"), Some(Id::FindNext));
+        assert_eq!(found(Page, "ctrl-g"), Some(Id::FindNext));
         assert_eq!(found(File, "ctrl-g"), Some(Id::FindNext));
         assert_eq!(found(Page, "ctrl-shift-g"), Some(Id::FindPrevious));
-        assert_eq!(found(File, "shift-f3"), Some(Id::FindPrevious));
+        assert_eq!(found(File, "ctrl-shift-g"), Some(Id::FindPrevious));
         assert_eq!(found(File, "ctrl-h"), Some(Id::FindAndReplace));
         assert_eq!(found(Page, "ctrl-h"), None);
         assert_eq!(found(Terminal, "ctrl-f"), None);
@@ -1003,7 +1003,7 @@ mod tests {
             Some(Id::Save)
         );
         assert_eq!(
-            keys.taking(Id::Save, &combo("f3")).conflict,
+            keys.taking(Id::Save, &combo("ctrl-g")).conflict,
             Some(Id::FindNext)
         );
     }
