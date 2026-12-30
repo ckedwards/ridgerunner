@@ -35,6 +35,10 @@ use crate::{Server, Started, builds, end_elsewhere, end_sessions, start_pty};
 /// How long `waxwing` has to end once its input closes, before it's killed.
 const GRACE: Duration = Duration::from_secs(3);
 
+/// Why an app no longer shows a session: another opened it.
+const TAKEN: &str = "Another Ridgerunner opened this session and shows it now. Send \
+                     something here, or come back to this run, to show it here again.";
+
 /// The most of what `waxwing` says on stderr that's kept, for why it ended.
 const STDERR_KEPT: usize = 8 * 1024;
 
@@ -138,7 +142,10 @@ fn json(event: &waxwing_wire::Event) -> String {
 
 impl Agent {
     /// Shows the session to a client: as it stands, then each change. Under
-    /// the view's lock, so nothing is lost or sent twice.
+    /// the view's lock, so nothing is lost or sent twice. Only one app is
+    /// shown it: one it was shown to before is told it ended, with why, so
+    /// it doesn't wait on a turn whose events go elsewhere. That app takes
+    /// it back when it opens it again.
     fn attach(&self, client: u64, tx: &Sender<Event>) {
         let mut view = self.view.lock().unwrap();
         for event in view.snapshot() {
@@ -148,7 +155,15 @@ impl Agent {
                 event: json(event),
             });
         }
-        view.attached = Some((client, tx.clone()));
+        if let Some((before, told)) = view.attached.replace((client, tx.clone()))
+            && before != client
+        {
+            let _ = told.send(Event::WaxwingEnded {
+                session: self.name.clone(),
+                conversation: self.conversation.clone(),
+                error: Some(TAKEN.into()),
+            });
+        }
     }
 
     fn tell(&self, event: Event) {
@@ -882,6 +897,39 @@ for line in sys.stdin:
         };
         assert_eq!(state, State::Idle);
         assert_eq!(entries.len(), 2);
+    }
+
+    #[test]
+    fn an_app_cut_off_by_another_is_told_and_hears_no_more() {
+        let fake = Fake::new("taken");
+        let first = fake.open(1);
+        until(&first, |e| {
+            matches!(waxwing_event(e), Some(waxwing_wire::Event::Opened { .. }))
+        });
+        let second = fake.open(2);
+        let told = until(&first, |e| matches!(e, Event::WaxwingEnded { .. }));
+        assert!(matches!(
+            told.last(),
+            Some(Event::WaxwingEnded { error: Some(why), conversation, .. })
+                if why == TAKEN && conversation == "c-1"
+        ));
+        // The session goes on, shown to the second app alone.
+        prompt(&fake, "true");
+        until(&second, ended);
+        assert!(
+            !first.try_iter().any(|e| matches!(e, Event::Waxwing { .. })),
+            "nothing more went to the first app"
+        );
+        // Opened again by the same app, it's told nothing.
+        let again = fake.open(2);
+        until(&again, |e| {
+            matches!(waxwing_event(e), Some(waxwing_wire::Event::Opened { .. }))
+        });
+        assert!(
+            !second
+                .try_iter()
+                .any(|e| matches!(e, Event::WaxwingEnded { .. }))
+        );
     }
 
     #[test]
