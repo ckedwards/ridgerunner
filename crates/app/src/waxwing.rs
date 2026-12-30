@@ -14,8 +14,8 @@ use std::collections::{HashMap, HashSet};
 
 use gpui::{
     AnyElement, App, ClickEvent, Context, Div, ElementId, Entity, EventEmitter, FocusHandle,
-    Focusable, FontWeight, KeyDownEvent, Render, ScrollHandle, SharedString, Stateful,
-    Subscription, WeakEntity, Window, div, prelude::*, px,
+    Focusable, KeyDownEvent, Render, ScrollHandle, SharedString, Stateful, Subscription,
+    WeakEntity, Window, div, prelude::*, px,
 };
 use gpui_kit::component::Sizable;
 use gpui_kit::component::input::{InputEvent, Textarea, TextareaState};
@@ -27,6 +27,7 @@ use waxwing_wire::config::Config;
 use waxwing_wire::{Block, Delta, Entry, Event, Role, Secret, State, Stop, Usage};
 
 use crate::clipped::Clipped;
+use crate::file_icon;
 use crate::host::Host;
 use crate::shortcuts::{Id, Keys, Place};
 use crate::theme::Theme;
@@ -215,6 +216,80 @@ enum Shown<'a> {
     Sent(&'a str),
 }
 
+/// A tool call, as its block has it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Call<'a> {
+    id: &'a str,
+    name: &'a str,
+    summary: &'a str,
+    files: &'a [String],
+}
+
+/// What the transcript draws, a row each.
+#[derive(Debug)]
+enum Piece<'a> {
+    /// A prompt of the user's, in its box.
+    Prompt(&'a Entry),
+    /// One on its way.
+    Sent(&'a str),
+    /// One of the agent's blocks other than a tool call.
+    Block(&'a Entry, usize, &'a Block),
+    /// Tool calls in a row, with nothing shown between them: over the
+    /// agent's messages, as each call's result comes in an entry between.
+    Calls(Vec<Call<'a>>),
+}
+
+fn pieces(transcript: &Transcript) -> Vec<Piece<'_>> {
+    fn flush<'a>(out: &mut Vec<Piece<'a>>, calls: &mut Vec<Call<'a>>) {
+        if !calls.is_empty() {
+            out.push(Piece::Calls(std::mem::take(calls)));
+        }
+    }
+    let (mut out, mut calls) = (Vec::new(), Vec::new());
+    for shown in transcript.shown() {
+        match shown {
+            Shown::Sent(text) => {
+                flush(&mut out, &mut calls);
+                out.push(Piece::Sent(text));
+            }
+            Shown::Entry(entry) if entry.role == Role::User => {
+                // Only results, drawn under their calls.
+                if (entry.blocks.iter()).all(|b| matches!(b, Block::ToolResult { .. })) {
+                    continue;
+                }
+                flush(&mut out, &mut calls);
+                out.push(Piece::Prompt(entry));
+            }
+            Shown::Entry(entry) => {
+                for (i, block) in entry.blocks.iter().enumerate() {
+                    match block {
+                        Block::ToolCall {
+                            id,
+                            name,
+                            summary,
+                            files,
+                            ..
+                        } => calls.push(Call {
+                            id,
+                            name,
+                            summary,
+                            files,
+                        }),
+                        Block::ToolResult { .. } => {}
+                        Block::Thinking { text } if text.trim().is_empty() => {}
+                        _ => {
+                            flush(&mut out, &mut calls);
+                            out.push(Piece::Block(entry, i, block));
+                        }
+                    }
+                }
+            }
+        }
+    }
+    flush(&mut out, &mut calls);
+    out
+}
+
 /// Adds a piece of a reply to the blocks it's making: text and thinking run
 /// on in their block, a tool call is one whole.
 fn add_delta(blocks: &mut Vec<Block>, delta: Delta) {
@@ -273,6 +348,9 @@ pub struct WaxwingView {
     input: Option<Entity<TextareaState>>,
     subscriptions: Vec<Subscription>,
     scroll: ScrollHandle,
+    /// Something came in below while the transcript was scrolled up from
+    /// its end: the button back down has a dot.
+    unseen: bool,
 }
 
 impl WaxwingView {
@@ -289,6 +367,7 @@ impl WaxwingView {
             input: None,
             subscriptions: Vec::new(),
             scroll: ScrollHandle::new(),
+            unseen: false,
         }
     }
 
@@ -299,6 +378,7 @@ impl WaxwingView {
             self.ended = None;
         }
         let follow = self.at_end();
+        let adds = matches!(event, Event::Delta { .. } | Event::Entry { .. });
         self.transcript.apply(event);
         // Opened, on this link or again: prompts it hasn't taken go again,
         // with their IDs, so one lost with the link arrives and one that
@@ -310,6 +390,8 @@ impl WaxwingView {
         }
         if follow {
             self.scroll.scroll_to_bottom();
+        } else if adds {
+            self.unseen = true;
         }
         if !self.transcript.busy() && !self.waiting.is_empty() {
             let next = self.waiting.remove(0);
@@ -439,15 +521,9 @@ impl WaxwingView {
         cx.notify();
     }
 
-    fn entry(
-        &self,
-        entry: &Entry,
-        results: &HashMap<&str, (bool, &str)>,
-        t: &Theme,
-        cx: &mut Context<Self>,
-    ) -> Option<AnyElement> {
+    fn entry(&self, entry: &Entry, t: &Theme, cx: &mut Context<Self>) -> Option<AnyElement> {
         let blocks: Vec<AnyElement> = (entry.blocks.iter().enumerate())
-            .filter_map(|(i, block)| self.block(entry, i, block, results, t, cx))
+            .filter_map(|(i, block)| self.block(entry, i, block, t, cx))
             .collect();
         if blocks.is_empty() {
             return None;
@@ -464,7 +540,6 @@ impl WaxwingView {
         entry: &Entry,
         i: usize,
         block: &Block,
-        results: &HashMap<&str, (bool, &str)>,
         t: &Theme,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
@@ -479,47 +554,32 @@ impl WaxwingView {
             Block::Thinking { text } => {
                 let open = self.opened.contains(&id);
                 let key = id.clone();
+                let group = SharedString::from(format!("think-{id}"));
                 div()
                     .flex()
                     .flex_col()
                     .gap(px(4.))
                     .child(
-                        div()
-                            .id(SharedString::from(format!("think-{id}")))
+                        fold_line(group.clone(), t)
                             .text_color(t.faint)
-                            .text_size(px(12.))
-                            .cursor_pointer()
-                            .hover(|s| s.text_color(t.muted))
-                            .child(if open { "▾ Thinking" } else { "▸ Thinking" })
-                            .on_click(cx.listener(move |this, _, _, cx| this.toggle(&key, cx))),
+                            .on_click(cx.listener(move |this, _, _, cx| this.toggle(&key, cx)))
+                            .child(line_icon("icons/lightbulb.svg", t))
+                            .child("Thought")
+                            .child(chevron(&group, open, t)),
                     )
                     .when(open, |d| {
                         d.child(
                             div()
-                                .pl(px(12.))
-                                .border_l_1()
-                                .border_color(t.border)
+                                .ml(px(20.))
+                                .text_size(px(12.5))
                                 .text_color(t.muted)
                                 .child(text.clone()),
                         )
                     })
                     .into_any_element()
             }
-            Block::ToolCall {
-                id: call,
-                name,
-                summary,
-                files,
-                ..
-            } => self.tool_call(
-                call,
-                name,
-                summary,
-                files,
-                results.get(call.as_str()),
-                t,
-                cx,
-            ),
+            // Drawn in their groups, by `pieces`.
+            Block::ToolCall { .. } => return None,
             // Drawn under their calls.
             Block::ToolResult { .. } => return None,
             Block::Approval { call, name, .. } => self.approval(call, name, t, cx),
@@ -548,107 +608,268 @@ impl WaxwingView {
         })
     }
 
-    /// A tool call, on a line: what it did, its files as links, and for a
-    /// command, the terminal it ran in. A click shows what it gave back.
-    #[allow(clippy::too_many_arguments)]
-    fn tool_call(
+    /// Tool calls in a row, with nothing shown between them: one line that
+    /// says what they did, opening to a line a call. It stays open while one
+    /// of them runs. A call on its own is just its line.
+    fn calls(
         &self,
-        call: &str,
-        name: &str,
-        summary: &str,
-        files: &[String],
-        result: Option<&(bool, &str)>,
+        calls: &[Call],
+        results: &HashMap<&str, (bool, &str)>,
         t: &Theme,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let open = self.opened.contains(call);
-        let (mark, color) = match result {
-            None => ("·", t.working),
-            Some((true, _)) => ("✗", t.error),
-            Some((false, _)) => ("✓", t.done),
+        if let [call] = calls {
+            return self.tool_call(call, results.get(call.id), true, t, cx);
+        }
+        let key = format!("group-{}", calls[0].id);
+        let running = calls.iter().any(|c| !results.contains_key(c.id));
+        let open = running || self.opened.contains(&key);
+        let failed = (calls.iter())
+            .filter(|c| matches!(results.get(c.id), Some((true, _))))
+            .count();
+        let kids: Vec<AnyElement> = match open {
+            true => (calls.iter())
+                .map(|c| self.tool_call(c, results.get(c.id), false, t, cx))
+                .collect(),
+            false => Vec::new(),
         };
-        let key = call.to_string();
-        let mut line = div()
-            .id(SharedString::from(format!("call-{call}")))
-            .flex()
-            .items_center()
-            .gap(px(6.))
-            .min_w_0()
-            .text_size(px(12.5))
-            .cursor_pointer()
+        let group = SharedString::from(key.clone());
+        let line = fold_line(group.clone(), t)
             .on_click(cx.listener(move |this, _, _, cx| this.toggle(&key, cx)))
-            .child(div().flex_none().text_color(color).child(mark))
+            .child(line_icon("icons/wrench.svg", t))
             .child(
                 div()
-                    .flex_none()
-                    .text_color(t.muted)
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .child(verb(name)),
-            );
-        // A command, a search or a plan says what it was; a read or an edit,
-        // its files.
+                    .min_w_0()
+                    .text_color(t.text)
+                    .child(Clipped::new(group_summary(calls)).text()),
+            )
+            .child(chevron(&group, open, t))
+            .child(div().flex_1())
+            .when(running, |d| {
+                d.child(div().flex_none().text_color(t.working).child("running…"))
+            })
+            .when(!running && failed > 0, |d| {
+                d.child((div().flex_none().text_color(t.error)).child(format!("{failed} failed")))
+            });
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(2.))
+            .child(line)
+            .when(open, |d| {
+                d.child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap(px(2.))
+                        .ml(px(6.))
+                        .pl(px(12.))
+                        .border_l_1()
+                        .border_color(t.border)
+                        .children(kids),
+                )
+            })
+            .into_any_element()
+    }
+
+    /// A tool call, on a line: an icon for what it did, then its files as
+    /// chips that show them, or what it ran or looked for, and on the right
+    /// what came of it. A click opens it, to show what it gave back.
+    ///
+    /// Waxwing answers a reply's calls together, once they've all run, so
+    /// which of a group's is running isn't known: the group's line says it,
+    /// and a call's says it only on its own.
+    fn tool_call(
+        &self,
+        call: &Call,
+        result: Option<&(bool, &str)>,
+        alone: bool,
+        t: &Theme,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let Call {
+            id,
+            name,
+            summary,
+            files,
+        } = *call;
+        let open = self.opened.contains(id) && result.is_some();
+        let key = id.to_string();
+        let group = SharedString::from(format!("call-{id}"));
+        let mut line = fold_line(group.clone(), t)
+            .on_click(cx.listener(move |this, _, _, cx| this.toggle(&key, cx)))
+            .child(line_icon(tool_icon(name), t))
+            .child(div().flex_none().text_color(t.text).child(done_verb(name)));
+        // A read or an edit shows its files; a command, a search or a plan
+        // says what it was.
         if files.is_empty() || name == waxwing_tools::SHELL || name == waxwing_tools::SEARCH {
             line = line.child(
                 div()
                     .min_w_0()
-                    .flex_1()
-                    .text_color(t.text)
-                    .font_family("monospace")
+                    .px(px(4.))
+                    .rounded(px(3.))
+                    .bg(t.text.opacity(0.06))
+                    .font_family(crate::theme::mono())
+                    .text_size(px(11.5))
+                    .text_color(t.bright)
                     .child(
                         Clipped::new(first_line(summary).to_string())
                             .full(summary.to_string())
-                            .el(SharedString::from(format!("summary-{call}"))),
+                            .el(SharedString::from(format!("summary-{id}"))),
                     ),
             );
-        }
-        if name != waxwing_tools::SHELL {
+        } else {
             for (i, file) in files.iter().enumerate() {
-                let path = file.clone();
-                line = line.child(
-                    div()
-                        .id(SharedString::from(format!("file-{call}-{i}")))
-                        .min_w_0()
-                        .text_color(t.accent)
-                        .hover(|s| s.underline())
-                        .child(Clipped::new(file.clone()).text())
-                        .on_click(cx.listener(move |_, _, _, cx| {
-                            cx.stop_propagation();
-                            cx.emit(WaxwingEvent::ShowFile(path.clone()))
-                        })),
-                );
+                line = line.child(self.chip(id, i, file, t, cx));
             }
         }
-        if let Some(terminal) = self.terminal_of(call, name, result.is_some()) {
-            line = line.child(div().flex_1()).child(
-                div()
-                    .id(SharedString::from(format!("terminal-{call}")))
-                    .flex_none()
-                    .text_color(t.faint)
-                    .hover(|s| s.text_color(t.accent))
-                    .child("terminal ↗")
-                    .on_click(cx.listener(move |_, _, _, cx| {
-                        cx.stop_propagation();
-                        cx.emit(WaxwingEvent::ShowCommand(terminal.clone()))
-                    })),
-            );
+        if result.is_some() {
+            line = line.child(chevron(&group, open, t));
         }
+        line = line
+            .child(div().flex_1())
+            .child(match outcome(name, result) {
+                Outcome::Running if alone => {
+                    div().flex_none().text_color(t.working).child("running…")
+                }
+                Outcome::Running => div(),
+                Outcome::Said(text, bad) => (div().flex_none())
+                    .text_color(if bad { t.error } else { t.faint })
+                    .child(text),
+                Outcome::Changed(added, removed) => div()
+                    .flex_none()
+                    .flex()
+                    .gap(px(4.))
+                    .child(div().text_color(t.added).child(format!("+{added}")))
+                    .child(div().text_color(t.deleted).child(format!("−{removed}"))),
+            });
         div()
             .flex()
             .flex_col()
-            .gap(px(4.))
+            .gap(px(3.))
             .child(line)
             .when_some(result.filter(|_| open), |d, (error, text)| {
+                d.child(self.detail(call, *error, text, t, cx))
+            })
+            .into_any_element()
+    }
+
+    /// A file a call read or edited, as a quiet chip with its type's icon:
+    /// a click shows it in Files.
+    fn chip(
+        &self,
+        call: &str,
+        i: usize,
+        file: &str,
+        t: &Theme,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let path = file.to_string();
+        let name = file.rsplit('/').next().unwrap_or(file).to_string();
+        let tip = format!("Show {file} in Files");
+        div()
+            .id(SharedString::from(format!("file-{call}-{i}")))
+            .flex()
+            .items_center()
+            .gap(px(4.))
+            .min_w_0()
+            .px(px(4.))
+            .rounded(px(3.))
+            .bg(t.text.opacity(0.06))
+            .font_family(crate::theme::mono())
+            .text_size(px(11.5))
+            .text_color(t.text)
+            .hover(|s| s.bg(t.hover).text_color(t.bright))
+            .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
+            .child(file_icon::view(file, px(12.), t.faint))
+            .child(Clipped::new(name).text())
+            .on_click(cx.listener(move |_, _, _, cx| {
+                cx.stop_propagation();
+                cx.emit(WaxwingEvent::ShowFile(path.clone()))
+            }))
+            .into_any_element()
+    }
+
+    /// What an opened call gave back, readably: a read's first lines, a
+    /// search's matches, an edit's change, a command and its output with the
+    /// terminal it ran in.
+    fn detail(
+        &self,
+        call: &Call,
+        error: bool,
+        text: &str,
+        t: &Theme,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        use waxwing_tools::{EDIT, READ, SEARCH, SHELL};
+        let (label, body) = match call.name {
+            SHELL => ("Output", tail(text, 40)),
+            _ if error => ("What went wrong", head(text, 20)),
+            READ => ("The file", head(&without_headers(text), 12)),
+            SEARCH => ("Matches", head(text, 20)),
+            EDIT => ("The change", head(text, 40)),
+            _ => ("What came back", head(text, 20)),
+        };
+        let edit = call.name == EDIT;
+        let lines = body.lines().map(|line| {
+            let color = match line.as_bytes() {
+                _ if error && call.name != SHELL => t.error,
+                [b'+', rest @ ..] if edit && !rest.starts_with(b"++") => t.added,
+                [b'-', rest @ ..] if edit && !rest.starts_with(b"--") => t.deleted,
+                _ if line.starts_with("… ") => t.faint,
+                _ => t.text,
+            };
+            div().text_color(color).child(line.to_string())
+        });
+        let strip = |d: Div| d.px(px(8.)).py(px(3.)).bg(t.chrome).text_color(t.faint);
+        let terminal = self.terminal_of(call.id, call.name, true);
+        div()
+            .ml(px(20.))
+            .flex()
+            .flex_col()
+            .rounded(px(6.))
+            .border_1()
+            .border_color(t.border)
+            .overflow_hidden()
+            .text_size(px(11.5))
+            .when(call.name == SHELL, |d| {
                 d.child(
                     div()
-                        .ml(px(14.))
                         .px(px(8.))
-                        .py(px(6.))
-                        .rounded(px(4.))
-                        .bg(t.chrome)
-                        .text_size(px(12.))
-                        .font_family("monospace")
-                        .text_color(if *error { t.error } else { t.muted })
-                        .child(tail(text, 40)),
+                        .py(px(5.))
+                        .border_b_1()
+                        .border_color(t.border)
+                        .font_family(crate::theme::mono())
+                        .text_color(t.text)
+                        .child(format!("$ {}", call.summary)),
+                )
+            })
+            .child(
+                strip(div())
+                    .border_b_1()
+                    .border_color(t.border)
+                    .child(label),
+            )
+            .child(
+                div()
+                    .px(px(8.))
+                    .py(px(6.))
+                    .font_family(crate::theme::mono())
+                    .children(lines),
+            )
+            .when_some(terminal, |d, terminal| {
+                d.child(
+                    strip(div())
+                        .id(SharedString::from(format!("terminal-{}", call.id)))
+                        .border_t_1()
+                        .border_color(t.border)
+                        .text_color(t.accent)
+                        .cursor_pointer()
+                        .hover(|s| s.underline())
+                        .child("terminal ↗")
+                        .on_click(cx.listener(move |_, _, _, cx| {
+                            cx.emit(WaxwingEvent::ShowCommand(terminal.clone()))
+                        })),
                 )
             })
             .into_any_element()
@@ -703,6 +924,53 @@ impl WaxwingView {
                             this.to_host(input, cx)
                         },
                     )),
+                )
+            })
+            .into_any_element()
+    }
+
+    /// The button back to the transcript's end, while it's scrolled up from
+    /// there, with a dot once something has come in below.
+    fn to_end(&self, unseen: bool, t: &Theme, cx: &mut Context<Self>) -> AnyElement {
+        div()
+            .id("waxwing-to-end")
+            .absolute()
+            .right(px(22.))
+            .bottom(px(10.))
+            .size(px(28.))
+            .rounded_full()
+            .flex()
+            .items_center()
+            .justify_center()
+            .bg(t.raised)
+            .border_1()
+            .border_color(t.border)
+            .text_color(t.text)
+            .cursor_pointer()
+            .hover(|s| s.bg(t.hover).text_color(t.bright))
+            .tooltip(|window, cx| Tooltip::new("Scroll to the end").build(window, cx))
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.scroll.scroll_to_bottom();
+                this.unseen = false;
+                cx.notify();
+            }))
+            .child(
+                gpui::svg()
+                    .path("icons/arrow-down.svg")
+                    .size(px(14.))
+                    .text_color(t.text),
+            )
+            .when(unseen, |d| {
+                d.child(
+                    div()
+                        .absolute()
+                        .top(px(-2.))
+                        .right(px(-2.))
+                        .size(px(9.))
+                        .rounded_full()
+                        .bg(t.accent)
+                        .border_2()
+                        .border_color(t.bg),
                 )
             })
             .into_any_element()
@@ -820,14 +1088,20 @@ impl Render for WaxwingView {
         let t = Theme::get(cx);
         let results = self.transcript.results();
         let mut rows: Vec<AnyElement> = Vec::new();
-        for shown in self.transcript.shown() {
-            match shown {
-                Shown::Entry(entry) => {
-                    if let Some(row) = self.entry(entry, &results, &t, cx) {
+        for piece in pieces(&self.transcript) {
+            match piece {
+                Piece::Prompt(entry) => {
+                    if let Some(row) = self.entry(entry, &t, cx) {
                         rows.push(row);
                     }
                 }
-                Shown::Sent(text) => rows.push(
+                Piece::Block(entry, i, block) => {
+                    if let Some(row) = self.block(entry, i, block, &t, cx) {
+                        rows.push(row);
+                    }
+                }
+                Piece::Calls(calls) => rows.push(self.calls(&calls, &results, &t, cx)),
+                Piece::Sent(text) => rows.push(
                     user_box(&t)
                         .opacity(0.6)
                         .child(text.to_string())
@@ -852,6 +1126,11 @@ impl Render for WaxwingView {
         }
         let empty = rows.is_empty();
         let foot = self.foot(&t, window, cx);
+        let at_end = self.at_end();
+        if at_end {
+            self.unseen = false;
+        }
+        let unseen = self.unseen;
         div()
             .track_focus(&self.focus)
             .key_context("Waxwing")
@@ -878,7 +1157,10 @@ impl Render for WaxwingView {
                                     .flex()
                                     .flex_col()
                                     .gap(px(10.))
-                                    .px(px(10.))
+                                    // The scrollbar is drawn over the text's
+                                    // right edge: room for it, and 4px more.
+                                    .pl(px(10.))
+                                    .pr(px(20.))
                                     .py(px(8.))
                                     .when(empty, |d| {
                                         d.child(
@@ -890,6 +1172,7 @@ impl Render for WaxwingView {
                                     .children(rows),
                             ),
                     )
+                    .when(!at_end, |d| d.child(self.to_end(unseen, &t, cx)))
                     .child(Scrollbar::vertical(&self.scroll).id("waxwing-scrollbar")),
             )
             .child(foot)
@@ -945,6 +1228,180 @@ fn verb(name: &str) -> &'static str {
     }
 }
 
+/// What a tool did, on its line.
+fn done_verb(name: &str) -> &'static str {
+    match name {
+        waxwing_tools::READ => "Read",
+        waxwing_tools::SEARCH => "Searched for",
+        waxwing_tools::EDIT => "Edited",
+        waxwing_tools::SHELL => "Ran",
+        waxwing_tools::TODO => "Planned",
+        _ => "Used a tool",
+    }
+}
+
+fn tool_icon(name: &str) -> &'static str {
+    match name {
+        waxwing_tools::READ => "icons/book-open.svg",
+        waxwing_tools::SEARCH => "icons/search.svg",
+        waxwing_tools::EDIT => "icons/pencil.svg",
+        waxwing_tools::SHELL => "icons/square-terminal.svg",
+        waxwing_tools::TODO => "icons/list-todo.svg",
+        _ => "icons/wrench.svg",
+    }
+}
+
+/// What tool calls in a row did, in the order they first did each:
+/// "Read 3 files, searched 1 time".
+fn group_summary(calls: &[Call]) -> String {
+    let mut kinds: Vec<(&str, usize, HashSet<&str>)> = Vec::new();
+    for call in calls {
+        let kind = match kinds.iter_mut().find(|(k, ..)| *k == call.name) {
+            Some(kind) => kind,
+            None => {
+                kinds.push((call.name, 0, HashSet::new()));
+                kinds.last_mut().expect("just pushed")
+            }
+        };
+        kind.1 += 1;
+        kind.2.extend(call.files.iter().map(String::as_str));
+    }
+    let count = |n: usize, one: &str, many: &str| match n {
+        1 => format!("1 {one}"),
+        n => format!("{n} {many}"),
+    };
+    let parts: Vec<String> = (kinds.iter())
+        .map(|(name, calls, files)| {
+            // A read or an edit without a file named counts as one.
+            let files = if files.is_empty() {
+                *calls
+            } else {
+                files.len()
+            };
+            match *name {
+                waxwing_tools::READ => format!("read {}", count(files, "file", "files")),
+                waxwing_tools::EDIT => format!("edited {}", count(files, "file", "files")),
+                waxwing_tools::SEARCH => format!("searched {}", count(*calls, "time", "times")),
+                waxwing_tools::SHELL => format!("ran {}", count(*calls, "command", "commands")),
+                waxwing_tools::TODO => "updated the plan".to_string(),
+                _ => format!("used {}", count(*calls, "tool", "tools")),
+            }
+        })
+        .collect();
+    let text = parts.join(", ");
+    let mut chars = text.chars();
+    match chars.next() {
+        Some(first) => first.to_uppercase().chain(chars).collect(),
+        None => text,
+    }
+}
+
+/// What came of a call, on the right of its line.
+#[derive(Debug, PartialEq)]
+enum Outcome {
+    Running,
+    /// Said in a word or two, and whether it went wrong.
+    Said(String, bool),
+    /// An edit's lines added and taken out.
+    Changed(usize, usize),
+}
+
+fn outcome(name: &str, result: Option<&(bool, &str)>) -> Outcome {
+    let Some((error, text)) = result else {
+        return Outcome::Running;
+    };
+    let said = |text: String| Outcome::Said(text, *error);
+    match name {
+        waxwing_tools::SHELL if *error => {
+            let last = text.lines().last().unwrap_or_default();
+            match last.strip_prefix("[exit status ") {
+                Some(code) => said(format!("exit {}", code.trim_end_matches(']'))),
+                None if last == "[ended by a signal]" => said("stopped".into()),
+                None => said("failed".into()),
+            }
+        }
+        _ if *error => said("failed".into()),
+        waxwing_tools::READ => {
+            let headers: Vec<&str> = (text.lines())
+                .filter(|l| l.starts_with("== ") && l.ends_with(" =="))
+                .collect();
+            match headers.as_slice() {
+                [one] => one
+                    .rsplit_once(" (")
+                    .and_then(|(_, n)| n.strip_suffix(" lines) =="))
+                    .map_or_else(|| said(String::new()), |n| said(format!("{n} lines"))),
+                [] => said(String::new()),
+                many => said(format!("{} files", many.len())),
+            }
+        }
+        waxwing_tools::SEARCH if text.starts_with("No matches") => said("no matches".into()),
+        waxwing_tools::SEARCH => {
+            let n = (text.lines())
+                .filter(|l| !l.trim().is_empty() && !l.starts_with('['))
+                .count();
+            said(match n {
+                1 => "1 match".into(),
+                n => format!("{n} matches"),
+            })
+        }
+        waxwing_tools::EDIT => {
+            let (mut added, mut removed) = (0, 0);
+            for line in text.lines() {
+                match line.as_bytes() {
+                    [b'+', b'+', b'+', ..] | [b'-', b'-', b'-', ..] => {}
+                    [b'+', ..] => added += 1,
+                    [b'-', ..] => removed += 1,
+                    _ => {}
+                }
+            }
+            Outcome::Changed(added, removed)
+        }
+        _ => said(String::new()),
+    }
+}
+
+/// A line that folds open: the whole width, lit on hover, its fold mark
+/// shown on hover and while it's open.
+fn fold_line(group: SharedString, t: &Theme) -> Stateful<Div> {
+    div()
+        .id(group.clone())
+        .group(group)
+        .flex()
+        .items_center()
+        .gap(px(6.))
+        .min_w_0()
+        .px(px(4.))
+        .mx(px(-4.))
+        .py(px(1.))
+        .rounded(px(4.))
+        .text_size(px(12.5))
+        .text_color(t.muted)
+        .cursor_pointer()
+        .hover(|s| s.bg(t.hover))
+}
+
+/// A line's fold mark: ▸ on hover, ▾ while it's open.
+fn chevron(group: &SharedString, open: bool, t: &Theme) -> Div {
+    let path = match open {
+        true => "icons/chevron-down.svg",
+        false => "icons/chevron-right.svg",
+    };
+    div()
+        .flex_none()
+        .when(!open, |d| {
+            d.opacity(0.).group_hover(group.clone(), |s| s.opacity(1.))
+        })
+        .child(gpui::svg().path(path).size(px(12.)).text_color(t.muted))
+}
+
+fn line_icon(path: &'static str, t: &Theme) -> gpui::Svg {
+    gpui::svg()
+        .path(path)
+        .size(px(14.))
+        .flex_none()
+        .text_color(t.faint)
+}
+
 /// The tools' names, as `waxwing` gives them.
 mod waxwing_tools {
     pub const READ: &str = "read";
@@ -963,6 +1420,33 @@ fn safe_call(call: &str) -> String {
 
 fn first_line(text: &str) -> &str {
     text.lines().next().unwrap_or_default()
+}
+
+/// The first `lines` lines of a tool's result, with how many were left out.
+fn head(text: &str, lines: usize) -> String {
+    let all: Vec<&str> = text.trim_end().lines().collect();
+    match all.len() > lines {
+        true => format!(
+            "{}\n… {} lines more",
+            all[..lines].join("\n"),
+            all.len() - lines
+        ),
+        false => all.join("\n"),
+    }
+}
+
+/// A read's result without its files' headers, when it read one file.
+fn without_headers(text: &str) -> String {
+    let headers = (text.lines())
+        .filter(|l| l.starts_with("== ") && l.ends_with(" =="))
+        .count();
+    match headers {
+        1 => (text.lines())
+            .filter(|l| !(l.starts_with("== ") && l.ends_with(" ==")))
+            .collect::<Vec<_>>()
+            .join("\n"),
+        _ => text.to_string(),
+    }
 }
 
 /// The last `lines` lines of a tool's result, with how many were left out.
@@ -1223,6 +1707,132 @@ mod tests {
         let shown = tail(&long, 40);
         assert!(shown.starts_with("… 10 lines before\n11\n"));
         assert_eq!(tail("a\nb", 40), "a\nb");
+    }
+
+    fn agent(id: &str, blocks: Vec<Block>) -> Entry {
+        Entry {
+            id: id.into(),
+            role: Role::Agent,
+            at: 0,
+            blocks,
+            steer: false,
+        }
+    }
+
+    fn call(id: &str, name: &str, file: &str) -> Block {
+        Block::ToolCall {
+            id: id.into(),
+            name: name.into(),
+            input: json!({}),
+            summary: file.into(),
+            files: vec![file.into()],
+        }
+    }
+
+    fn answer(id: &str, call: &str) -> Entry {
+        let blocks = vec![Block::ToolResult {
+            id: call.into(),
+            error: false,
+            text: "ok".into(),
+        }];
+        Entry {
+            role: Role::User,
+            ..agent(id, blocks)
+        }
+    }
+
+    #[test]
+    fn calls_in_a_row_are_one_group_over_the_agent_s_messages() {
+        let mut t = Transcript::default();
+        let say = |text: &str| Block::Text { text: text.into() };
+        t.apply(opened(
+            vec![
+                text("u1", Role::User, "fix it"),
+                agent("a1", vec![say("Looking."), call("c1", "read", "a.py")]),
+                answer("u2", "c1"),
+                agent(
+                    "a2",
+                    vec![call("c2", "read", "b.py"), call("c3", "search", "x")],
+                ),
+                answer("u3", "c2"),
+                agent(
+                    "a3",
+                    vec![
+                        Block::Thinking { text: " ".into() },
+                        call("c4", "edit", "a.py"),
+                    ],
+                ),
+                answer("u4", "c4"),
+                agent("a4", vec![say("Done."), call("c5", "shell", "pytest")]),
+            ],
+            State::Running,
+        ));
+        let shape: Vec<String> = (pieces(&t).iter())
+            .map(|p| match p {
+                Piece::Prompt(e) => format!("prompt {}", e.id),
+                Piece::Sent(text) => format!("sent {text}"),
+                Piece::Block(e, i, _) => format!("block {}-{i}", e.id),
+                Piece::Calls(calls) => {
+                    let ids: Vec<&str> = calls.iter().map(|c| c.id).collect();
+                    format!("calls {}", ids.join(" "))
+                }
+            })
+            .collect();
+        assert_eq!(
+            shape,
+            [
+                "prompt u1",
+                "block a1-0",
+                "calls c1 c2 c3 c4",
+                "block a4-0",
+                "calls c5"
+            ]
+        );
+        let Piece::Calls(calls) = &pieces(&t)[2] else {
+            panic!("not calls");
+        };
+        assert_eq!(
+            group_summary(calls),
+            "Read 2 files, searched 1 time, edited 1 file"
+        );
+    }
+
+    #[test]
+    fn a_call_s_line_says_what_came_of_it() {
+        let said = |text: &str, bad| Outcome::Said(text.into(), bad);
+        assert_eq!(outcome("shell", None), Outcome::Running);
+        let failed = (true, "E   assert -5 == 0\n[exit status 1]");
+        assert_eq!(outcome("shell", Some(&failed)), said("exit 1", true));
+        assert_eq!(
+            outcome("shell", Some(&(false, "ok\n[exit status 0]"))),
+            said("", false)
+        );
+        let read = (false, "== shop/cart.py (80 lines) ==\n   1  import x\n");
+        assert_eq!(outcome("read", Some(&read)), said("80 lines", false));
+        let two = (false, "== a (1 lines) ==\nx\n\n== b (2 lines) ==\ny\n");
+        assert_eq!(outcome("read", Some(&two)), said("2 files", false));
+        let found = (false, "a.py:1:x\nb.py:4:x\n");
+        assert_eq!(outcome("search", Some(&found)), said("2 matches", false));
+        let none = (false, "No matches for x. ");
+        assert_eq!(outcome("search", Some(&none)), said("no matches", false));
+        let diff = "Written.\n\n--- a/x\n+++ b/x\n@@ -1 +1,2 @@\n-a\n+b\n+c\n";
+        assert_eq!(
+            outcome("edit", Some(&(false, diff))),
+            Outcome::Changed(2, 1)
+        );
+        assert_eq!(
+            outcome("edit", Some(&(true, "Nothing was written."))),
+            said("failed", true)
+        );
+    }
+
+    #[test]
+    fn an_opened_call_shows_its_start_and_how_much_more() {
+        let long: String = (1..=30).map(|n| format!("{n}\n")).collect();
+        assert!(head(&long, 12).ends_with("12\n… 18 lines more"));
+        assert_eq!(head("a\nb\n", 12), "a\nb");
+        let read = "== a.py (2 lines) ==\n1 x\n2 y\n";
+        assert_eq!(without_headers(read), "1 x\n2 y");
     }
 
     #[test]
