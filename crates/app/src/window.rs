@@ -134,6 +134,8 @@ pub struct Root {
     /// The cookie handoff, an advanced setting; the pages read it as
     /// `handoff::Enabled`.
     cookie_handoff: bool,
+    /// Advanced's "Tool calls as sent", for Waxwing: `waxwing::Raw`.
+    waxwing_raw: bool,
     /// The sites a 404 offers no handoff on; the pages read it as
     /// `handoff::Quiet`.
     handoff_quiet: std::collections::BTreeSet<String>,
@@ -432,6 +434,7 @@ impl Root {
         })
         .detach();
         cx.set_global(crate::handoff::Enabled(state.cookie_handoff));
+        cx.set_global(crate::waxwing::Raw(state.waxwing_raw));
         cx.set_global(crate::handoff::Quiet(state.handoff_quiet.clone()));
         cx.set_global(crate::handoff::Starts(state.handoff_starts.clone()));
         let handoff_fields = (
@@ -469,6 +472,7 @@ impl Root {
             agent_runs: state.agent_runs,
             sounds: state.sounds,
             cookie_handoff: state.cookie_handoff,
+            waxwing_raw: state.waxwing_raw,
             handoff_quiet: state.handoff_quiet,
             handoff_starts: state.handoff_starts,
             handoff_fields,
@@ -771,6 +775,7 @@ impl Root {
             agent_runs: self.agent_runs,
             sounds: self.sounds,
             cookie_handoff: self.cookie_handoff,
+            waxwing_raw: self.waxwing_raw,
             handoff_quiet: self.handoff_quiet.clone(),
             handoff_starts: self.handoff_starts.clone(),
             theme: self.theme_pair,

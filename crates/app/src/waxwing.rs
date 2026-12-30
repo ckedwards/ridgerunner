@@ -10,6 +10,7 @@
 //! is the one way a message reaches the agent; and [`WaxwingEvent`] is how
 //! the view asks the window for anything outside it.
 
+use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 
 use gpui::{
@@ -221,6 +222,8 @@ enum Shown<'a> {
 struct Call<'a> {
     id: &'a str,
     name: &'a str,
+    /// What the model sent, as it sent it.
+    input: &'a serde_json::Value,
     summary: &'a str,
     files: &'a [String],
 }
@@ -266,12 +269,13 @@ fn pieces(transcript: &Transcript) -> Vec<Piece<'_>> {
                         Block::ToolCall {
                             id,
                             name,
+                            input,
                             summary,
                             files,
-                            ..
                         } => calls.push(Call {
                             id,
                             name,
+                            input,
                             summary,
                             files,
                         }),
@@ -317,6 +321,15 @@ fn add_delta(blocks: &mut Vec<Block>, delta: Delta) {
     }
 }
 
+/// Advanced's "Tool calls as sent": an opened call shows the input the
+/// model sent and the answer it got, whole and as they are.
+pub struct Raw(pub bool);
+
+impl gpui::Global for Raw {}
+
+/// The tallest an opened call's box gets before it scrolls.
+const BOX_HEIGHT: f32 = 280.;
+
 /// What the view asks of the window.
 pub enum WaxwingEvent {
     /// Shows a file of the worktree, by its path there.
@@ -353,6 +366,8 @@ pub struct WaxwingView {
     /// Something came in below while the transcript was scrolled up from
     /// its end: the button back down has a dot.
     unseen: bool,
+    /// Where each opened box is scrolled to, by its key.
+    scrolls: RefCell<HashMap<String, ScrollHandle>>,
 }
 
 impl WaxwingView {
@@ -367,9 +382,11 @@ impl WaxwingView {
             opened: HashSet::new(),
             waiting: Vec::new(),
             input: None,
-            subscriptions: Vec::new(),
+            // Advanced's "Tool calls as sent" turned on or off.
+            subscriptions: vec![cx.observe_global::<Raw>(|_, cx| cx.notify())],
             scroll: ScrollHandle::new(),
             unseen: false,
+            scrolls: RefCell::default(),
         }
     }
 
@@ -694,6 +711,7 @@ impl WaxwingView {
             name,
             summary,
             files,
+            ..
         } = *call;
         let open = self.opened.contains(id) && result.is_some();
         let key = id.to_string();
@@ -763,6 +781,9 @@ impl WaxwingView {
             .child(line)
             .when_some(result.filter(|_| open), |d, (error, text)| {
                 d.child(match call.name {
+                    _ if cx.try_global::<Raw>().is_some_and(|r| r.0) => {
+                        self.raw_detail(call, *error, text, t)
+                    }
                     waxwing_tools::READ if !*error => self.read_detail(call, text, t, cx),
                     _ => self.detail(call, *error, text, t, cx),
                 })
@@ -834,24 +855,29 @@ impl WaxwingView {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         use waxwing_tools::{EDIT, SEARCH, SHELL};
-        let (label, body) = match call.name {
-            SHELL => ("Output", tail(text, 40)),
-            _ if error => ("What went wrong", head(text, 20)),
-            SEARCH => ("Matches", head(text, 20)),
-            EDIT => ("The change", head(text, 40)),
-            _ => ("What came back", head(text, 20)),
+        let label = match call.name {
+            SHELL => "Output",
+            _ if error => "What went wrong",
+            SEARCH => "Matches",
+            EDIT => "The change",
+            _ => "What came back",
         };
         let edit = call.name == EDIT;
-        let lines = body.lines().map(|line| {
+        let lines = text.trim_end().lines().map(|line| {
             let color = match line.as_bytes() {
                 _ if error && call.name != SHELL => t.error,
                 [b'+', rest @ ..] if edit && !rest.starts_with(b"++") => t.added,
                 [b'-', rest @ ..] if edit && !rest.starts_with(b"--") => t.deleted,
-                _ if line.starts_with("… ") => t.faint,
                 _ => t.text,
             };
-            div().text_color(color).child(line.to_string())
+            div().text_color(color).child(line.replace('\t', "    "))
         });
+        // A command's output is read from its end, where it says how it went.
+        let lines = self.scroll_box(
+            &format!("detail-{}", call.id),
+            call.name == SHELL,
+            div().flex().flex_col().children(lines),
+        );
         let strip = |d: Div| d.px(px(8.)).py(px(3.)).bg(t.chrome).text_color(t.faint);
         let terminal = self.terminal_of(call.id, call.name, true);
         div()
@@ -881,13 +907,7 @@ impl WaxwingView {
                     .border_color(t.border)
                     .child(label),
             )
-            .child(
-                div()
-                    .px(px(8.))
-                    .py(px(6.))
-                    .font_family(crate::theme::mono())
-                    .children(lines),
-            )
+            .child(div().font_family(crate::theme::mono()).child(lines))
             .when_some(terminal, |d, terminal| {
                 d.child(
                     strip(div())
@@ -906,9 +926,9 @@ impl WaxwingView {
             .into_any_element()
     }
 
-    /// What an opened read gave back: each file or folder under a header
-    /// that shows it, its first lines numbered in a gutter, cut where the
-    /// box ends rather than wrapped.
+    /// What an opened read gave back. One file shows at once; of several,
+    /// each starts as its header, and a click on it opens it. A file's
+    /// lines are numbered in a gutter, whole, in a box that scrolls.
     fn read_detail(
         &self,
         call: &Call,
@@ -917,7 +937,7 @@ impl WaxwingView {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let parts = read_parts(text);
-        let most = if parts.len() > 1 { 4 } else { 12 };
+        let one = parts.len() == 1;
         let mut box_ = div()
             .ml(px(20.))
             .flex()
@@ -929,100 +949,209 @@ impl WaxwingView {
             .text_size(px(11.5))
             .font_family(crate::theme::mono());
         for (i, part) in parts.iter().enumerate() {
-            let path = part.path.to_string();
+            let key = format!("{}/{i}", call.id);
+            let open = one || self.opened.contains(&key);
+            box_ = box_.child(self.read_header(call, i, part, open, !one, t, cx));
+            if !open || part.body.is_empty() {
+                continue;
+            }
             let folder = part.folder;
-            let tip = format!("Show {path} in Files");
-            let (icon, name) = match folder {
-                true => (
-                    line_icon("icons/folder-open.svg", t)
-                        .size(px(12.))
-                        .text_color(t.folder)
-                        .into_any_element(),
-                    format!("{}/", path.trim_end_matches('/')),
-                ),
-                false => (file_icon::view(&path, px(12.), t.faint), path.clone()),
-            };
+            let rows = part.body.iter().map(|(number, line)| {
+                let note = number.is_none() && !folder;
+                div()
+                    .flex()
+                    .gap(px(10.))
+                    .when(!folder, |d| {
+                        d.child(
+                            div()
+                                .w(px(26.))
+                                .flex_none()
+                                .flex()
+                                .justify_end()
+                                .text_color(t.faint)
+                                .child(number.map(|n| n.to_string()).unwrap_or_default()),
+                        )
+                    })
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .text_color(if note { t.faint } else { t.text })
+                            .child(line.replace('\t', "    ")),
+                    )
+            });
             box_ = box_.child(
                 div()
-                    .id(SharedString::from(format!("read-{}-{i}", call.id)))
-                    .flex()
-                    .items_center()
-                    .gap(px(6.))
-                    .px(px(8.))
-                    .py(px(3.))
-                    .bg(t.chrome)
-                    .text_color(t.text)
-                    .when(i > 0, |d| d.border_t_1())
-                    .border_b_1()
+                    .when(i + 1 < parts.len(), |d| d.border_b_1())
                     .border_color(t.border)
-                    .cursor_pointer()
-                    .hover(|s| s.text_color(t.bright))
-                    .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
-                    .child(icon)
-                    .child(Clipped::new(name).text().flex_1().min_w_0())
-                    .when_some(part.lines, |d, n| {
-                        d.child(div().flex_none().text_color(t.faint).child(match n {
-                            1 => "1 line".to_string(),
-                            n => format!("{n} lines"),
-                        }))
-                    })
-                    .on_click(cx.listener(move |_, _, _, cx| {
-                        cx.emit(match folder {
-                            true => WaxwingEvent::ShowFolder(path.clone()),
-                            false => WaxwingEvent::ShowFile(path.clone()),
-                        })
-                    })),
+                    .child(self.scroll_box(
+                        &format!("read-{key}"),
+                        false,
+                        div().flex().flex_col().children(rows),
+                    )),
             );
-            let shown = part.body.len().min(most);
-            let mut rows = div().px(px(8.)).py(px(4.)).flex().flex_col();
-            for (j, (number, line)) in part.body[..shown].iter().enumerate() {
-                let line = line.replace('\t', "    ");
-                let note = number.is_none() && !folder;
-                rows = rows.child(
-                    div()
-                        .flex()
-                        .gap(px(10.))
-                        .when(!folder, |d| {
-                            d.child(
-                                div()
-                                    .w(px(26.))
-                                    .flex_none()
-                                    .flex()
-                                    .justify_end()
-                                    .text_color(t.faint)
-                                    .child(number.map(|n| n.to_string()).unwrap_or_default()),
-                            )
-                        })
-                        .child(
-                            Clipped::new(line)
-                                .el(SharedString::from(format!("read-{}-{i}-{j}", call.id)))
-                                .flex_1()
-                                .min_w_0()
-                                .text_color(if note { t.faint } else { t.text }),
-                        ),
-                );
-            }
-            // A file's length is its header's: the tool sends only its start.
-            let more = match part.lines {
-                Some(lines) => lines.saturating_sub(shown),
-                None => part.body.len() - shown,
-            };
-            if more > 0 {
-                rows = rows.child(
-                    div()
-                        .when(!folder, |d| d.pl(px(36.)))
-                        .text_color(t.faint)
-                        .child(match folder {
-                            true => format!("… {more} more"),
-                            false => format!("… {more} lines more"),
-                        }),
-                );
-            }
-            if shown > 0 {
-                box_ = box_.child(rows);
-            }
         }
         box_.into_any_element()
+    }
+
+    /// A file's or folder's header in an opened read: its icon and path,
+    /// which show it in Files, and its length; of several, a click on the
+    /// rest opens or closes it.
+    #[allow(clippy::too_many_arguments)]
+    fn read_header(
+        &self,
+        call: &Call,
+        i: usize,
+        part: &ReadPart,
+        open: bool,
+        folds: bool,
+        t: &Theme,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let path = part.path.to_string();
+        let folder = part.folder;
+        let tip = format!("Show {path} in Files");
+        let (icon, name) = match folder {
+            true => (
+                line_icon("icons/folder-open.svg", t)
+                    .size(px(12.))
+                    .text_color(t.folder)
+                    .into_any_element(),
+                format!("{}/", path.trim_end_matches('/')),
+            ),
+            false => (file_icon::view(&path, px(12.), t.faint), path.clone()),
+        };
+        let group = SharedString::from(format!("read-{}-{i}", call.id));
+        let key = format!("{}/{i}", call.id);
+        let link = div()
+            .id(SharedString::from(format!("read-{}-{i}-link", call.id)))
+            .flex()
+            .items_center()
+            .gap(px(6.))
+            .min_w_0()
+            .text_color(t.text)
+            .cursor_pointer()
+            .hover(|s| s.text_color(t.bright).underline())
+            .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
+            .child(icon)
+            .child(Clipped::new(name).text().min_w_0())
+            .on_click(cx.listener(move |_, _, _, cx| {
+                cx.stop_propagation();
+                cx.emit(match folder {
+                    true => WaxwingEvent::ShowFolder(path.clone()),
+                    false => WaxwingEvent::ShowFile(path.clone()),
+                })
+            }));
+        let length = part.lines.map(|n| match n {
+            1 => "1 line".to_string(),
+            n => format!("{n} lines"),
+        });
+        div()
+            .id(group.clone())
+            .group(group.clone())
+            .flex()
+            .items_center()
+            .gap(px(6.))
+            .px(px(8.))
+            .py(px(3.))
+            .bg(t.chrome)
+            .when(i > 0, |d| d.border_t_1())
+            .when(open, |d| d.border_b_1())
+            .border_color(t.border)
+            .when(folds, |d| {
+                d.cursor_pointer()
+                    .hover(|s| s.bg(t.hover))
+                    .on_click(cx.listener(move |this, _, _, cx| this.toggle(&key, cx)))
+            })
+            .child(link)
+            .when(folds, |d| d.child(chevron(&group, open, t)))
+            .child(div().flex_1())
+            .when_some(length, |d, length| {
+                d.child(div().flex_none().text_color(t.faint).child(length))
+            })
+            .into_any_element()
+    }
+
+    /// An opened call as it went: the input the model sent and the answer
+    /// it got, whole, each in a box that scrolls.
+    fn raw_detail(&self, call: &Call, error: bool, text: &str, t: &Theme) -> AnyElement {
+        let input = serde_json::to_string_pretty(call.input).unwrap_or_default();
+        let section =
+            |label: &'static str, key: String, body: &str, color: gpui::Hsla| {
+                div()
+                    .flex()
+                    .flex_col()
+                    .child(
+                        div()
+                            .px(px(8.))
+                            .py(px(3.))
+                            .bg(t.chrome)
+                            .border_b_1()
+                            .border_color(t.border)
+                            .text_color(t.faint)
+                            .child(label),
+                    )
+                    .child(
+                        self.scroll_box(
+                            &key,
+                            false,
+                            div().flex().flex_col().text_color(color).children(
+                                body.lines().map(|l| div().child(l.replace('\t', "    "))),
+                            ),
+                        ),
+                    )
+            };
+        div()
+            .ml(px(20.))
+            .flex()
+            .flex_col()
+            .rounded(px(6.))
+            .border_1()
+            .border_color(t.border)
+            .overflow_hidden()
+            .text_size(px(11.5))
+            .font_family(crate::theme::mono())
+            .child(section(
+                "Input",
+                format!("raw-in-{}", call.id),
+                &input,
+                t.text,
+            ))
+            .child(div().border_t_1().border_color(t.border).child(section(
+                if error { "Output, an error" } else { "Output" },
+                format!("raw-out-{}", call.id),
+                text,
+                if error { t.error } else { t.text },
+            )))
+            .into_any_element()
+    }
+
+    /// `content` in a box that grows to `BOX_HEIGHT` and then scrolls, with
+    /// a scrollbar; it starts at its end if `bottom`. Where it's scrolled
+    /// to is kept, by `key`, while the view is.
+    fn scroll_box(&self, key: &str, bottom: bool, content: Div) -> Div {
+        let handle = (self.scrolls.borrow_mut())
+            .entry(key.to_string())
+            .or_insert_with(|| {
+                let handle = ScrollHandle::new();
+                if bottom {
+                    handle.scroll_to_bottom();
+                }
+                handle
+            })
+            .clone();
+        div()
+            .relative()
+            .child(
+                div()
+                    .id(SharedString::from(format!("box-{key}")))
+                    .max_h(px(BOX_HEIGHT))
+                    .overflow_y_scroll()
+                    .track_scroll(&handle)
+                    // Clear of the scrollbar drawn over the right edge.
+                    .child(content.pl(px(8.)).pr(px(18.)).py(px(6.))),
+            )
+            .child(Scrollbar::vertical(&handle).id(SharedString::from(format!("bar-{key}"))))
     }
 
     /// The terminal command `call` ran in: as `ridged` said, or for one run
@@ -1717,32 +1846,6 @@ fn first_line(text: &str) -> &str {
     text.lines().next().unwrap_or_default()
 }
 
-/// The first `lines` lines of a tool's result, with how many were left out.
-fn head(text: &str, lines: usize) -> String {
-    let all: Vec<&str> = text.trim_end().lines().collect();
-    match all.len() > lines {
-        true => format!(
-            "{}\n… {} lines more",
-            all[..lines].join("\n"),
-            all.len() - lines
-        ),
-        false => all.join("\n"),
-    }
-}
-
-/// The last `lines` lines of a tool's result, with how many were left out.
-fn tail(text: &str, lines: usize) -> String {
-    let all: Vec<&str> = text.lines().collect();
-    match all.len() > lines {
-        true => format!(
-            "… {} lines before\n{}",
-            all.len() - lines,
-            all[all.len() - lines..].join("\n")
-        ),
-        false => text.to_string(),
-    }
-}
-
 /// A prompt as markdown, its line breaks kept: a single newline joins two
 /// lines in markdown, but each was typed as a line of its own. A line ends
 /// in two spaces, markdown's line break, but in a code fence, where
@@ -1980,14 +2083,10 @@ mod tests {
     }
 
     #[test]
-    fn counts_and_results_are_short() {
+    fn counts_are_short() {
         assert_eq!(tokens(950), "950");
         assert_eq!(tokens(12_345), "12.3K");
         assert_eq!(tokens(1_250_000), "1.2M");
-        let long: String = (1..=50).map(|n| format!("{n}\n")).collect();
-        let shown = tail(&long, 40);
-        assert!(shown.starts_with("… 10 lines before\n11\n"));
-        assert_eq!(tail("a\nb", 40), "a\nb");
     }
 
     fn agent(id: &str, blocks: Vec<Block>) -> Entry {
@@ -2127,12 +2226,14 @@ mod tests {
             Call {
                 id: "r1",
                 name: "read",
+                input: &serde_json::Value::Null,
                 summary: "",
                 files: &files[..2],
             },
             Call {
                 id: "r2",
                 name: "read",
+                input: &serde_json::Value::Null,
                 summary: "",
                 files: &files[2..],
             },
@@ -2154,13 +2255,6 @@ mod tests {
             outcome("read", Some(&(false, "== src/ ==\na.ts\n"))),
             Outcome::Said("1 folder".into(), false)
         );
-    }
-
-    #[test]
-    fn an_opened_call_shows_its_start_and_how_much_more() {
-        let long: String = (1..=30).map(|n| format!("{n}\n")).collect();
-        assert!(head(&long, 12).ends_with("12\n… 18 lines more"));
-        assert_eq!(head("a\nb\n", 12), "a\nb");
     }
 
     #[test]
