@@ -2663,6 +2663,8 @@ impl Root {
                 None if entry.stopped && p.push.is_none() => {
                     (cmds::Mark::Stopped, "· stopped".into())
                 }
+                // It stopped after the rebase, before the push.
+                None if !p.kept.is_empty() => (cmds::Mark::Done, "· no conflicts".into()),
                 None if p.push.is_none() && !p.synced => (cmds::Mark::Failed, String::new()),
                 None => (cmds::Mark::Done, "· no conflicts".into()),
             };
@@ -2770,7 +2772,8 @@ impl Root {
     ) -> AnyElement {
         let (ws_id, run_id) = (ws.id, run.id);
         let now = cmds::now();
-        let steps = self.sync_steps(entry, p, now, t);
+        // None yet while it looks on the remote, nor when it stopped there.
+        let steps = (p.plain.is_some()).then(|| self.sync_steps(entry, p, now, t));
         let terminal = shown_terminal(run, cx);
         if entry.running && p.agent.is_none() {
             return div()
@@ -2778,7 +2781,7 @@ impl Root {
                 .min_h_0()
                 .flex()
                 .flex_col()
-                .child(steps)
+                .children(steps)
                 .child(div().flex_1().min_h_0().children(terminal))
                 .into_any_element();
         }
@@ -2820,7 +2823,7 @@ impl Root {
             .track_scroll(&run.commands.sync_scroll)
             .flex()
             .flex_col()
-            .child(steps)
+            .children(steps)
             .children(self.sync_card(ws, run, entry, p, t, cx))
             .child(toggle);
         div()
@@ -2835,7 +2838,8 @@ impl Root {
     }
 
     /// How Sync stack ended: synced, with what was resolved and the undo; its agent stopped, with why, what's left and
-    /// Hand to Claude; or failed otherwise.
+    /// Hand to Claude; stopped before it deleted commits that are only on the
+    /// remote, with how to bring them in; or failed otherwise.
     fn sync_card(
         &self,
         ws: &Workspace,
@@ -3041,6 +3045,73 @@ impl Root {
                         })),
                 )
             }
+            Some(sync::KEPT) => {
+                let remote = p.kept_on.as_deref().unwrap_or("origin");
+                let count: usize = p.kept.iter().map(|k| k.commits.len()).sum();
+                let plan = self.last_sync_plan(ws_id, run_id, cx);
+                let (commits, them) = match count {
+                    1 => ("1 commit that's".to_string(), "it"),
+                    n => (format!("{n} commits that are"), "them"),
+                };
+                let branches = p.kept.iter().map(|kept| {
+                    let command = kept.bring_in.clone();
+                    div()
+                        .id(SharedString::from(format!("sync-kept-{}", kept.branch)))
+                        .flex()
+                        .flex_col()
+                        .gap(px(4.))
+                        .child(
+                            div()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .child(kept.branch.clone()),
+                        )
+                        .children(kept.commits.iter().map(|c| div().child(c.clone())))
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(px(6.))
+                                // It wraps, as a long branch's name is in it twice.
+                                .child(copy_chip(command.clone(), t).min_w_0())
+                                .child(button("sync-bring", "Copy", t).flex_none().on_click(
+                                    move |_, _, cx| {
+                                        cx.write_to_clipboard(gpui::ClipboardItem::new_string(
+                                            command.clone(),
+                                        ))
+                                    },
+                                )),
+                        )
+                });
+                let state = match p.plain {
+                    None => "Nothing was changed here.",
+                    Some(_) => "The rebase is done, but not this push.",
+                };
+                Some(
+                    card(t, t.error)
+                        .child(title(
+                            format!("Stopped, to keep {commits} only on {remote}"),
+                            t.error,
+                        ))
+                        .child(div().child(format!(
+                            "The push would delete {them}: {remote} has {them}, and the branch \
+                             here never did. {state}"
+                        )))
+                        .children(branches)
+                        .child(div().child(format!(
+                            "Run the command to bring {them} into the branch, then sync again."
+                        )))
+                        .children(plan.map(|plan| {
+                            div().text_size(px(11.5)).text_color(t.muted).child(code_spans(
+                                &format!(
+                                    "If you don't want {them}, `{}` replaces {them} with what's \
+                                     here.",
+                                    plan.push_command()
+                                ),
+                                t,
+                            ))
+                        })),
+                )
+            }
             code => {
                 let why = match (p.no_conflict, &p.push) {
                     (true, _) => "It stopped with no conflict to resolve: its whole output, \
@@ -3232,7 +3303,7 @@ fn sync_meta(entry: &CommandEntry, p: &sync::Progress, in_stack: bool, now: u64)
             true => format!("{took} · the stack"),
             false => format!("{took} · {}", cmds::clock(entry.ended.unwrap_or(now))),
         },
-        Some(sync::STOPPED) => format!("stopped · {took}"),
+        Some(sync::STOPPED | sync::KEPT) => format!("stopped · {took}"),
         _ => cmds::header_meta(entry, false, None, now),
     }
 }
