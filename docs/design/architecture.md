@@ -70,6 +70,10 @@ One small static binary runs wherever a workspace lives. The app never touches a
     again.
   - **Kept while no app is attached:** the session goes on, and `ridged` keeps its transcript,
     its state and the reply streaming now. An app that attaches gets that, then each change.
+  - **One app at a time** is shown a session. Another that opens it, as a second app on the
+    same state would, takes it, and the first is told the session no longer shows there, so it
+    doesn't wait on a turn whose events go elsewhere; it takes the session back when it's sent
+    something or its run is shown again.
   - **As its host,** `ridged` approves each tool call by policy (all, until review comes), and
     runs each command in a terminal of the run, `<workspace>#<run>/cmd-<call>`, kept as a
     Commands tab's command is, which the app can attach to. The command's output goes back to
