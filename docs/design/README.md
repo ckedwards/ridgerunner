@@ -27,7 +27,8 @@ one window.
   in a view of the run's.
 - **An agent of its own:** Waxwing, Ridgerunner's own agent on the user's Anthropic API key,
   drawn by the app: its transcript in markdown, with its thinking and its tool calls linked to
-  their files, beside Claude Code and GitHub Copilot in their terminals.
+  their files, beside Claude Code and GitHub Copilot in their terminals. Its key, model and
+  effort are set in Settings, the key kept in the system keychain.
 - **Workspaces and runs:** a workspace opens a folder, on this machine or an SSH host, a
   devcontainer or a container; a run is an agent in it, in its checkout or a new worktree.
 - **Picks up where it left off:** a restart reopens the workspaces, their runs and tabs and the agents'

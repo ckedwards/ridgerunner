@@ -217,11 +217,14 @@ Ridgerunner's own agent, on goose's loop library behind an engine of its own, as
   error, a turn that took as many steps as one may, or the key.
 - **The key** is read on the user's machine when a session starts, from where Waxwing's config
   (`~/.config/waxwing/config.toml`, or `$WAXWING_CONFIG`) says: an environment variable, by
-  default `ANTHROPIC_API_KEY`, a command, or the keychain. It's kept in the app's memory only,
-  to start the session again on a new link, and sent in the message that starts it. With none,
-  the view says what's missing and where to set it up. The new-run dialog's and the first
-  launch's note says where the key comes from. The model, effort and compaction come from the
-  same config.
+  default `ANTHROPIC_API_KEY`, a command, or the keychain. Settings' Waxwing tab sets it up, a
+  key typed there kept in the keychain (see [Layout](layout.md#settings)). It's kept in the
+  app's memory only, to start the session again on a new link, and sent in the message that
+  starts it. With none, the view says what's missing and that Settings sets it up. The
+  new-run dialog's and the first launch's note says where the key comes from. The model,
+  effort and compaction come from the same config. After Settings changes it, a session reads
+  it again, and one running starts again with it before its next prompt, keeping its
+  conversation.
 - **Edits** show in Changes as any change to the worktree does. **Commands** run each in a
   plain terminal of the run, in the Commands tab's history as "Waxwing", and the agent is
   answered with its output once it ends.

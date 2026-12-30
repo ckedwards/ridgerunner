@@ -67,7 +67,9 @@ One small static binary runs wherever a workspace lives. The app never touches a
   - **The key** comes in the app's message that opens the session, and goes to `waxwing` in its
     start line on the pipe. It's never written down, never in an environment, a log or `ps`, and
     `ridged` keeps no copy: after `ridged` restarts, a session waits for the app to open it
-    again.
+    again. An open that asks to restart, sent after Waxwing's settings change, ends the
+    session's `waxwing` and starts it again with the new key and choices, the same
+    conversation from its log, unless a turn runs or waits; the app isn't told it ended.
   - **Kept while no app is attached:** the session goes on, and `ridged` keeps its transcript,
     its state and the reply streaming now. An app that attaches gets that, then each change.
   - **One app at a time** is shown a session. Another that opens it, as a second app on the

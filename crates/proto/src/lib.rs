@@ -415,6 +415,11 @@ pub struct WaxwingOpen {
     /// that doesn't is answered `WaxwingEnded` with no error, and starts
     /// when its run is shown. The key is empty then.
     pub attach_only: bool,
+    /// Starts it again with this message's key and choices if it runs this
+    /// conversation and no turn is running or waiting, as after the user
+    /// changed Waxwing's settings: `waxwing` reopens the conversation from
+    /// its log. Otherwise as without it.
+    pub restart: bool,
 }
 
 /// What the app asks of a running Waxwing session.
@@ -1458,6 +1463,7 @@ mod tests {
             compact_at: Some(80_000),
             base_url: None,
             attach_only: false,
+            restart: false,
         };
         write_frame(&mut bytes, &Request::WaxwingOpen(Box::new(open))).unwrap();
         let input = WaxwingInput::Approve {
