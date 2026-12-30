@@ -218,11 +218,15 @@ Ridgerunner's own agent, on goose's loop library behind an engine of its own, as
     call's others of that name (`api/src`, `server/src`). A folder's chip has a folder and a `/`,
     and shows the folder in Files' tree, opened. A line shows three chips and counts the rest,
     "+9 more".
-  - **Opened,** a call shows what it gave back, readably: a read's files and folders, each
-    under a header with its icon and length that shows it in Files, then its first lines
-    numbered in a gutter (12 for one file, 4 each for more) and cut at the box's edge, not
-    wrapped; a search's matches, an edit's diff in the change colors, a command with its output's end and
-    "terminal ↗", which shows its terminal in Commands.
+  - **Opened,** a call shows all it gave back, readably, in a box that grows to 280 px and
+    then scrolls, with its scrollbar: a read's files and folders, each under a header with its
+    icon, which shows it in Files, and its length; one file is open at once, and of several each
+    starts as its header and opens with a click on it, its lines numbered in a gutter, a long one
+    wrapping beside it. A search's matches, an edit's diff in the change colors, a command's
+    output, scrolled to its end, with "terminal ↗", which shows its terminal in Commands.
+  - **As sent:** with Advanced's "Tool calls as sent" on, an opened call shows instead the input
+    the model sent, as JSON, and the answer it got back, whole and as they are, each in a box
+    that scrolls.
   - **The fold mark,** after a line that opens, shows on hover and stays while it's open, at
     every level: a group, a call in it, the thinking.
 
