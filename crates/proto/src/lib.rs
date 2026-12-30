@@ -1112,6 +1112,9 @@ pub struct PullRequest {
     pub review: Option<String>,
     /// Its checks: passed, failed, and still running or waiting.
     pub checks: (u32, u32, u32),
+    /// Its checks that were cancelled, with no newer run in their place:
+    /// in none of `checks`' counts.
+    pub cancelled: u32,
     /// The name of a failed check, the first by name.
     pub failed: Option<String>,
     /// The branch it merges into: in a stack, the one below.

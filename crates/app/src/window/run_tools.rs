@@ -137,8 +137,9 @@ impl Root {
                 };
                 out.push_str(&format!(
                     "\nPull request #{} \"{}\", into {}: {state}; review: {review}; \
-                     checks: {passed} passed, {failed} failed, {pending} running or waiting. {}",
-                    pr.number, pr.title, pr.base, pr.url
+                     checks: {passed} passed, {failed} failed, {pending} running or waiting, \
+                     {} cancelled. {}",
+                    pr.number, pr.title, pr.base, pr.cancelled, pr.url
                 ));
             }
             None => out.push_str("\nPull request: none known for this branch"),

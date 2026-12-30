@@ -2577,54 +2577,12 @@ fn pull_request_of(path: &str, branch: Option<&str>) -> Result<Option<proto::Pul
     parse_pull_request(&String::from_utf8_lossy(&output.stdout)).map(Some)
 }
 
-/// `gh pr view --json`'s answer, with its checks counted: a check run by its
-/// conclusion, or its status while it runs; a commit status by its state.
-/// A check that ran more than once, as when a re-run or an edit to the pull
-/// request starts it again, counts once, by its latest run, as GitHub's own
-/// page does.
+/// `gh pr view --json`'s answer, with its checks counted as
+/// [`pull::count_checks`] does.
 fn parse_pull_request(json: &str) -> Result<proto::PullRequest, String> {
     let v: serde_json::Value = serde_json::from_str(json).map_err(|e| e.to_string())?;
     let text = |key: &str| v[key].as_str().unwrap_or_default().to_string();
-    let mut latest = std::collections::HashMap::new();
-    for check in v["statusCheckRollup"].as_array().into_iter().flatten() {
-        let word = |key: &str| check[key].as_str().unwrap_or_default();
-        let name = (
-            word("__typename"),
-            word("workflowName"),
-            word("name"),
-            word("context"),
-        );
-        latest
-            .entry(name)
-            .and_modify(|kept: &mut &serde_json::Value| {
-                if word("startedAt") > kept["startedAt"].as_str().unwrap_or_default() {
-                    *kept = check;
-                }
-            })
-            .or_insert(check);
-    }
-    let mut checks = (0, 0, 0);
-    let mut failed: Option<&str> = None;
-    for check in latest.into_values() {
-        let word = |key: &str| check[key].as_str().unwrap_or_default();
-        let outcome = match (word("__typename"), word("status"), word("conclusion")) {
-            ("StatusContext", ..) => word("state"),
-            (_, status, _) if status != "COMPLETED" => "PENDING",
-            (_, _, conclusion) => conclusion,
-        };
-        match outcome {
-            "SUCCESS" | "NEUTRAL" | "SKIPPED" => checks.0 += 1,
-            "PENDING" | "EXPECTED" | "QUEUED" | "IN_PROGRESS" | "" => checks.2 += 1,
-            _ => {
-                checks.1 += 1;
-                let name = match word("__typename") {
-                    "StatusContext" => word("context"),
-                    _ => word("name"),
-                };
-                failed = Some(failed.map_or(name, |first| first.min(name)));
-            }
-        }
-    }
+    let checks = pull::count_checks(&v["statusCheckRollup"]);
     Ok(proto::PullRequest {
         number: v["number"].as_u64().ok_or("no number")?,
         title: text("title"),
@@ -2632,8 +2590,9 @@ fn parse_pull_request(json: &str) -> Result<proto::PullRequest, String> {
         state: text("state"),
         draft: v["isDraft"].as_bool().unwrap_or(false),
         review: Some(text("reviewDecision")).filter(|r| !r.is_empty()),
-        checks,
-        failed: failed.filter(|n| !n.is_empty()).map(String::from),
+        checks: (checks.passed, checks.failed.len() as u32, checks.running),
+        cancelled: checks.cancelled,
+        failed: (checks.failed.into_iter().map(|c| c.name)).find(|n| !n.is_empty()),
         base: text("baseRefName"),
         auto_merge: auto_merge_method(&v["autoMergeRequest"]),
     })
@@ -4627,6 +4586,13 @@ mod tests {
               {"__typename":"CheckRun","workflowName":"CI","name":"title",
                "status":"COMPLETED","conclusion":"FAILURE","startedAt":"2026-12-19T22:57:40Z"}]}"#;
         assert_eq!(parse_pull_request(rerun).unwrap().checks, (2, 1, 0));
+        let cancelled = r#"{"number":21,"state":"OPEN","statusCheckRollup":[
+              {"__typename":"CheckRun","workflowName":"CI","name":"check",
+               "status":"COMPLETED","conclusion":"SUCCESS"},
+              {"__typename":"CheckRun","workflowName":"Deploy","name":"preview",
+               "status":"COMPLETED","conclusion":"CANCELLED"}]}"#;
+        let pr = parse_pull_request(cancelled).unwrap();
+        assert_eq!((pr.checks, pr.cancelled, pr.failed), ((1, 0, 0), 1, None));
         let none = r#"{"number":3,"title":"","url":"","state":"OPEN","isDraft":true,
             "reviewDecision":"","statusCheckRollup":[],"baseRefName":"feat/a"}"#;
         let pr = parse_pull_request(none).unwrap();

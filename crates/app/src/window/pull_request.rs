@@ -64,7 +64,7 @@ pub(super) fn standing(pr: &PullRequest) -> Option<Standing> {
 /// The checks in words, the worst of them only.
 pub(super) fn checks_say(pr: &PullRequest) -> String {
     let (passed, failed, running) = pr.checks;
-    let all = passed + failed + running;
+    let all = passed + failed + running + pr.cancelled;
     let of = |n: u32| match all {
         1 => "1 check".to_string(),
         _ if n == all => format!("{all} checks"),
@@ -72,6 +72,7 @@ pub(super) fn checks_say(pr: &PullRequest) -> String {
     };
     match (failed, running) {
         _ if all == 0 => "no checks".into(),
+        (0, 0) if passed == 0 => format!("{} cancelled", of(pr.cancelled)),
         (0, 0) => format!("{} passed", of(passed)),
         (0, _) => format!("{} running", of(running)),
         _ => match (&pr.failed, failed) {
@@ -352,6 +353,7 @@ mod tests {
             draft: false,
             review: review.map(String::from),
             checks,
+            cancelled: 0,
             failed: (checks.1 > 0).then(|| "Build".into()),
             base: "main".into(),
             auto_merge: None,
@@ -382,6 +384,14 @@ mod tests {
         assert_eq!(say((14, 0, 0)), "14 checks passed");
         assert_eq!(say((1, 0, 0)), "1 check passed");
         assert_eq!(say((0, 0, 0)), "no checks");
+        let cancelled = |checks| {
+            checks_say(&PullRequest {
+                cancelled: 1,
+                ..pr("OPEN", checks, None)
+            })
+        };
+        assert_eq!(cancelled((13, 0, 0)), "13 of 14 checks passed");
+        assert_eq!(cancelled((0, 0, 0)), "1 check cancelled");
     }
 
     #[test]
