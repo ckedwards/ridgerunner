@@ -527,7 +527,8 @@ impl FileView {
     /// asked of it as it goes, so the wheel's last moment counts too.
     pub fn discard_page(&mut self, cx: &mut Context<Self>) {
         self._page_events = None;
-        self.drop_find(cx);
+        // The find stays open, to be found again in the page made next.
+        self.find.update(cx, |f, cx| f.set_page(None, cx));
         if self.pdf.is_some() {
             return self.discard_viewer(cx);
         }
@@ -614,10 +615,19 @@ impl FileView {
         }));
         let found_in = page.clone();
         self.find.update(cx, |f, cx| f.set_page(Some(found_in), cx));
+        // A find left open as the page before it was dropped is found
+        // again in this one once it has loaded.
+        let load = page.update(cx, |p, _| p.next_load());
+        cx.spawn(async move |this, cx| {
+            if load.await.is_ok() {
+                let _ = this.update(cx, |v, cx| v.find.update(cx, |f, cx| f.run(cx)));
+            }
+        })
+        .detach();
         self.page = Some(page);
     }
 
-    /// Closes the find, and lets its page go: for a page dropped.
+    /// Closes the find, and lets its page go: for a page not shown again.
     fn drop_find(&mut self, cx: &mut Context<Self>) {
         self.find.update(cx, |f, cx| {
             f.hide(cx);
@@ -1721,6 +1731,7 @@ impl Render for FileView {
                             v.rendered = v.rendered.map(|r| !r);
                             v.zoom_menu.close();
                             if v.rendered == Some(false) {
+                                v.drop_find(cx);
                                 v.discard_page(cx);
                             }
                             // The keys go with it: the page and its find
