@@ -20,7 +20,8 @@ one window.
 - **Agent terminals:** real terminals good enough to live in all day.
 - **Code viewer and editor:** folder explorer, syntax highlighting, a clear view of what
   changed, and modest editing by 1.0.
-- **Markdown that looks right:** GitHub-flavored markdown, tables, task lists, mermaid, live reload.
+- **Markdown that looks right:** GitHub-flavored markdown, tables, task lists, mermaid, live reload,
+  and find in what's rendered.
 - **PDFs as documents:** a PDF opens in its file tab, from any host, in the browser's own viewer.
 - **The pull request in the app:** each run's pushed code, reviewed on GitHub's own page
   in a view of the run's.

@@ -379,8 +379,9 @@ mod tests {
         assert_eq!(places, KeyPlace::ALL);
         assert_eq!(list_child(0), 1);
         let first_page = TABLE.iter().position(|s| s.place == KeyPlace::Page);
-        // Everywhere's heading and rows, the terminal's, then the page's heading.
-        assert_eq!(list_child(first_page.unwrap()), first_page.unwrap() + 3);
+        // Everywhere's heading and rows, the terminal's, find's, then the
+        // page's heading.
+        assert_eq!(list_child(first_page.unwrap()), first_page.unwrap() + 4);
     }
 
     #[test]

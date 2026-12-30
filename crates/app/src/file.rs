@@ -12,6 +12,7 @@
 //! on, and `ridged` refuses it if that changed since.
 
 use crate::clipped::Clipped;
+use crate::find::FindBox;
 use crate::host::Host;
 use crate::menu::{self, Dropdown, context_menu};
 use crate::page_tab::{button, chip, rule};
@@ -35,9 +36,12 @@ use proto::{FileText, WriteRefused};
 use std::sync::Arc;
 use std::time::Duration;
 
-// Bound to its keys, and the find bar's replace buttons to theirs, from the
-// shortcuts' table, in `crate::shortcuts`.
-actions!(file, [Save, SaveAs]);
+// Bound to their keys, and the find bar's replace buttons to theirs, from
+// the shortcuts' table, in `crate::shortcuts`.
+actions!(
+    file,
+    [Save, SaveAs, Find, FindNext, FindPrevious, FindAndReplace]
+);
 
 /// The file view asks for Save As: its keys, or a scratchpad's first save.
 /// The window, which knows where the view is, opens the dialog.
@@ -55,6 +59,13 @@ impl gpui::Global for PageEngine {}
 pub struct OpenLink(pub String);
 
 impl gpui::EventEmitter<OpenLink> for FileView {}
+
+/// Where find finds, in a file tab.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Finding {
+    Rendered,
+    Source,
+}
 
 /// What a file is shown as, for the agent that opened it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -121,6 +132,8 @@ pub struct FileView {
     page: Option<Entity<PageView>>,
     /// Where the rendered page was scrolled when it was last dropped.
     page_scroll: PageScroll,
+    /// Find in the rendered markdown.
+    find: Entity<FindBox>,
     engine: Entity<Engine>,
     /// The file's folder, for the page's relative links and images, when
     /// the file is on this machine.
@@ -391,6 +404,7 @@ impl FileView {
             pdf,
             page: None,
             page_scroll: PageScroll::default(),
+            find: cx.new(|cx| FindBox::new(None, window, cx)),
             engine,
             folder,
             _page_events: None,
@@ -523,6 +537,8 @@ impl FileView {
     /// asked of it as it goes, so the wheel's last moment counts too.
     pub fn discard_page(&mut self, cx: &mut Context<Self>) {
         self._page_events = None;
+        // The find stays open, to be found again in the page made next.
+        self.find.update(cx, |f, cx| f.set_page(None, cx));
         if self.pdf.is_some() {
             return self.discard_viewer(cx);
         }
@@ -607,7 +623,87 @@ impl FileView {
                 cx.emit(OpenLink(url.clone()));
             }
         }));
+        let found_in = page.clone();
+        self.find.update(cx, |f, cx| f.set_page(Some(found_in), cx));
+        // A find left open as the page before it was dropped is found
+        // again in this one once it has loaded.
+        let load = page.update(cx, |p, _| p.next_load());
+        cx.spawn(async move |this, cx| {
+            if load.await.is_ok() {
+                let _ = this.update(cx, |v, cx| v.find.update(cx, |f, cx| f.run(cx)));
+            }
+        })
+        .detach();
         self.page = Some(page);
+    }
+
+    /// Closes the find, and lets its page go: for a page not shown again.
+    fn drop_find(&mut self, cx: &mut Context<Self>) {
+        self.find.update(cx, |f, cx| {
+            f.hide(cx);
+            f.set_page(None, cx);
+        });
+    }
+
+    /// Esc in the rendered markdown's find box, taken before the page's.
+    fn rendered_key(
+        &mut self,
+        ev: &gpui::KeyDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.find.update(cx, |f, cx| f.escape(ev, window, cx)) {
+            cx.stop_propagation();
+        }
+    }
+
+    /// What find finds in, as shown now: the rendered markdown, with its
+    /// find box, or the source, with the editor's find bar. Neither for a
+    /// picture, a PDF (pdf.js has its own) or a conflict's list.
+    fn finds_in(&self) -> Option<Finding> {
+        if self.diff.is_some() || self.shows_picture() || self.pdf.is_some() {
+            return None;
+        }
+        Some(match self.rendered {
+            Some(true) => Finding::Rendered,
+            _ => Finding::Source,
+        })
+    }
+
+    /// Find: the find box, or the editor's find bar, opened with the text
+    /// selected, or the text it had.
+    fn find_action(&mut self, _: &Find, window: &mut Window, cx: &mut Context<Self>) {
+        match self.finds_in() {
+            Some(Finding::Rendered) => self.find.update(cx, |f, cx| f.open(window, cx)),
+            Some(Finding::Source) => self.editor.update(cx, |e, cx| e.open_search(false, cx)),
+            None => cx.propagate(),
+        }
+    }
+
+    /// Find and replace: the editor's find bar with its replace field.
+    fn replace_action(&mut self, _: &FindAndReplace, _: &mut Window, cx: &mut Context<Self>) {
+        match self.finds_in() {
+            Some(Finding::Source) => self.editor.update(cx, |e, cx| e.open_search(true, cx)),
+            _ => cx.propagate(),
+        }
+    }
+
+    /// Find next, or Find previous, the keys staying where they are; a
+    /// closed find opens again with what it had.
+    fn find_next(&mut self, forward: bool, window: &mut Window, cx: &mut Context<Self>) {
+        match self.finds_in() {
+            Some(Finding::Rendered) => self.find.update(cx, |f, cx| f.next(forward, window, cx)),
+            Some(Finding::Source) => self.editor.update(cx, |e, cx| {
+                if !e.search_session().is_active() {
+                    e.open_search(false, cx);
+                } else if forward {
+                    e.next_search_match(cx);
+                } else {
+                    e.previous_search_match(cx);
+                }
+            }),
+            None => cx.propagate(),
+        }
     }
 
     /// Shows `picture` in place of the one shown, letting that one's
@@ -861,6 +957,8 @@ impl FileView {
         let body = crate::markdown::to_html(&self.editor.read(cx).value());
         page.read(cx)
             .run_script(&crate::markdown::update_script(&body));
+        // Found again in what's shown now.
+        self.find.update(cx, |f, cx| f.run(cx));
         let css = Theme::get(cx).page_css();
         let _ = cx.update_default_global(|pages: &mut crate::markdown::Pages, _| {
             pages.write(&self.path, self.folder.as_deref(), &body, &css)
@@ -879,6 +977,7 @@ impl FileView {
         let css = Theme::get(cx).page_css();
         page.read(cx)
             .run_script(&crate::markdown::theme_script(&css));
+        self.find.update(cx, |f, cx| f.run(cx));
     }
 
     /// Pins the first lines of the scopes the top of the editor is in, as
@@ -1452,6 +1551,7 @@ impl FileView {
         self.pdf = None;
         self.rendered = (language == "markdown" || self.format == Some(gpui::ImageFormat::Svg))
             .then_some(false);
+        self.drop_find(cx);
         self.page = None;
         self._page_events = None;
         self.path = path;
@@ -1685,11 +1785,12 @@ impl Render for FileView {
                             v.rendered = v.rendered.map(|r| !r);
                             v.zoom_menu.close();
                             if v.rendered == Some(false) {
+                                v.drop_find(cx);
                                 v.discard_page(cx);
                             }
-                            if v.format.is_some() {
-                                window.focus(&v.focus(cx), cx);
-                            }
+                            // The keys go with it: the page and its find
+                            // box that had them are gone.
+                            window.focus(&v.focus(cx), cx);
                             cx.notify();
                         }))
                         .child(if rendered { "Source" } else { other })
@@ -1759,8 +1860,21 @@ impl Render for FileView {
             (None, _) if picture.is_some() => picture.unwrap(),
             // The page's own background, before its view first draws.
             (None, rendered) if rendered == Some(true) || self.pdf.is_some() => {
-                (div().flex_1().min_h_0().bg(t.bg))
+                let markdown = self.pdf.is_none();
+                let find = (markdown && self.find.read(cx).is_open()).then(|| {
+                    // At the page's top right, as a page tab's.
+                    div()
+                        .absolute()
+                        .top(px(4.))
+                        .right(px(12.))
+                        .child(self.find.clone())
+                });
+                (div().relative().flex_1().min_h_0().bg(t.bg))
+                    .when(markdown, |d| {
+                        d.capture_key_down(cx.listener(Self::rendered_key))
+                    })
                     .children(page)
+                    .children(find)
                     .into_any_element()
             }
             _ => div()
@@ -1811,6 +1925,12 @@ impl Render for FileView {
             .key_context("FileView")
             .on_action(cx.listener(Self::save))
             .on_action(cx.listener(|_, _: &SaveAs, _, cx| cx.emit(SaveAsWanted)))
+            .on_action(cx.listener(Self::find_action))
+            .on_action(cx.listener(Self::replace_action))
+            .on_action(cx.listener(|v, _: &FindNext, window, cx| v.find_next(true, window, cx)))
+            .on_action(
+                cx.listener(|v, _: &FindPrevious, window, cx| v.find_next(false, window, cx)),
+            )
             .children(changed)
             .children(header)
             .children(problem)

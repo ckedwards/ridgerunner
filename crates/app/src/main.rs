@@ -14,6 +14,7 @@ mod clipped;
 mod commands;
 mod field;
 mod file;
+mod find;
 mod fixes;
 mod handoff;
 mod host;

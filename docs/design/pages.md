@@ -44,8 +44,9 @@ tab has a bar over it, after VS Code's integrated browser, kept to what checking
   tab shows no speaker while it's quiet until the user has muted or unmuted it; from then on
   it's as any page's.
   There's no mute for every page at once, and nothing is kept per site.
-- **The ⋯ menu:** Find in page (Ctrl+F), zoom out and in, reload without the cache, copy the
-  address, and open the page in the system's browser, for what Ladybird can't do yet.
+- **The ⋯ menu:** Find in page (Ctrl+F, Cmd+F on macOS), zoom out and in, reload without the
+  cache, copy the address, and open the page in the system's browser, for what Ladybird can't do
+  yet.
 - **The page's right-click menu:** View page source (Ctrl+U, Cmd+Alt+U on macOS), where the
   pointer is. The page has the click first: one that shows a menu of its own, by cancelling
   `contextmenu`, gets none of the app's, except with Shift held, as in Firefox. There's none on
@@ -59,9 +60,16 @@ tab has a bar over it, after VS Code's integrated browser, kept to what checking
   another page there, the agent's tools see the source. It isn't kept with the layout: a restart,
   or a page dropped to free memory, comes back to the page it's the source of.
 - **Find in page:** a box over the page's top right corner, with the matches counted, Enter and
-  Shift+Enter for the next and previous, and Esc to close, through Ladybird's own find. As in
-  Ladybird's browser, a click in the page takes the highlights away, and the box stays open
-  with its text and count; Enter or the arrows bring them back, from where the click was.
+  Shift+Enter for the next and previous, and Esc to close, through Ladybird's own find. It
+  works as Ladybird's own find bar does:
+  - **Ctrl+F** opens it with the text selected in the page, if there is any.
+  - **A click in the page** takes the highlights away and gives the page the keys, and the box
+    stays open with its text and count.
+  - **Find next and Find previous,** Ctrl+G and Ctrl+Shift+G (Cmd+G and Cmd+Shift+G on macOS),
+    work while the page has the keys: they bring the highlights back from where the click was, and
+    open a closed box again with the text it had. Enter or the arrows in the box do it too.
+  - **The keys are find's in a file too,** in rendered markdown and the source: one row each in
+    Settings, "In a page or a file", so they can't drift apart.
 - **A pop-up** opens as a tab of its own, so it can't talk to the page that opened it, as some
   sign-ins need. A bar under the tab's own says so, in the pop-up's tab, until it's closed or
   another address is typed. Only a window asked for as a pop-up, by its size or the `popup`
