@@ -48,7 +48,13 @@ Every commit message follows `CONTRIBUTING.md`; a hook checks it, and `scripts/c
 
 Pull requests are squashed or rebased, never merged with a merge commit. A squash merge makes the pull request's title the first line of the commit on `master`, so the title follows the same rules as a commit's first line, with `!` when any of its commits has a `BREAKING CHANGE:` footer. `scripts/commit-lint.sh --title "…" master..HEAD` checks one before opening the pull request.
 
-A pull request's description has what only a person can check under "To check", as a checklist the user ticks before merging, and what the user has to decide under "Decisions for you".
+A pull request's description is short, 400 words or so at most, with only the sections the change needs, in this order. A small docs fix may need just the opening.
+
+- **The opening,** with no heading: what changes for the person using the app, in plain words they can follow without knowing the code: what was wrong or missing, and what happens now. Several like items go in a small table.
+- **"Why it happened"** for a fix, **"How"** for anything else: the cause or the approach, naming the function or file that matters, and why anything surprising in the diff is there.
+- **"Checked":** what was really tried and what came of it: what a new test covers, and that it fails without the fix if you saw it fail; the workspace's tests and clippy; what was done in the real app; how it fits with an open pull request it overlaps. Say what wasn't tried when that matters.
+- **"To check":** what only a person can check, as a checklist of concrete actions the user ticks before merging.
+- **"Decisions for you":** what the user has to decide, each with the options and what they cost.
 
 CI (`.github/workflows/`) checks each pull request: the layout, the build and tests on Linux x86_64, the whole branch for secrets, and its commits and title against these rules. The hooks check the same before a commit, so CI should only catch what was committed without them.
 
