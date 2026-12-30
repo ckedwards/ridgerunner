@@ -85,6 +85,7 @@ The crate the commit changes, or `dev-infra` for `scripts/` and other developer 
 | `term` | The terminal: libghostty-vt and drawing its grid |
 | `browser` | The browser host and its view in the app |
 | `extension` | The Ridgerunner browser extension (`extensions/`) and its native messaging helper |
+| `waxwing` | Waxwing, the native agent: its loop, store and tools, the `waxwing` binary, and the messages on its pipes (`crates/waxwing*`) |
 | `dev-infra` | `scripts/`, the hooks and other developer tooling |
 
 The list is `SCOPES` in `scripts/commit-lint.sh`: a new crate's name is added there, and here.
