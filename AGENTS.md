@@ -48,7 +48,7 @@ Every commit message follows `CONTRIBUTING.md`; a hook checks it, and `scripts/c
 
 Pull requests are squashed or rebased, never merged with a merge commit. A squash merge makes the pull request's title the first line of the commit on `master`, so the title follows the same rules as a commit's first line, with `!` when any of its commits has a `BREAKING CHANGE:` footer. `scripts/commit-lint.sh --title "…" master..HEAD` checks one before opening the pull request.
 
-A pull request's description is short, 400 words or so at most, with only the sections the change needs, in this order. A small docs fix may need just the opening.
+A pull request's description is short, with only the sections the change needs, in this order. Aim for 400 words or so: a small docs fix may need just the opening, and a major change to the app can take more.
 
 - **The opening,** with no heading: what changes for the person using the app, in plain words they can follow without knowing the code: what was wrong or missing, and what happens now. Several like items go in a small table.
 - **"Why it happened"** for a fix, **"How"** for anything else: the cause or the approach, naming the function or file that matters, and why anything surprising in the diff is there.
