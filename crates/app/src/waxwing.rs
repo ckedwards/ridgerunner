@@ -762,7 +762,10 @@ impl WaxwingView {
             .gap(px(3.))
             .child(line)
             .when_some(result.filter(|_| open), |d, (error, text)| {
-                d.child(self.detail(call, *error, text, t, cx))
+                d.child(match call.name {
+                    waxwing_tools::READ if !*error => self.read_detail(call, text, t, cx),
+                    _ => self.detail(call, *error, text, t, cx),
+                })
             })
             .into_any_element()
     }
@@ -830,11 +833,10 @@ impl WaxwingView {
         t: &Theme,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        use waxwing_tools::{EDIT, READ, SEARCH, SHELL};
+        use waxwing_tools::{EDIT, SEARCH, SHELL};
         let (label, body) = match call.name {
             SHELL => ("Output", tail(text, 40)),
             _ if error => ("What went wrong", head(text, 20)),
-            READ => (read_label(text), head(&without_headers(text), 12)),
             SEARCH => ("Matches", head(text, 20)),
             EDIT => ("The change", head(text, 40)),
             _ => ("What came back", head(text, 20)),
@@ -902,6 +904,125 @@ impl WaxwingView {
                 )
             })
             .into_any_element()
+    }
+
+    /// What an opened read gave back: each file or folder under a header
+    /// that shows it, its first lines numbered in a gutter, cut where the
+    /// box ends rather than wrapped.
+    fn read_detail(
+        &self,
+        call: &Call,
+        text: &str,
+        t: &Theme,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let parts = read_parts(text);
+        let most = if parts.len() > 1 { 4 } else { 12 };
+        let mut box_ = div()
+            .ml(px(20.))
+            .flex()
+            .flex_col()
+            .rounded(px(6.))
+            .border_1()
+            .border_color(t.border)
+            .overflow_hidden()
+            .text_size(px(11.5))
+            .font_family(crate::theme::mono());
+        for (i, part) in parts.iter().enumerate() {
+            let path = part.path.to_string();
+            let folder = part.folder;
+            let tip = format!("Show {path} in Files");
+            let (icon, name) = match folder {
+                true => (
+                    line_icon("icons/folder-open.svg", t)
+                        .size(px(12.))
+                        .text_color(t.folder)
+                        .into_any_element(),
+                    format!("{}/", path.trim_end_matches('/')),
+                ),
+                false => (file_icon::view(&path, px(12.), t.faint), path.clone()),
+            };
+            box_ = box_.child(
+                div()
+                    .id(SharedString::from(format!("read-{}-{i}", call.id)))
+                    .flex()
+                    .items_center()
+                    .gap(px(6.))
+                    .px(px(8.))
+                    .py(px(3.))
+                    .bg(t.chrome)
+                    .text_color(t.text)
+                    .when(i > 0, |d| d.border_t_1())
+                    .border_b_1()
+                    .border_color(t.border)
+                    .cursor_pointer()
+                    .hover(|s| s.text_color(t.bright))
+                    .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
+                    .child(icon)
+                    .child(Clipped::new(name).text().flex_1().min_w_0())
+                    .when_some(part.lines, |d, n| {
+                        d.child(div().flex_none().text_color(t.faint).child(match n {
+                            1 => "1 line".to_string(),
+                            n => format!("{n} lines"),
+                        }))
+                    })
+                    .on_click(cx.listener(move |_, _, _, cx| {
+                        cx.emit(match folder {
+                            true => WaxwingEvent::ShowFolder(path.clone()),
+                            false => WaxwingEvent::ShowFile(path.clone()),
+                        })
+                    })),
+            );
+            let shown = part.body.len().min(most);
+            let mut rows = div().px(px(8.)).py(px(4.)).flex().flex_col();
+            for (j, (number, line)) in part.body[..shown].iter().enumerate() {
+                let line = line.replace('\t', "    ");
+                let note = number.is_none() && !folder;
+                rows = rows.child(
+                    div()
+                        .flex()
+                        .gap(px(10.))
+                        .when(!folder, |d| {
+                            d.child(
+                                div()
+                                    .w(px(26.))
+                                    .flex_none()
+                                    .flex()
+                                    .justify_end()
+                                    .text_color(t.faint)
+                                    .child(number.map(|n| n.to_string()).unwrap_or_default()),
+                            )
+                        })
+                        .child(
+                            Clipped::new(line)
+                                .el(SharedString::from(format!("read-{}-{i}-{j}", call.id)))
+                                .flex_1()
+                                .min_w_0()
+                                .text_color(if note { t.faint } else { t.text }),
+                        ),
+                );
+            }
+            // A file's length is its header's: the tool sends only its start.
+            let more = match part.lines {
+                Some(lines) => lines.saturating_sub(shown),
+                None => part.body.len() - shown,
+            };
+            if more > 0 {
+                rows = rows.child(
+                    div()
+                        .when(!folder, |d| d.pl(px(36.)))
+                        .text_color(t.faint)
+                        .child(match folder {
+                            true => format!("… {more} more"),
+                            false => format!("… {more} lines more"),
+                        }),
+                );
+            }
+            if shown > 0 {
+                box_ = box_.child(rows);
+            }
+        }
+        box_.into_any_element()
     }
 
     /// The terminal command `call` ran in: as `ridged` said, or for one run
@@ -1458,14 +1579,57 @@ fn read_counts(text: &str) -> (usize, usize) {
     (read_headers(text).count() - folders, folders)
 }
 
-/// What an opened read's box is headed.
-fn read_label(text: &str) -> &'static str {
-    match read_counts(text) {
-        (0, 1) => "The folder",
-        (0, n) if n > 1 => "The folders",
-        (1, 0) | (0, 0) => "The file",
-        _ => "The files",
+/// A file or folder in a read's answer.
+#[derive(Debug, PartialEq)]
+struct ReadPart<'a> {
+    path: &'a str,
+    folder: bool,
+    /// How long the file is, as its header says.
+    lines: Option<usize>,
+    /// Its lines, numbered where they're the file's, and a folder's
+    /// entries or a note unnumbered.
+    body: Vec<(Option<usize>, &'a str)>,
+}
+
+/// A read's answer, a part for each header: `== path (N lines) ==` before a
+/// file's numbered lines, `== path/ ==` before a folder's entries, and
+/// `== path ==` before a note of why it wasn't read.
+fn read_parts(text: &str) -> Vec<ReadPart<'_>> {
+    let mut parts: Vec<ReadPart> = Vec::new();
+    for line in text.lines() {
+        if let Some(header) = line.strip_prefix("== ").and_then(|l| l.strip_suffix(" ==")) {
+            let (path, lines) = match header.rsplit_once(" (") {
+                Some((path, n)) => match n.strip_suffix(" lines)").and_then(|n| n.parse().ok()) {
+                    Some(n) => (path, Some(n)),
+                    None => (header, None),
+                },
+                None => (header, None),
+            };
+            let folder = path.ends_with('/');
+            let path = match path.trim_end_matches('/') {
+                "" | "." => ".",
+                path => path.strip_prefix("./").unwrap_or(path),
+            };
+            parts.push(ReadPart {
+                path,
+                folder,
+                lines,
+                body: Vec::new(),
+            });
+            continue;
+        }
+        let Some(part) = parts.last_mut() else {
+            continue;
+        };
+        let numbered =
+            (line.split_once('\t')).and_then(|(n, rest)| Some((n.trim().parse().ok()?, rest)));
+        match numbered {
+            Some((n, rest)) => part.body.push((Some(n), rest)),
+            None if line.trim().is_empty() => {}
+            None => part.body.push((None, line.trim_end())),
+        }
     }
+    parts
 }
 
 /// Each file's name on its chip: the last part of its path, with as many
@@ -1563,20 +1727,6 @@ fn head(text: &str, lines: usize) -> String {
             all.len() - lines
         ),
         false => all.join("\n"),
-    }
-}
-
-/// A read's result without its files' headers, when it read one file.
-fn without_headers(text: &str) -> String {
-    let headers = (text.lines())
-        .filter(|l| l.starts_with("== ") && l.ends_with(" =="))
-        .count();
-    match headers {
-        1 => (text.lines())
-            .filter(|l| !(l.starts_with("== ") && l.ends_with(" ==")))
-            .collect::<Vec<_>>()
-            .join("\n"),
-        _ => text.to_string(),
     }
 }
 
@@ -1973,7 +2123,6 @@ mod tests {
             outcome("read", Some(&(false, read))),
             Outcome::Said("1 file, 2 folders".into(), false)
         );
-        assert_eq!(read_label(read), "The files");
         let calls = [
             Call {
                 id: "r1",
@@ -2001,7 +2150,6 @@ mod tests {
             group_summary(&calls, &HashMap::new()),
             "Read 3 files and 1 folder"
         );
-        assert_eq!(read_label("== src/ ==\na.ts\n"), "The folder");
         assert_eq!(
             outcome("read", Some(&(false, "== src/ ==\na.ts\n"))),
             Outcome::Said("1 folder".into(), false)
@@ -2013,8 +2161,49 @@ mod tests {
         let long: String = (1..=30).map(|n| format!("{n}\n")).collect();
         assert!(head(&long, 12).ends_with("12\n… 18 lines more"));
         assert_eq!(head("a\nb\n", 12), "a\nb");
-        let read = "== a.py (2 lines) ==\n1 x\n2 y\n";
-        assert_eq!(without_headers(read), "1 x\n2 y");
+    }
+
+    #[test]
+    fn a_read_s_answer_is_a_part_a_file_numbered_and_a_part_a_folder() {
+        let read = "== ./ ==\nshop/\n  cart.py\nREADME.md\n\n== README.md (126 lines) ==\n    1\t# Shop\n    2\t\n    3\tA small shop.\n\n== gone.py ==\n[doesn't read as text, or isn't there]\n";
+        let parts = read_parts(read);
+        let part = |path, folder, lines, body| ReadPart {
+            path,
+            folder,
+            lines,
+            body,
+        };
+        assert_eq!(
+            parts,
+            [
+                part(
+                    ".",
+                    true,
+                    None,
+                    vec![(None, "shop/"), (None, "  cart.py"), (None, "README.md")]
+                ),
+                part(
+                    "README.md",
+                    false,
+                    Some(126),
+                    vec![
+                        (Some(1), "# Shop"),
+                        (Some(2), ""),
+                        (Some(3), "A small shop.")
+                    ]
+                ),
+                part(
+                    "gone.py",
+                    false,
+                    None,
+                    vec![(None, "[doesn't read as text, or isn't there]")]
+                ),
+            ]
+        );
+        assert_eq!(
+            read_parts("== packages/api/src/ ==\nindex.ts\n")[0].path,
+            "packages/api/src"
+        );
     }
 
     #[test]
