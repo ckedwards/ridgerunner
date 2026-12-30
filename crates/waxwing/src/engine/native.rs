@@ -450,9 +450,15 @@ fn write(store: &Store, events: &Events, records: Vec<Record>, hidden: &[String]
     Ok(())
 }
 
+/// The longest a turn's end waits for the pieces of its reply to go out.
+const FORWARDED: std::time::Duration = std::time::Duration::from_secs(5);
+
 /// The library's events as front-end events: the pieces of a reply as it
-/// streams, and passing notes.
-fn forward(mut rx: tokio::sync::mpsc::UnboundedReceiver<AgentEvent>, events: Events) {
+/// streams, and passing notes. It ends once every sender of `rx` has gone.
+fn forward(
+    mut rx: tokio::sync::mpsc::UnboundedReceiver<AgentEvent>,
+    events: Events,
+) -> tokio::task::JoinHandle<()> {
     tokio::spawn(async move {
         while let Some(ev) = rx.recv().await {
             let AgentEvent::Message(m) = ev else { continue };
@@ -477,7 +483,7 @@ fn forward(mut rx: tokio::sync::mpsc::UnboundedReceiver<AgentEvent>, events: Eve
                 });
             }
         }
-    });
+    })
 }
 
 /// The calls of the current turn whose approval waits for the user.
@@ -607,7 +613,7 @@ impl Engine for Native {
         cancel: CancellationToken,
     ) -> Result<Stop> {
         let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
-        forward(rx, events.clone());
+        let forwarding = forward(rx, events.clone());
         let emit = Emitter::new(tx, cancel.clone());
         let adapter = Adapter {
             store,
@@ -633,6 +639,12 @@ impl Engine for Native {
             anyhow::Ok(())
         }
         .await;
+        // The reply's last pieces go out before what the caller says next,
+        // such as that the turn ended: the forwarder runs apart, and could
+        // otherwise be overtaken. A sender kept past the turn can't hold it
+        // up for long.
+        drop(emit);
+        let _ = tokio::time::timeout(FORWARDED, forwarding).await;
         if cancel.is_cancelled() {
             append(store, events, vec![notice("Cancelled.")])?;
             return Ok(Stop::Cancelled);
