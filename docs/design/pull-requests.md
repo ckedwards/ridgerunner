@@ -97,6 +97,14 @@ top branch down to the trunk.
 - **Needs rebase:** a branch that doesn't hold the tip of the branch below, because the
   branch below moved or was merged, is marked on the run, so its changes aren't mistaken for
   the branch's own. The chip's note starts Sync stack, as in [Commands](workspaces-and-runs.md#commands).
+- **A pushed branch tracks its own on `origin`,** so a plain `git pull` and `git push` work on each
+  branch of a stack, as on a run's only one. `gh stack` sets no upstream, so `ridged` does,
+  whoever pushed: when a remote's branch moves in the repository, and when it starts to watch
+  the run's folder, for a push made meanwhile. It writes to the repository's git config, only
+  for the branch checked out and its stack's, and only where there's no upstream or the
+  trunk's; any other was someone's choice and stays, and the trunk itself is never touched. A
+  new branch starts with none, rather than the trunk's, which git gives one made from
+  `origin/main`: a pull there would bring in the trunk, and a push could go to it.
 - **Read from `gh stack`'s own file:** `ridged` reads `.git/gh-stack` in the repository's git
   directory, which lists each stack's trunk and its branches from the bottom, and watches it
   with the branches. It works out "needs rebase" itself with git, rather than running
