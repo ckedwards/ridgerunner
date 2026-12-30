@@ -372,6 +372,62 @@ pub enum Request {
         number: u64,
         to: AutoMerge,
     },
+    /// Starts Waxwing's session `session`, or attaches to it if it runs:
+    /// the app gets its state as `Event::Waxwing` with an `opened` event,
+    /// then each change. Sent with the key each time, as `ridged` keeps it
+    /// only while the session's `waxwing` runs: after `ridged` restarts, a
+    /// session waits for the app to send it again.
+    WaxwingOpen(Box<WaxwingOpen>),
+    /// Something for a running Waxwing session to do: the one in
+    /// conversation `conversation`, as `WaxwingOpen` named it.
+    WaxwingInput {
+        session: String,
+        conversation: String,
+        input: WaxwingInput,
+    },
+}
+
+/// What [`Request::WaxwingOpen`] starts a session with.
+#[derive(Serialize, Deserialize, Debug, Clone)]
+pub struct WaxwingOpen {
+    /// The run's session name, as for its terminals: `<workspace>#<run>…`.
+    pub session: String,
+    /// The run agent's conversation, a UUID: Waxwing's ID for the session,
+    /// which names its log. A run's number, and so its session name, is
+    /// used again by a later run; this isn't.
+    pub conversation: String,
+    /// The worktree.
+    pub dir: String,
+    /// The app that starts it, as in `PtyOpen`.
+    pub owner: String,
+    /// The build of `waxwing` to run: the app puts `waxwing-<build>` beside
+    /// `ridged`, as it does `ridged`.
+    pub build: String,
+    /// The provider's key. Never written down, and never in an
+    /// environment: it reaches `waxwing` over a pipe.
+    pub key: waxwing_wire::Secret,
+    pub model: Option<String>,
+    pub effort: Option<waxwing_wire::Effort>,
+    pub compact_at: Option<u64>,
+    /// The provider's address, for a proxy, from Waxwing's config.
+    pub base_url: Option<String>,
+}
+
+/// What the app asks of a running Waxwing session.
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
+pub enum WaxwingInput {
+    /// A prompt, with an ID of the app's: one sent twice is taken once.
+    Prompt { request: String, text: String },
+    /// Carries on a turn cut short when `waxwing` stopped.
+    Resume,
+    /// Stops the turn, or ends one waiting on an approval.
+    Cancel,
+    /// Answers the approval tool call `call` waits on.
+    Approve {
+        call: String,
+        allow: bool,
+        reason: Option<String>,
+    },
 }
 
 /// A failing check, as [`Request::FailedChecks`] found it.
@@ -945,6 +1001,36 @@ pub enum Event {
         number: u64,
         result: Result<AutoMerged, String>,
     },
+    /// One of Waxwing session `session`'s events: a `waxwing_wire::Event`,
+    /// as the JSON `waxwing` writes it, since postcard carries neither its
+    /// tagged enums nor the tools' JSON inputs. An app that attaches gets an
+    /// `opened` event first, with the whole transcript and the state.
+    ///
+    /// These events name the conversation too: a session name is the run's
+    /// agent's whichever conversation it's in, and an old one's last events
+    /// can come after the app has opened the next.
+    Waxwing {
+        session: String,
+        conversation: String,
+        event: String,
+    },
+    /// Waxwing session `session` runs a command, tool call `call`, in
+    /// terminal session `terminal` of the run, which the app can attach to
+    /// as to any terminal. Its output and how it ended are kept as a
+    /// command's of the Commands tab are.
+    WaxwingCommand {
+        session: String,
+        conversation: String,
+        call: String,
+        terminal: String,
+    },
+    /// Waxwing session `session`'s `waxwing` has ended, or couldn't start:
+    /// why, if it didn't end as asked. `WaxwingOpen` starts it again.
+    WaxwingEnded {
+        session: String,
+        conversation: String,
+        error: Option<String>,
+    },
     PtyOutput {
         session: String,
         bytes: Vec<u8>,
@@ -1350,6 +1436,51 @@ mod tests {
         let again = later + Duration::from_secs(30);
         assert!(AgentState::Working.report(&mut agent, again));
         assert_eq!(agent, Some((AgentState::Working, again)));
+    }
+
+    #[test]
+    fn waxwing_messages_round_trip() {
+        let mut bytes = Vec::new();
+        let open = WaxwingOpen {
+            session: "w#r".into(),
+            conversation: "0b6f3f1e-58a4-4c55-9d2e-6c3b8f0e2a71".into(),
+            dir: "/w".into(),
+            owner: "me".into(),
+            build: "0123456789abcdef".into(),
+            key: waxwing_wire::Secret::new("not-a-real-key".into()),
+            model: None,
+            effort: Some(waxwing_wire::Effort::High),
+            compact_at: Some(80_000),
+            base_url: None,
+        };
+        write_frame(&mut bytes, &Request::WaxwingOpen(Box::new(open))).unwrap();
+        let input = WaxwingInput::Approve {
+            call: "t1".into(),
+            allow: false,
+            reason: Some("no".into()),
+        };
+        write_frame(
+            &mut bytes,
+            &Request::WaxwingInput {
+                session: "w#r".into(),
+                conversation: "0b6f3f1e-58a4-4c55-9d2e-6c3b8f0e2a71".into(),
+                input: input.clone(),
+            },
+        )
+        .unwrap();
+        let mut reader = &bytes[..];
+        let Some(Request::WaxwingOpen(open)) = read_frame::<Request>(&mut reader).unwrap() else {
+            panic!()
+        };
+        assert_eq!(open.key.expose(), "not-a-real-key");
+        assert_eq!(open.effort, Some(waxwing_wire::Effort::High));
+        assert!(!format!("{open:?}").contains("not-a-real-key"));
+        let Some(Request::WaxwingInput { input: read, .. }) =
+            read_frame::<Request>(&mut reader).unwrap()
+        else {
+            panic!()
+        };
+        assert_eq!(read, input);
     }
 
     #[test]

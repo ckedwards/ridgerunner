@@ -70,12 +70,10 @@ jobs:
       - name: Test
         run: cargo test --workspace --locked
       # the builds the app carries: both Linux builds anywhere, linked by
-      # rust-lld, and macOS's on a Mac
-      - name: Build ridged for each platform
+      # rust-lld, and macOS's on a Mac; and waxwing beside each, whose Linux
+      # builds compile C (aws-lc-sys, zstd-sys) with zig cc
+      - name: Build ridged and waxwing for each platform
         run: scripts/ridged.sh target/ridged
-      # waxwing's Linux builds compile C (aws-lc-sys, zstd-sys) with zig cc
-      - name: Build waxwing for each platform
-        run: scripts/waxwing.sh target/ridged
       # Ghostty's build panics at any tag on HEAD but its own version's, and
       # found a release's tag in this repository until .cargo/config.toml
       # kept git from looking above target/. So libghostty is built again on

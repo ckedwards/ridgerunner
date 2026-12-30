@@ -50,14 +50,38 @@ One small static binary runs wherever a workspace lives. The app never touches a
   answered, for the same connection, runs once more after it rather than alongside, however
   often it was asked meanwhile, so the last asking still gets an answer from after it. Asked
   faster than git answers, a thread a request piled up until `ridged` had no files left.
-- **Exits when idle:** a server with no client connected and no session for 10 minutes removes
-  its socket and exits. No app of a later build connects to it, and an app of its own build
-  opened again within that time finds it still there.
+- **Exits when idle:** a server with no client connected and no session, a terminal or
+  Waxwing's, for 10 minutes removes its socket and exits. No app of a later build connects to
+  it, and an app of its own build opened again within that time finds it still there.
 - **Talks to other builds:** each server also listens on `ridged-<build>.ctl`, whose few
   messages stay the same in every build, unlike the app's protocol: servers of different builds
   ask them of each other, as in [After an update](workspaces-and-runs.md#after-an-update). Each session is kept with
   the id of the app that started it, from its state file, and a server speaks only of that
   app's sessions, and only of those no app is attached to.
+- **Runs Waxwing's sessions:** for a run whose agent is Waxwing, `ridged` starts `waxwing serve`,
+  one process a session, and talks to it over pipes in JSON lines, not a PTY. `ridged` speaks
+  only Waxwing's messages (`waxwing-wire`, serde alone), so it gains no network code, TLS or C,
+  and a crash in the loop takes down only its own session. The app carries `waxwing-<platform>`
+  beside `ridged-<platform>` and puts it on each host the same way, named by a hash of its own
+  bytes, as it changes apart from `ridged`.
+  - **The key** comes in the app's message that opens the session, and goes to `waxwing` in its
+    start line on the pipe. It's never written down, never in an environment, a log or `ps`, and
+    `ridged` keeps no copy: after `ridged` restarts, a session waits for the app to open it
+    again.
+  - **Kept while no app is attached:** the session goes on, and `ridged` keeps its transcript,
+    its state and the reply streaming now. An app that attaches gets that, then each change.
+  - **One app at a time** is shown a session. Another that opens it, as a second app on the
+    same state would, takes it, and the first is told the session no longer shows there, so it
+    doesn't wait on a turn whose events go elsewhere; it takes the session back when it's sent
+    something or its run is shown again.
+  - **As its host,** `ridged` approves each tool call by policy (all, until review comes), and
+    runs each command in a terminal of the run, `<workspace>#<run>/cmd-<call>`, kept as a
+    Commands tab's command is, which the app can attach to. The command's output goes back to
+    the agent as plain text: its start and its end, when it's long.
+  - **The log** is named by the run agent's conversation, a UUID, as Claude Code's are, not by
+    the session name: a later run takes a closed run's number, and a new agent starts fresh.
+  - **One writer:** `waxwing` locks the session's log, and after an update `ridged` first asks
+    other builds' servers to end the session there, with the `End` they already take.
 - **Watches what git doesn't ignore:** each folder git doesn't ignore, without recursion, and
   the git directory. Watching a whole worktree takes an inotify watch per folder, and build
   output is most of them: 15,491 folders in this repository, against 29.

@@ -8,3 +8,5 @@ license.workspace = true
 [dependencies]
 serde = { version = "1", features = ["derive"] }
 postcard = { version = "1", features = ["use-std"] }
+# serde alone: Waxwing's key and effort, as its start message names them.
+waxwing-wire = { path = "../waxwing-wire" }

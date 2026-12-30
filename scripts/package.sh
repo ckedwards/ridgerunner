@@ -6,13 +6,14 @@
 #
 # <ridge> is the app's release build for the platform, with the extension's
 # helper (ridgerunner-extension-host) built beside it, <ridged folder> holds
-# ridged-<platform> for every platform (scripts/ridged.sh on a Mac builds
-# all three), and <ladybird install> is build.py's install for the platform.
+# ridged-<platform> and waxwing-<platform> for every platform
+# (scripts/ridged.sh on a Mac builds all three of each), and <ladybird
+# install> is build.py's install for the platform.
 #
 # linux-x86_64, linux-aarch64: a prefix, as the app finds its parts from
 # its own path (browser::bundled), so it runs from wherever it's unpacked:
 #   ridgerunner/bin/ridge
-#   ridgerunner/libexec/ridgerunner/ridged/ridged-<platform>
+#   ridgerunner/libexec/ridgerunner/ridged/ridged-<platform>, waxwing-<platform>
 #   ridgerunner/libexec/ridgerunner/ladybird/
 #   ridgerunner/libexec/ridgerunner/extension/: web/ and its helper
 #   ridgerunner/share/applications/ridgerunner.desktop, share/icons/
@@ -31,7 +32,9 @@ root=$(cd "$(dirname "$0")/.." && pwd)
 logos=$root/identity/logos
 
 for p in linux-x86_64 linux-aarch64 macos-aarch64; do
-    [ -f "$ridged/ridged-$p" ] || { echo "package.sh: no ridged-$p in $ridged" >&2; exit 1; }
+    for program in ridged waxwing; do
+        [ -f "$ridged/$program-$p" ] || { echo "package.sh: no $program-$p in $ridged" >&2; exit 1; }
+    done
 done
 [ -f "$ladybird/.complete" ] || { echo "package.sh: $ladybird isn't a complete Ladybird install" >&2; exit 1; }
 helper=$(dirname "$ridge")/ridgerunner-extension-host

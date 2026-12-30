@@ -1,7 +1,7 @@
 #!/bin/sh
 # Builds waxwing, in release, for each platform this machine can build it
 # for, and puts the builds in a folder as waxwing-<platform>, beside the
-# ridged-<platform> builds scripts/ridged.sh makes there.
+# ridged-<platform> builds scripts/ridged.sh makes there; ridged.sh runs it.
 #
 #   scripts/waxwing.sh <folder>
 #

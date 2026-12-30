@@ -51,7 +51,8 @@ use theme::Theme;
 use window::Root;
 
 /// The app's builds of `ridged`, one for each platform it has, as
-/// `ridged-<platform>` in a folder: `RIDGED_DIR`, else the release's the app
+/// `ridged-<platform>` in a folder, each with `waxwing-<platform>` beside it
+/// if it's there: `RIDGED_DIR`, else the release's the app
 /// runs from (`browser::bundled`). Without either, as when it's run from the
 /// repository, the release builds in its `target/`.
 fn daemon() -> Result<Daemon, String> {
@@ -59,12 +60,19 @@ fn daemon() -> Result<Daemon, String> {
         .map(PathBuf::from)
         .or_else(|| browser::bundled("ridged"));
     let loaded = match &folder {
-        Some(folder) => Daemon::load(|p| folder.join(format!("ridged-{}", p.name))),
-        None => Daemon::load(|p| {
-            Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../../target"))
-                .join(p.target)
-                .join("release/ridged")
-        }),
+        Some(folder) => Daemon::load(
+            |p| folder.join(format!("ridged-{}", p.name)),
+            |p| folder.join(format!("waxwing-{}", p.name)),
+        ),
+        None => {
+            let built = |p: &link::Platform, name: &str| {
+                Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../../target"))
+                    .join(p.target)
+                    .join("release")
+                    .join(name)
+            };
+            Daemon::load(|p| built(p, "ridged"), |p| built(p, "waxwing"))
+        }
     };
     loaded.map_err(|e| match folder {
         Some(folder) => format!("ridged in {}: {e}", folder.display()),

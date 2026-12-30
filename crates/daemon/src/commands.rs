@@ -356,6 +356,66 @@ fn remotes(path: &str) -> Vec<String> {
         .collect()
 }
 
+/// Text kept within a limit as it comes: its start, and its end so far,
+/// with what was cut between them marked when it's taken. A command says
+/// how it went last.
+pub struct Ends {
+    head: String,
+    tail: String,
+    limit: usize,
+    cut: usize,
+}
+
+impl Ends {
+    pub fn new(limit: usize) -> Ends {
+        Ends {
+            head: String::new(),
+            tail: String::new(),
+            limit,
+            cut: 0,
+        }
+    }
+
+    pub fn push(&mut self, mut text: &str) {
+        let head = self.limit / 4;
+        if self.cut == 0 && self.tail.is_empty() && self.head.len() < head {
+            let mut take = (head - self.head.len()).min(text.len());
+            while !text.is_char_boundary(take) {
+                take -= 1;
+            }
+            self.head.push_str(&text[..take]);
+            text = &text[take..];
+        }
+        self.tail.push_str(text);
+        // Drained in halves, so a long output isn't moved for every piece.
+        let keep = self.limit - head;
+        if self.tail.len() > 2 * keep {
+            let mut drop = self.tail.len() - keep;
+            while !self.tail.is_char_boundary(drop) {
+                drop += 1;
+            }
+            self.tail.drain(..drop);
+            self.cut += drop;
+        }
+    }
+
+    pub fn take(mut self) -> String {
+        let keep = self.limit - self.limit / 4;
+        if self.tail.len() > keep {
+            let mut drop = self.tail.len() - keep;
+            while !self.tail.is_char_boundary(drop) {
+                drop += 1;
+            }
+            self.tail.drain(..drop);
+            self.cut += drop;
+        }
+        match self.cut {
+            0 => self.head + &self.tail,
+            cut => format!("{}\n[… {cut} bytes cut …]\n{}", self.head, self.tail),
+        }
+    }
+}
+
 /// A terminal's output made plain text: escape sequences dropped, a line
 /// written over after a carriage return kept as it was last written, as a
 /// progress bar leaves it. Fed in pieces, as it comes.
@@ -499,6 +559,22 @@ impl Plain {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_capture_keeps_its_start_and_end() {
+        let mut ends = Ends::new(1_000);
+        for n in 0..10_000 {
+            ends.push(&format!("{n}é\n"));
+        }
+        let kept = ends.take();
+        assert!(kept.len() <= 1_100, "{}", kept.len());
+        assert!(kept.starts_with("0é\n1é\n"));
+        assert!(kept.ends_with("9999é\n"));
+        assert!(kept.contains(" bytes cut …]"));
+        let mut short = Ends::new(1_000);
+        short.push("all of it");
+        assert_eq!(short.take(), "all of it");
+    }
+
     use super::*;
 
     fn plain(pieces: &[&[u8]]) -> String {

@@ -1,7 +1,8 @@
 #!/bin/sh
 # Builds ridged, in release, for each platform this machine can build it for,
-# and puts the builds in a folder as ridged-<platform>: the folder the app
-# reads from RIDGED_DIR, and carries in an install.
+# and puts the builds in a folder as ridged-<platform>, with waxwing-<platform>
+# beside each (scripts/waxwing.sh): the folder the app reads from RIDGED_DIR,
+# and carries in an install.
 #
 #   scripts/ridged.sh <folder>
 #
@@ -10,7 +11,7 @@
 # are PLATFORMS in crates/app/src/link.rs.
 set -eu
 
-[ $# -eq 1 ] || { sed -n '2,10p' "$0"; exit 2; }
+[ $# -eq 1 ] || { sed -n '2,11p' "$0"; exit 2; }
 mkdir -p "$1"
 out=$(cd "$1" && pwd)
 cd "$(git rev-parse --show-toplevel)"
@@ -26,3 +27,5 @@ build linux-aarch64 aarch64-unknown-linux-musl
 if [ "$(uname -sm)" = "Darwin arm64" ]; then
     build macos-aarch64 aarch64-apple-darwin
 fi
+
+scripts/waxwing.sh "$out"
