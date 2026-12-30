@@ -29,6 +29,13 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 const ROW: f32 = 22.;
 /// The width before a row's name, for a folder's ▸ or a file's icon.
 const SLOT: f32 = 14.;
+
+/// A path of the worktree as the tree keys it: no `./` before it or `/`
+/// after it, and the root empty.
+fn tree_path(path: &str) -> &str {
+    let path = path.trim_start_matches("./").trim_end_matches('/');
+    if path == "." { "" } else { path }
+}
 const LINE: f32 = 19.;
 /// A section's header.
 const HEADER: f32 = 30.;
@@ -310,6 +317,39 @@ impl ChangesView {
             Some(view) => view.update(cx, |v, cx| v.go_to(spot, cx)),
             None => self.go_to = Some((file, spot)),
         }
+    }
+
+    /// Whether a path of the worktree is a folder the tree knows of: the
+    /// root (`.`), or one listed in its folder.
+    pub fn is_folder(&self, path: &str) -> bool {
+        let path = tree_path(path);
+        if path.is_empty() {
+            return true;
+        }
+        let (folder, name) = path.rsplit_once('/').unwrap_or(("", path));
+        (self.children.get(folder).into_iter().flatten()).any(|e| e.dir && e.name == name)
+    }
+
+    /// Shows a folder in Files' tree: it and the folders it's in opened, and
+    /// scrolled to; the root scrolls to the top.
+    pub fn reveal_folder(&mut self, folder: &str, cx: &mut Context<Self>) {
+        let folder = tree_path(folder).to_string();
+        let mut at = String::new();
+        for part in folder.split('/').filter(|p| !p.is_empty()) {
+            if !at.is_empty() {
+                at.push('/');
+            }
+            at.push_str(part);
+            if !self.children.contains_key(&at) {
+                self.fetch_children(at.clone(), cx);
+            }
+            self.opened.insert(at.clone());
+        }
+        self.rebuild_files();
+        let row = self.rows.iter().position(|r| r.path == folder);
+        self.tree_scroll
+            .scroll_to_item(row.unwrap_or(0), ScrollStrategy::Top);
+        cx.notify();
     }
 
     /// A file with an editor here: open in Files, or the added one shown in
@@ -2307,6 +2347,14 @@ fn change_color(t: &Theme, change: &Change) -> gpui::Hsla {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_folder_s_path_is_keyed_as_the_tree_keys_it() {
+        assert_eq!(tree_path("."), "");
+        assert_eq!(tree_path("./"), "");
+        assert_eq!(tree_path("./packages/api/src/"), "packages/api/src");
+        assert_eq!(tree_path("docs"), "docs");
+    }
 
     fn line(kind: LineKind, old: Option<u32>, new: Option<u32>) -> DiffLine {
         DiffLine {

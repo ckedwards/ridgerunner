@@ -860,9 +860,14 @@ impl Root {
                 &native,
                 window,
                 move |root, _, event: &WaxwingEvent, window, cx| match event {
+                    // A file, or a folder read before its answer said so.
+                    WaxwingEvent::ShowFile(path) if root.is_folder(ws, run, path, cx) => {
+                        root.show_folder(ws, run, path, window, cx)
+                    }
                     WaxwingEvent::ShowFile(path) => {
                         root.show_file(ws, run, path.clone(), None, window, cx)
                     }
+                    WaxwingEvent::ShowFolder(path) => root.show_folder(ws, run, path, window, cx),
                     WaxwingEvent::OpenLink(url) => root.follow_link(ws, run, url, window, cx),
                     WaxwingEvent::ShowCommand(session) => {
                         root.show_pane(Pane::Commands, window, cx);
@@ -1246,6 +1251,38 @@ impl Root {
         let run = &mut workspace.runs[index];
         run.view = View::Files;
         run.changes.update(cx, |v, cx| v.open_file(file, at, cx));
+        self.focus_active(window, cx);
+        self.save(cx);
+        cx.notify();
+    }
+
+    /// Whether a path of a run's worktree is a folder its tree knows of.
+    fn is_folder(&self, ws: u64, run: u32, path: &str, cx: &App) -> bool {
+        (self.workspaces.iter())
+            .find(|w| w.id == ws)
+            .and_then(|w| w.runs.iter().find(|r| r.id == run))
+            .is_some_and(|r| r.changes.read(cx).is_folder(path))
+    }
+
+    /// Shows a folder of a run in Files' tree, opened and scrolled to.
+    fn show_folder(
+        &mut self,
+        ws: u64,
+        run: u32,
+        folder: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(workspace) = self.workspace_by_id(ws) else {
+            return;
+        };
+        let Some(index) = workspace.runs.iter().position(|r| r.id == run) else {
+            return;
+        };
+        workspace.active_run = index;
+        let run = &mut workspace.runs[index];
+        run.view = View::Files;
+        run.changes.update(cx, |v, cx| v.reveal_folder(folder, cx));
         self.focus_active(window, cx);
         self.save(cx);
         cx.notify();

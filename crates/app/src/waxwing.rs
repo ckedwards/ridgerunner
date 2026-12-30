@@ -321,6 +321,8 @@ fn add_delta(blocks: &mut Vec<Block>, delta: Delta) {
 pub enum WaxwingEvent {
     /// Shows a file of the worktree, by its path there.
     ShowFile(String),
+    /// Shows a folder of the worktree in Files' tree.
+    ShowFolder(String),
     /// Follows a link in the agent's text, as a link in a file is followed.
     OpenLink(String),
     /// Shows the terminal a command ran in, in the Commands tab.
@@ -641,7 +643,7 @@ impl WaxwingView {
                 div()
                     .min_w_0()
                     .text_color(t.text)
-                    .child(Clipped::new(group_summary(calls)).text()),
+                    .child(Clipped::new(group_summary(calls, results)).text()),
             )
             .child(chevron(&group, open, t))
             .child(div().flex_1())
@@ -719,8 +721,19 @@ impl WaxwingView {
                     ),
             );
         } else {
-            for (i, file) in files.iter().enumerate() {
-                line = line.child(self.chip(id, i, file, t, cx));
+            let folders = result
+                .map(|(_, text)| folders_read(text))
+                .unwrap_or_default();
+            let labels = chip_labels(files);
+            for (i, (file, label)) in files.iter().zip(labels).enumerate().take(CHIPS) {
+                let folder = file == "." || folders.contains(file.trim_end_matches('/'));
+                line = line.child(self.chip(id, i, file, label, folder, t, cx));
+            }
+            if files.len() > CHIPS {
+                line = line.child(
+                    (div().flex_none().text_color(t.faint))
+                        .child(format!("+{} more", files.len() - CHIPS)),
+                );
             }
         }
         if result.is_some() {
@@ -755,24 +768,37 @@ impl WaxwingView {
     }
 
     /// A file a call read or edited, as a quiet chip with its type's icon:
-    /// a click shows it in Files.
+    /// a click shows it in Files. A folder has a folder's icon and a `/`,
+    /// and a click shows it in the tree.
+    #[allow(clippy::too_many_arguments)]
     fn chip(
         &self,
         call: &str,
         i: usize,
         file: &str,
+        label: String,
+        folder: bool,
         t: &Theme,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let path = file.to_string();
-        let name = file.rsplit('/').next().unwrap_or(file).to_string();
         let tip = format!("Show {file} in Files");
+        let (icon, label) = match folder {
+            true => (
+                line_icon("icons/folder-open.svg", t)
+                    .size(px(12.))
+                    .text_color(t.folder)
+                    .into_any_element(),
+                format!("{}/", label.trim_end_matches('/')),
+            ),
+            false => (file_icon::view(file, px(12.), t.faint), label),
+        };
         div()
             .id(SharedString::from(format!("file-{call}-{i}")))
             .flex()
             .items_center()
             .gap(px(4.))
-            .min_w_0()
+            .min_w(px(40.))
             .px(px(4.))
             .rounded(px(3.))
             .bg(t.text.opacity(0.06))
@@ -781,11 +807,14 @@ impl WaxwingView {
             .text_color(t.text)
             .hover(|s| s.bg(t.hover).text_color(t.bright))
             .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
-            .child(file_icon::view(file, px(12.), t.faint))
-            .child(Clipped::new(name).text())
+            .child(icon)
+            .child(Clipped::new(label).text())
             .on_click(cx.listener(move |_, _, _, cx| {
                 cx.stop_propagation();
-                cx.emit(WaxwingEvent::ShowFile(path.clone()))
+                cx.emit(match folder {
+                    true => WaxwingEvent::ShowFolder(path.clone()),
+                    false => WaxwingEvent::ShowFile(path.clone()),
+                })
             }))
             .into_any_element()
     }
@@ -805,7 +834,7 @@ impl WaxwingView {
         let (label, body) = match call.name {
             SHELL => ("Output", tail(text, 40)),
             _ if error => ("What went wrong", head(text, 20)),
-            READ => ("The file", head(&without_headers(text), 12)),
+            READ => (read_label(text), head(&without_headers(text), 12)),
             SEARCH => ("Matches", head(text, 20)),
             EDIT => ("The change", head(text, 40)),
             _ => ("What came back", head(text, 20)),
@@ -1252,8 +1281,19 @@ fn tool_icon(name: &str) -> &'static str {
 }
 
 /// What tool calls in a row did, in the order they first did each:
-/// "Read 3 files, searched 1 time".
-fn group_summary(calls: &[Call]) -> String {
+/// "Read 3 files, searched 1 time". A read's folders are counted apart,
+/// once its answer has said which they are.
+fn group_summary(calls: &[Call], results: &HashMap<&str, (bool, &str)>) -> String {
+    let mut folders: HashSet<&str> = HashSet::new();
+    for call in calls.iter().filter(|c| c.name == waxwing_tools::READ) {
+        let read = results.get(call.id).map(|(_, text)| folders_read(text));
+        for file in call.files {
+            let path = file.trim_end_matches('/');
+            if file == "." || read.as_ref().is_some_and(|r| r.contains(path)) {
+                folders.insert(file);
+            }
+        }
+    }
     let mut kinds: Vec<(&str, usize, HashSet<&str>)> = Vec::new();
     for call in calls {
         let kind = match kinds.iter_mut().find(|(k, ..)| *k == call.name) {
@@ -1271,20 +1311,29 @@ fn group_summary(calls: &[Call]) -> String {
         n => format!("{n} {many}"),
     };
     let parts: Vec<String> = (kinds.iter())
-        .map(|(name, calls, files)| {
+        .map(|(name, used, files)| {
             // A read or an edit without a file named counts as one.
-            let files = if files.is_empty() {
-                *calls
-            } else {
-                files.len()
-            };
+            let files = if files.is_empty() { *used } else { files.len() };
             match *name {
-                waxwing_tools::READ => format!("read {}", count(files, "file", "files")),
+                waxwing_tools::READ => {
+                    let dirs = (call_files(calls, name).iter())
+                        .filter(|f| folders.contains(*f))
+                        .count();
+                    match (files - dirs, dirs) {
+                        (_, 0) => format!("read {}", count(files, "file", "files")),
+                        (0, d) => format!("read {}", count(d, "folder", "folders")),
+                        (f, d) => format!(
+                            "read {} and {}",
+                            count(f, "file", "files"),
+                            count(d, "folder", "folders")
+                        ),
+                    }
+                }
                 waxwing_tools::EDIT => format!("edited {}", count(files, "file", "files")),
-                waxwing_tools::SEARCH => format!("searched {}", count(*calls, "time", "times")),
-                waxwing_tools::SHELL => format!("ran {}", count(*calls, "command", "commands")),
+                waxwing_tools::SEARCH => format!("searched {}", count(*used, "time", "times")),
+                waxwing_tools::SHELL => format!("ran {}", count(*used, "command", "commands")),
                 waxwing_tools::TODO => "updated the plan".to_string(),
-                _ => format!("used {}", count(*calls, "tool", "tools")),
+                _ => format!("used {}", count(*used, "tool", "tools")),
             }
         })
         .collect();
@@ -1294,6 +1343,21 @@ fn group_summary(calls: &[Call]) -> String {
         Some(first) => first.to_uppercase().chain(chars).collect(),
         None => text,
     }
+}
+
+/// The files the calls of one tool named, each once.
+fn call_files<'a>(calls: &[Call<'a>], name: &str) -> Vec<&'a str> {
+    let mut files: Vec<&str> = Vec::new();
+    for file in calls
+        .iter()
+        .filter(|c| c.name == name)
+        .flat_map(|c| c.files)
+    {
+        if !files.contains(&file.as_str()) {
+            files.push(file);
+        }
+    }
+    files
 }
 
 /// What came of a call, on the right of its line.
@@ -1322,16 +1386,28 @@ fn outcome(name: &str, result: Option<&(bool, &str)>) -> Outcome {
         }
         _ if *error => said("failed".into()),
         waxwing_tools::READ => {
-            let headers: Vec<&str> = (text.lines())
-                .filter(|l| l.starts_with("== ") && l.ends_with(" =="))
-                .collect();
-            match headers.as_slice() {
-                [one] => one
-                    .rsplit_once(" (")
-                    .and_then(|(_, n)| n.strip_suffix(" lines) =="))
+            let (files, folders) = read_counts(text);
+            let count = |n: usize, one: &str, many: &str| match n {
+                1 => format!("1 {one}"),
+                n => format!("{n} {many}"),
+            };
+            match (files, folders) {
+                (1, 0) => (text.lines())
+                    .find_map(|l| {
+                        l.strip_prefix("== ")?
+                            .rsplit_once(" (")?
+                            .1
+                            .strip_suffix(" lines) ==")
+                    })
                     .map_or_else(|| said(String::new()), |n| said(format!("{n} lines"))),
-                [] => said(String::new()),
-                many => said(format!("{} files", many.len())),
+                (0, 0) => said(String::new()),
+                (0, n) => said(count(n, "folder", "folders")),
+                (n, 0) => said(count(n, "file", "files")),
+                (f, d) => said(format!(
+                    "{}, {}",
+                    count(f, "file", "files"),
+                    count(d, "folder", "folders")
+                )),
             }
         }
         waxwing_tools::SEARCH if text.starts_with("No matches") => said("no matches".into()),
@@ -1358,6 +1434,61 @@ fn outcome(name: &str, result: Option<&(bool, &str)>) -> Outcome {
         }
         _ => said(String::new()),
     }
+}
+
+/// The most chips a call's line shows; the rest are counted.
+const CHIPS: usize = 3;
+
+/// The files' headers in a read's answer, `== path (N lines) ==`, or
+/// `== path/ ==` for a folder.
+fn read_headers(text: &str) -> impl Iterator<Item = &str> {
+    (text.lines()).filter_map(|l| l.strip_prefix("== ")?.strip_suffix(" =="))
+}
+
+/// The folders a read listed, by their paths.
+fn folders_read(text: &str) -> HashSet<&str> {
+    read_headers(text)
+        .filter_map(|h| h.strip_suffix('/'))
+        .collect()
+}
+
+/// How many files and folders a read's answer has.
+fn read_counts(text: &str) -> (usize, usize) {
+    let folders = read_headers(text).filter(|h| h.ends_with('/')).count();
+    (read_headers(text).count() - folders, folders)
+}
+
+/// What an opened read's box is headed.
+fn read_label(text: &str) -> &'static str {
+    match read_counts(text) {
+        (0, 1) => "The folder",
+        (0, n) if n > 1 => "The folders",
+        (1, 0) | (0, 0) => "The file",
+        _ => "The files",
+    }
+}
+
+/// Each file's name on its chip: the last part of its path, with as many
+/// folders before it as tell it from the call's others of that name.
+fn chip_labels(files: &[String]) -> Vec<String> {
+    let parts: Vec<Vec<&str>> = (files.iter())
+        .map(|f| f.trim_end_matches('/').split('/').collect())
+        .collect();
+    (parts.iter())
+        .map(|mine| {
+            let mut n = 1;
+            while n < mine.len()
+                && parts.iter().any(|other| {
+                    !std::ptr::eq(other, mine)
+                        && other.len() >= n
+                        && other[other.len() - n..] == mine[mine.len() - n..]
+                })
+            {
+                n += 1;
+            }
+            mine[mine.len().saturating_sub(n)..].join("/")
+        })
+        .collect()
 }
 
 /// A line that folds open: the whole width, lit on hover, its fold mark
@@ -1792,7 +1923,7 @@ mod tests {
             panic!("not calls");
         };
         assert_eq!(
-            group_summary(calls),
+            group_summary(calls, &HashMap::new()),
             "Read 2 files, searched 1 time, edited 1 file"
         );
     }
@@ -1823,6 +1954,57 @@ mod tests {
         assert_eq!(
             outcome("edit", Some(&(true, "Nothing was written."))),
             said("failed", true)
+        );
+    }
+
+    #[test]
+    fn chips_tell_files_of_one_name_apart_and_know_folders() {
+        let files: Vec<String> = ["packages/api/src", "packages/server/src", "a/b/x.rs", "."]
+            .map(String::from)
+            .into();
+        assert_eq!(chip_labels(&files), ["api/src", "server/src", "x.rs", "."]);
+        let same: Vec<String> = ["a/src/lib.rs", "b/src/lib.rs"].map(String::from).into();
+        assert_eq!(chip_labels(&same), ["a/src/lib.rs", "b/src/lib.rs"]);
+        let read = "== ./ ==\n.github/\nREADME.md\n\n== packages/api/src/ ==\nindex.ts\n\n== README.md (126 lines) ==\n1 x\n";
+        let folders = folders_read(read);
+        assert!(folders.contains(".") && folders.contains("packages/api/src"));
+        assert!(!folders.contains("README.md"));
+        assert_eq!(
+            outcome("read", Some(&(false, read))),
+            Outcome::Said("1 file, 2 folders".into(), false)
+        );
+        assert_eq!(read_label(read), "The files");
+        let calls = [
+            Call {
+                id: "r1",
+                name: "read",
+                summary: "",
+                files: &files[..2],
+            },
+            Call {
+                id: "r2",
+                name: "read",
+                summary: "",
+                files: &files[2..],
+            },
+        ];
+        let mut results = HashMap::new();
+        results.insert(
+            "r1",
+            (
+                false,
+                "== packages/api/src/ ==\nx\n\n== packages/server/src/ ==\ny\n",
+            ),
+        );
+        assert_eq!(group_summary(&calls, &results), "Read 1 file and 3 folders");
+        assert_eq!(
+            group_summary(&calls, &HashMap::new()),
+            "Read 3 files and 1 folder"
+        );
+        assert_eq!(read_label("== src/ ==\na.ts\n"), "The folder");
+        assert_eq!(
+            outcome("read", Some(&(false, "== src/ ==\na.ts\n"))),
+            Outcome::Said("1 folder".into(), false)
         );
     }
 
