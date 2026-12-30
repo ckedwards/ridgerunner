@@ -293,6 +293,13 @@ pub enum Request {
     Stack {
         path: String,
     },
+    /// Sets the upstreams of the branch checked out in `path` and of its
+    /// stack's to their own on `origin`, for those pushed there, where they
+    /// have none or the trunk's. Answered only if it fails, by
+    /// `Event::Error`.
+    TrackPushed {
+        path: String,
+    },
     /// Moves the worktree at `path` along its stack, through `gh stack`.
     StackMove {
         path: String,
@@ -660,6 +667,12 @@ pub struct ShellWorktrees {
     pub now: String,
     /// The shell's folder has been removed, as with its worktree.
     pub removed: bool,
+}
+
+/// Whether `path`, changed in a repository's git directory, is a remote's
+/// branch here, or a folder of them: a push or a fetch moved one.
+pub fn is_remote_ref(path: &str) -> bool {
+    path.contains("/refs/remotes/") || path.ends_with("/refs/remotes")
 }
 
 /// A branch's stack, as `gh stack` keeps it.

@@ -31,6 +31,7 @@ mod pull;
 mod record;
 mod sync;
 mod tree;
+mod upstream;
 mod waxwing;
 
 use portable_pty::{CommandBuilder, MasterPty, PtySize, native_pty_system};
@@ -1491,6 +1492,15 @@ fn handle(
                 let _ = tx.send(Event::Stack { path, stack });
             });
         }
+        Request::TrackPushed { path } => {
+            let tx = tx.clone();
+            coalesced(running, format!("track {path}"), move || {
+                if let Err(e) = upstream::track_pushed(&path) {
+                    let message = format!("{path}: couldn't set an upstream: {e}");
+                    let _ = tx.send(Event::Error { message });
+                }
+            });
+        }
         Request::StackMove { path, to } => {
             let tx = tx.clone();
             std::thread::spawn(move || {
@@ -1645,13 +1655,7 @@ fn shell_worktrees(run: &str, started: &str, cwd: &str) -> Option<proto::ShellWo
 /// directory, holding the branch checked out in `path`.
 fn stack(path: &str) -> Option<proto::Stack> {
     let branch = git(path, &["symbolic-ref", "--short", "-q", "HEAD"]).ok()?;
-    let common = git(
-        path,
-        &["rev-parse", "--path-format=absolute", "--git-common-dir"],
-    )
-    .ok()?;
-    let file = std::fs::read_to_string(Path::new(&common).join("gh-stack")).ok()?;
-    let (trunk, branches) = find_stack(&file, &branch)?;
+    let (trunk, branches) = find_stack(&stack_file(path)?, &branch)?;
     // Branches gone here, as after a merge and a prune, are left out.
     let branches: Vec<String> = branches
         .into_iter()
@@ -1668,6 +1672,16 @@ fn stack(path: &str) -> Option<proto::Stack> {
         needs_rebase,
         can_move: has_gh_stack(),
     })
+}
+
+/// `gh stack`'s file for the repository holding `path`, if it has one.
+fn stack_file(path: &str) -> Option<String> {
+    let common = git(
+        path,
+        &["rev-parse", "--path-format=absolute", "--git-common-dir"],
+    )
+    .ok()?;
+    std::fs::read_to_string(Path::new(&common).join("gh-stack")).ok()
 }
 
 /// The trunk and branches, from the bottom, of the stack in `gh stack`'s
@@ -1775,13 +1789,8 @@ fn stack_move(path: &str, to: &proto::StackMove) -> Result<(), String> {
             }
             let branch = git(path, &["symbolic-ref", "--short", "-q", "HEAD"])
                 .map_err(|_| "no branch checked out".to_string())?;
-            let common = git(
-                path,
-                &["rev-parse", "--path-format=absolute", "--git-common-dir"],
-            )?;
-            let file = std::fs::read_to_string(Path::new(&common).join("gh-stack")).ok();
             quiet_git = true;
-            pull_args(file.as_deref(), &branch)?
+            pull_args(stack_file(path).as_deref(), &branch)?
         }
     };
     let mut command = in_login_shell("gh", &args);
@@ -3693,12 +3702,24 @@ fn branch_delete(path: &str, branch: &str, force: bool) -> Result<Option<String>
 
 /// `<repo>.worktrees/<branch>`, with the branch's slashes as dashes, made
 /// with `--lock` so git in another worktree's container never prunes it.
+/// With `--no-track`, or git makes a `base` on a remote its upstream: a pull
+/// would then bring in the trunk, and a push could go to it. It gets its own
+/// once it's pushed, from [`upstream::track_pushed`].
 fn worktree_add(path: &str, branch: &str, base: &str) -> Result<String, String> {
     let repo = git(path, &["rev-parse", "--show-toplevel"])?;
     let folder = format!("{repo}.worktrees/{}", worktree_folder(branch));
     git(
         &repo,
-        &["worktree", "add", "--lock", "-b", branch, &folder, base],
+        &[
+            "worktree",
+            "add",
+            "--lock",
+            "--no-track",
+            "-b",
+            branch,
+            &folder,
+            base,
+        ],
     )?;
     Ok(folder)
 }
@@ -4053,6 +4074,8 @@ fn git_dirs(root: &Path) -> Vec<(PathBuf, notify::RecursiveMode)> {
     if common != own {
         dirs.push((common.clone(), NonRecursive));
     }
+    // For the remote's folder below, not there until the first push or fetch.
+    dirs.push((common.join("refs"), NonRecursive));
     dirs.push((common.join("refs/heads"), Recursive));
     dirs.push((common.join("refs/remotes"), Recursive));
     dirs
@@ -4909,10 +4932,24 @@ mod tests {
 
     /// A repository of its own in the temporary folder, with `main` and a
     /// first commit, removed when dropped.
-    struct Repo(std::path::PathBuf);
+    pub struct Repo(pub std::path::PathBuf);
 
     impl Repo {
-        fn new(name: &str) -> Self {
+        pub fn new(name: &str) -> Self {
+            let repo = Self::folder(name);
+            repo.git(&["init", "-q", "-b", "main"]);
+            repo.commit("first");
+            repo
+        }
+
+        /// One with no checkout and no commits, to push to.
+        pub fn bare(name: &str) -> Self {
+            let repo = Self::folder(name);
+            repo.git(&["init", "-q", "--bare", "-b", "main"]);
+            repo
+        }
+
+        fn folder(name: &str) -> Self {
             let dir = temp_dir().join(format!(
                 "ridged-test-{name}-{}-{:?}",
                 std::process::id(),
@@ -4920,17 +4957,14 @@ mod tests {
             ));
             let _ = std::fs::remove_dir_all(&dir);
             std::fs::create_dir_all(&dir).unwrap();
-            let repo = Self(dir);
-            repo.git(&["init", "-q", "-b", "main"]);
-            repo.commit("first");
-            repo
+            Self(dir)
         }
 
-        fn path(&self) -> &str {
+        pub fn path(&self) -> &str {
             self.0.to_str().unwrap()
         }
 
-        fn git(&self, args: &[&str]) -> String {
+        pub fn git(&self, args: &[&str]) -> String {
             let mut all = vec![
                 "-c",
                 "user.name=t",
@@ -4943,7 +4977,7 @@ mod tests {
             git(self.path(), &all).unwrap()
         }
 
-        fn commit(&self, message: &str) {
+        pub fn commit(&self, message: &str) {
             self.git(&["commit", "-q", "--allow-empty", "-m", message]);
         }
     }
@@ -5033,6 +5067,23 @@ mod tests {
         repo.git(&["config", "branch.run.remote", "origin"]);
         repo.git(&["config", "branch.run.merge", "refs/heads/main"]);
         assert_eq!(merge("run"), proto::Merge::NoCommits);
+    }
+
+    #[test]
+    fn a_new_branch_has_no_upstream_until_it_is_pushed() {
+        let origin = Repo::bare("no-track-origin");
+        let repo = Repo::new("no-track");
+        repo.git(&["remote", "add", "origin", origin.path()]);
+        repo.git(&["push", "-q", "origin", "main"]);
+        // Whatever the user's git would do.
+        repo.git(&["config", "branch.autoSetupMerge", "always"]);
+        let worktree = worktree_add(repo.path(), "run", "origin/main").unwrap();
+        assert!(git(&worktree, &["rev-parse", "--abbrev-ref", "@{upstream}"]).is_err());
+        // Asked before it's pushed, as when its watch begins: still an empty
+        // branch, not a merged one.
+        upstream::track_pushed(&worktree).unwrap();
+        let state = branch_state(repo.path(), "run").unwrap();
+        assert_eq!(state.merge, proto::Merge::NoCommits);
     }
 
     #[test]
@@ -5645,6 +5696,87 @@ mod tests {
 
         write_frame(&mut app, &watch).unwrap();
         assert!(until(&removed));
+    }
+
+    /// A push made in a shell is heard as a change to the remote's branch,
+    /// the repository's first too, when it has no folder for remotes yet; and
+    /// setting the upstream for it isn't heard as another.
+    #[test]
+    fn a_push_is_heard_and_its_branch_tracked_once() {
+        let origin = Repo::bare("push-heard-origin");
+        let repo = Repo::new("push-heard");
+        repo.git(&["remote", "add", "origin", origin.path()]);
+        let worktree = worktree_add(repo.path(), "feat/heard", "main").unwrap();
+        let (mut app, events) = connected(&test_server());
+        for path in [repo.path(), &worktree] {
+            let path = path.to_string();
+            write_frame(&mut app, &Request::Watch { path, all: false }).unwrap();
+        }
+        let mut watching = 0;
+        while watching < 2 {
+            if let Event::Watching { .. } = events.recv_timeout(Duration::from_secs(30)).unwrap() {
+                watching += 1;
+            }
+        }
+        // What's heard until a second goes by with nothing, by folder.
+        let heard = || {
+            let mut heard: Vec<(String, String)> = Vec::new();
+            while let Ok(event) = events.recv_timeout(Duration::from_secs(1)) {
+                match event {
+                    Event::Changed { root, paths } => {
+                        heard.extend(paths.into_iter().map(|p| (root.clone(), p)))
+                    }
+                    Event::Error { message } => panic!("{message}"),
+                    _ => {}
+                }
+            }
+            heard
+        };
+        heard();
+        for push in ["first", "second"] {
+            git(
+                &worktree,
+                &[
+                    "-c",
+                    "user.name=t",
+                    "-c",
+                    "user.email=t@example.com",
+                    "commit",
+                    "-q",
+                    "--allow-empty",
+                    "-m",
+                    push,
+                ],
+            )
+            .unwrap();
+            git(&worktree, &["push", "-q", "origin", "feat/heard"]).unwrap();
+            let after = heard();
+            for root in [repo.path(), &worktree] {
+                assert!(
+                    (after.iter()).any(|(r, p)| r == root && proto::is_remote_ref(p)),
+                    "{root} didn't hear the {push} push: {after:?}"
+                );
+            }
+            // Both runs ask, at once.
+            for path in [repo.path(), &worktree] {
+                let path = path.to_string();
+                write_frame(&mut app, &Request::TrackPushed { path }).unwrap();
+            }
+            let after = heard();
+            assert!(
+                !after.iter().any(|(_, p)| proto::is_remote_ref(p)),
+                "{after:?}"
+            );
+            assert_eq!(
+                after.iter().any(|(_, p)| p.ends_with("/config")),
+                push == "first",
+                "{after:?}"
+            );
+            assert_eq!(
+                git(&worktree, &["rev-parse", "--abbrev-ref", "@{upstream}"]),
+                Ok("origin/feat/heard".into())
+            );
+        }
     }
 
     /// Whether an inotify instance of this process watches the folder at

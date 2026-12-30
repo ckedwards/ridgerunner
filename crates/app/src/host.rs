@@ -2105,7 +2105,13 @@ impl Host {
                 });
             }
             Event::Error { message } => eprintln!("ridged: {message}"),
-            Event::Hello { .. } | Event::Watching { .. } => {}
+            Event::Hello { .. } => {}
+            Event::Watching { path, .. } => {
+                // One pushed while nothing watched, as with the app closed.
+                if self.branches.contains_key(&path) {
+                    self.send(Request::TrackPushed { path });
+                }
+            }
             Event::Changed { root, paths } => {
                 // A checkout moves HEAD: the folder's branch is asked again.
                 if self.branches.contains_key(&root) {
@@ -2118,6 +2124,10 @@ impl Host {
                         // The stack's file, or a branch below that moved
                         // and may need the branch rebased on it.
                         self.send(Request::Stack { path: root.clone() });
+                    }
+                    // Pushed, by whoever and whatever ran it.
+                    if paths.iter().any(|p| proto::is_remote_ref(p)) {
+                        self.send(Request::TrackPushed { path: root.clone() });
                     }
                 }
                 self.tell_watchers(&root, cx)
