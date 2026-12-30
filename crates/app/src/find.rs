@@ -5,6 +5,7 @@
 
 use crate::field;
 use crate::page_tab::button;
+use crate::shortcuts::{Id, Keys};
 use crate::theme::Theme;
 use browser::{PageEvent, PageView};
 use gpui::{
@@ -213,6 +214,9 @@ impl Render for FindBox {
             (true, Some((current, None))) => format!("{}", current + 1),
         };
         let found = matches!(found, Some((_, Some(n))) if n > 0);
+        // The keys that work wherever the keys are: Enter, Shift+Enter and
+        // Esc work only in the field.
+        let keys = cx.global::<Keys>();
         div()
             .flex()
             .items_center()
@@ -253,7 +257,7 @@ impl Render for FindBox {
                     &t,
                     "page-find-previous",
                     "icons/chevron-up.svg",
-                    "Previous  Shift+Enter",
+                    format!("Previous  {}", keys.label(Id::FindPrevious)),
                     found,
                 )
                 .on_click(cx.listener(|this, _, _, cx| this.step(false, cx))),
@@ -263,13 +267,13 @@ impl Render for FindBox {
                     &t,
                     "page-find-next",
                     "icons/chevron-down.svg",
-                    "Next  Enter",
+                    format!("Next  {}", keys.label(Id::FindNext)),
                     found,
                 )
                 .on_click(cx.listener(|this, _, _, cx| this.step(true, cx))),
             )
             .child(
-                button(&t, "page-find-close", "icons/close.svg", "Close  Esc", true)
+                button(&t, "page-find-close", "icons/close.svg", "Close", true)
                     .on_click(cx.listener(|this, _, window, cx| this.close(window, cx))),
             )
             .into_any_element()
