@@ -52,8 +52,8 @@ pub fn start() -> Result<Start, String> {
     let source = config.key_source();
     let key = source.resolve().map_err(|why| {
         format!(
-            "{why} Waxwing reads its Anthropic API key from {}, as its config at {path} says \
-             (`[key]` with `env`, `command` or `keychain`).",
+            "{why} Waxwing reads its Anthropic API key from {}, as its config at {path} says. \
+             Set it up in Settings, under Waxwing.",
             source.describe()
         )
     })?;

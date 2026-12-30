@@ -1,4 +1,4 @@
-//! The settings dialog: one card in three tabs, opened with Ctrl+, or the
+//! The settings dialog: one card in five tabs, opened with Ctrl+, or the
 //! gear in the title bar. A change applies at once and is saved with the
 //! state.
 //!
@@ -6,17 +6,20 @@
 //! holds the twelve themes in a grid, dark beside light, each drawn as a
 //! small window in its own colors. The app follows the system's light or
 //! dark until a theme is clicked, and again after Reset. Shortcuts lists
-//! every keyboard shortcut, whose keys change from a click. Advanced holds
-//! the cookie handoff, with the extension's state in each browser. The tabs
-//! are the same size, so switching doesn't move the dialog.
+//! every keyboard shortcut, whose keys change from a click. Waxwing holds
+//! Waxwing's config: where its key comes from, its model and the rest.
+//! Advanced holds the cookie handoff, with the extension's state in each
+//! browser. The tabs are the same size, so switching doesn't move the dialog.
 
 mod shortcuts;
+pub(super) mod waxwing_tab;
 
 use super::*;
 use crate::state::{AgentRuns, Appearance, SCROLLBACKS};
 use crate::theme::Pair;
 use gpui::ScrollHandle;
 use gpui_kit::component::scroll::{Scrollbar, ScrollbarMode};
+use waxwing_tab::{SOURCES, WaxwingTab};
 
 /// General's settings, by number.
 const SOUNDS: usize = 0;
@@ -62,6 +65,7 @@ enum Tab {
     General,
     Themes,
     Shortcuts,
+    Waxwing,
     Advanced,
 }
 
@@ -90,6 +94,7 @@ pub(super) struct Settings {
     recording: Option<shortcuts::Recording>,
     /// Looking at the browsers again, while Advanced is shown.
     _browsers: Option<gpui::Task<()>>,
+    waxwing: WaxwingTab,
 }
 
 /// A cell's pair and whether it's the dark one.
@@ -117,6 +122,7 @@ impl Root {
             shortcut_scroll: ScrollHandle::new(),
             recording: None,
             _browsers: None,
+            waxwing: WaxwingTab::default(),
         });
         cx.notify();
     }
@@ -270,6 +276,7 @@ impl Root {
         settings._browsers = None;
         settings.pick = match tab {
             Tab::General => Pick::Setting(GENERAL[0]),
+            Tab::Waxwing => Pick::Setting(waxwing_tab::ROWS[0]),
             Tab::Advanced => Pick::Setting(HANDOFF),
             Tab::Themes => {
                 let at = cell_of(&Theme::get(cx));
@@ -359,6 +366,11 @@ impl Root {
             AGENT => self.default_agent = Some(AgentKind::ALL[index % AgentKind::ALL.len()]),
             AGENT_RUNS => self.agent_runs = AGENT_RUNS_ALL[index % AGENT_RUNS_ALL.len()],
             HANDOFF => self.set_cookie_handoff(!self.cookie_handoff, cx),
+            waxwing_tab::SOURCE => self.pick_waxwing_source(SOURCES[index % SOURCES.len()], cx),
+            waxwing_tab::EFFORT => {
+                let all = waxwing_wire::Effort::ALL;
+                self.set_waxwing_effort(all[index % all.len()], cx)
+            }
             HANDOFF_404 => self.set_handoff_quiet(Default::default(), cx),
             _ => {}
         }
@@ -388,6 +400,10 @@ impl Root {
                 let on = self.default_agent.unwrap_or_default();
                 let at = AgentKind::ALL.iter().position(|k| *k == on);
                 moved(at.unwrap_or(0), AgentKind::ALL.len())
+            }
+            waxwing_tab::SOURCE | waxwing_tab::EFFORT => {
+                let (at, n) = self.waxwing_choice(setting);
+                moved(at, n)
             }
             _ => 0,
         };
@@ -420,10 +436,14 @@ impl Root {
                 let other = match tab {
                     Tab::General => Tab::Themes,
                     Tab::Themes => Tab::Shortcuts,
-                    Tab::Shortcuts => Tab::Advanced,
+                    Tab::Shortcuts => Tab::Waxwing,
+                    Tab::Waxwing => Tab::Advanced,
                     Tab::Advanced => Tab::General,
                 };
                 self.settings_tab(other, cx);
+                if other == Tab::Waxwing {
+                    self.open_waxwing_tab(window, cx);
+                }
             }
             _ => match (tab, pick) {
                 (Tab::General, Pick::Setting(setting)) => {
@@ -461,6 +481,20 @@ impl Root {
                         _ => {}
                     }
                 }
+                (Tab::Waxwing, Pick::Setting(setting)) => {
+                    let rows = waxwing_tab::ROWS;
+                    let at = rows.iter().position(|s| *s == setting).unwrap_or(0);
+                    let n = rows.len();
+                    let choice = matches!(setting, waxwing_tab::SOURCE | waxwing_tab::EFFORT);
+                    match key {
+                        "up" => self.move_pick(Pick::Setting(rows[(at + n - 1) % n])),
+                        "down" => self.move_pick(Pick::Setting(rows[(at + 1) % n])),
+                        "left" if choice => self.step_setting(setting, -1, cx),
+                        "right" | "space" | "enter" if choice => self.step_setting(setting, 1, cx),
+                        "space" | "enter" => self.focus_waxwing_row(setting, window, cx),
+                        _ => {}
+                    }
+                }
                 (Tab::Advanced, Pick::Setting(setting)) => {
                     let n = if self.cookie_handoff {
                         ADVANCED.len()
@@ -478,7 +512,7 @@ impl Root {
                         _ => {}
                     }
                 }
-                (Tab::General | Tab::Advanced, _)
+                (Tab::General | Tab::Waxwing | Tab::Advanced, _)
                 | (Tab::Themes, Pick::Setting(_) | Pick::Shortcut(_))
                 | (Tab::Shortcuts, _) => {}
             },
@@ -530,7 +564,12 @@ impl Root {
                 .text_color(if on { t.bright } else { t.muted })
                 .cursor_pointer()
                 .when(!on, |d| d.hover(|s| s.text_color(t.text)))
-                .on_click(cx.listener(move |this, _, _, cx| this.settings_tab(tab, cx)))
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.settings_tab(tab, cx);
+                    if tab == Tab::Waxwing {
+                        this.open_waxwing_tab(window, cx);
+                    }
+                }))
                 .child(label)
         };
         let tabs = div()
@@ -541,11 +580,13 @@ impl Root {
             .child(tab_button(Tab::General, "General", cx))
             .child(tab_button(Tab::Themes, "Themes", cx))
             .child(tab_button(Tab::Shortcuts, "Shortcuts", cx))
+            .child(tab_button(Tab::Waxwing, "Waxwing", cx))
             .child(tab_button(Tab::Advanced, "Advanced", cx));
         let page = match settings.tab {
             Tab::General => self.general_page(&t, settings.pick, cx),
             Tab::Themes => self.themes_page(&t, settings, cx),
             Tab::Shortcuts => self.shortcuts_page(&t, settings, cx),
+            Tab::Waxwing => self.waxwing_page(&t, settings, cx),
             Tab::Advanced => self.advanced_page(&t, settings.pick, cx),
         };
         // One height for every tab, so switching doesn't move the dialog: as
@@ -558,6 +599,9 @@ impl Root {
             Tab::General => "↑↓ moves · ←→ or Space changes · Tab switches tabs · Esc closes",
             Tab::Themes => "Arrows move · Space or Enter uses one · Tab switches tabs · Esc closes",
             Tab::Shortcuts => shortcuts::hint(settings.recording.as_ref()),
+            Tab::Waxwing => {
+                "↑↓ moves · ←→ changes · Enter types in a field · Tab switches tabs · Esc closes"
+            }
             Tab::Advanced => "↑↓ moves · Space changes · Tab switches tabs · Esc closes",
         };
         let card = dialog_card(&t, 680.)

@@ -143,6 +143,8 @@ pub struct Root {
     handoff_starts: std::collections::BTreeMap<String, String>,
     handoff_fields: (Entity<InputState>, Entity<InputState>),
     handoff_start_error: Option<String>,
+    /// Settings' Waxwing tab's fields.
+    waxwing_fields: settings::waxwing_tab::Fields,
     /// The browsers and the extension's state in each, for Settings'
     /// Advanced tab, and why turning the handoff on failed, if it did.
     handoff_browsers: Vec<crate::handoff::BrowserState>,
@@ -444,6 +446,7 @@ impl Root {
             })
             .detach();
         }
+        let waxwing_fields = settings::waxwing_tab::Fields::new(window, cx);
         let mut root = Self {
             workspaces: Vec::new(),
             active: 0,
@@ -470,6 +473,7 @@ impl Root {
             handoff_starts: state.handoff_starts,
             handoff_fields,
             handoff_start_error: None,
+            waxwing_fields,
             handoff_browsers: Vec::new(),
             handoff_error: None,
             page_tab_events: std::collections::HashMap::new(),
@@ -2555,7 +2559,7 @@ impl Root {
         }
         if self.settings.is_some() {
             // A field of Settings' takes what's typed, all but leaving it.
-            if self.handoff_field_key(ev, window, cx) {
+            if self.handoff_field_key(ev, window, cx) || self.waxwing_field_key(ev, window, cx) {
                 return;
             }
             self.settings_key(ev, window, cx);
