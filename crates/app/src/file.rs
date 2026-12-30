@@ -36,9 +36,12 @@ use proto::{FileText, WriteRefused};
 use std::sync::Arc;
 use std::time::Duration;
 
-// Bound to its keys, and the find bar's replace buttons to theirs, from the
-// shortcuts' table, in `crate::shortcuts`.
-actions!(file, [Save, SaveAs]);
+// Bound to their keys, and the find bar's replace buttons to theirs, from
+// the shortcuts' table, in `crate::shortcuts`.
+actions!(
+    file,
+    [Save, SaveAs, Find, FindNext, FindPrevious, FindAndReplace]
+);
 
 /// The file view asks for Save As: its keys, or a scratchpad's first save.
 /// The window, which knows where the view is, opens the dialog.
@@ -56,6 +59,13 @@ impl gpui::Global for PageEngine {}
 pub struct OpenLink(pub String);
 
 impl gpui::EventEmitter<OpenLink> for FileView {}
+
+/// Where find finds, in a file tab.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Finding {
+    Rendered,
+    Source,
+}
 
 /// What a file is shown as, for the agent that opened it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -635,8 +645,7 @@ impl FileView {
         });
     }
 
-    /// The keys while the rendered markdown is shown: Ctrl+F, Find Next and
-    /// Find Previous, and Esc in the find box, taken before the page's.
+    /// Esc in the rendered markdown's find box, taken before the page's.
     fn rendered_key(
         &mut self,
         ev: &gpui::KeyDownEvent,
@@ -644,17 +653,57 @@ impl FileView {
         cx: &mut Context<Self>,
     ) {
         if self.find.update(cx, |f, cx| f.escape(ev, window, cx)) {
-            return cx.stop_propagation();
+            cx.stop_propagation();
         }
-        match cx.global::<Keys>().find(KeyPlace::File, &ev.keystroke) {
-            Some(Id::FindRendered) => self.find.update(cx, |f, cx| f.open(window, cx)),
-            Some(id @ (Id::FindNextRendered | Id::FindPreviousRendered)) => {
-                let forward = id == Id::FindNextRendered;
-                self.find.update(cx, |f, cx| f.next(forward, window, cx));
-            }
-            _ => return,
+    }
+
+    /// What find finds in, as shown now: the rendered markdown, with its
+    /// find box, or the source, with the editor's find bar. Neither for a
+    /// picture, a PDF (pdf.js has its own) or a conflict's list.
+    fn finds_in(&self) -> Option<Finding> {
+        if self.diff.is_some() || self.shows_picture() || self.pdf.is_some() {
+            return None;
         }
-        cx.stop_propagation();
+        Some(match self.rendered {
+            Some(true) => Finding::Rendered,
+            _ => Finding::Source,
+        })
+    }
+
+    /// Find: the find box, or the editor's find bar, opened with the text
+    /// selected, or the text it had.
+    fn find_action(&mut self, _: &Find, window: &mut Window, cx: &mut Context<Self>) {
+        match self.finds_in() {
+            Some(Finding::Rendered) => self.find.update(cx, |f, cx| f.open(window, cx)),
+            Some(Finding::Source) => self.editor.update(cx, |e, cx| e.open_search(false, cx)),
+            None => cx.propagate(),
+        }
+    }
+
+    /// Find and replace: the editor's find bar with its replace field.
+    fn replace_action(&mut self, _: &FindAndReplace, _: &mut Window, cx: &mut Context<Self>) {
+        match self.finds_in() {
+            Some(Finding::Source) => self.editor.update(cx, |e, cx| e.open_search(true, cx)),
+            _ => cx.propagate(),
+        }
+    }
+
+    /// Find next, or Find previous, the keys staying where they are; a
+    /// closed find opens again with what it had.
+    fn find_next(&mut self, forward: bool, window: &mut Window, cx: &mut Context<Self>) {
+        match self.finds_in() {
+            Some(Finding::Rendered) => self.find.update(cx, |f, cx| f.next(forward, window, cx)),
+            Some(Finding::Source) => self.editor.update(cx, |e, cx| {
+                if !e.search_session().is_active() {
+                    e.open_search(false, cx);
+                } else if forward {
+                    e.next_search_match(cx);
+                } else {
+                    e.previous_search_match(cx);
+                }
+            }),
+            None => cx.propagate(),
+        }
     }
 
     /// Shows `picture` in place of the one shown, letting that one's
@@ -1876,6 +1925,12 @@ impl Render for FileView {
             .key_context("FileView")
             .on_action(cx.listener(Self::save))
             .on_action(cx.listener(|_, _: &SaveAs, _, cx| cx.emit(SaveAsWanted)))
+            .on_action(cx.listener(Self::find_action))
+            .on_action(cx.listener(Self::replace_action))
+            .on_action(cx.listener(|v, _: &FindNext, window, cx| v.find_next(true, window, cx)))
+            .on_action(
+                cx.listener(|v, _: &FindPrevious, window, cx| v.find_next(false, window, cx)),
+            )
             .children(changed)
             .children(header)
             .children(problem)

@@ -5,8 +5,14 @@ Editing is required for 1.0. The viewer came first and editing is layered on it.
 - **A file opens in Files,** in its list of open files, or in a tab of its own when
   asked, with highlighting and line numbers and no wrapping. A file with unsaved edits has a dot
   after its name, and the icon of Files has one while one of its files has. Ctrl+S saves
-  (Cmd+S on macOS); Ctrl+Shift+Enter and Ctrl+Alt+Enter are the find bar's replace and
-  replace all. A file that isn't UTF-8 opens to view only, as saving it would change its bytes.
+  (Cmd+S on macOS). A file that isn't UTF-8 opens to view only, as saving it would change its bytes.
+- **Find, in the source:** the editor's own find bar, on the keys find has in a page and in
+  rendered markdown, one row each in Settings, "In a page or a file": Find on Ctrl+F (Cmd+F on
+  macOS), opened with the text selected or the text it had; Find next and Find previous on F3 or
+  Ctrl+G, with Shift for the one before (Cmd+G on macOS), which work with the keys in the text
+  too, and open a closed bar again. Find and replace, Ctrl+H (Cmd+Alt+F on macOS), opens it with
+  its replace field; Ctrl+Shift+Enter and Ctrl+Alt+Enter replace the next match and every one.
+  Enter, Shift+Enter and Esc in the bar are as in a page's.
 - **Save As:** Ctrl+Shift+S (Cmd+Shift+S on macOS) in a file, or "Save as…" in a file tab's
   menu, opens a dialog of a folder on the workspace's host and a name. The folder is listed
   through `ridged`, as the add-workspace dialog's browser lists one, so it's alike on this
@@ -31,12 +37,11 @@ Editing is required for 1.0. The viewer came first and editing is layered on it.
     link opens a page tab in the run.
   - **Images:** relative ones show for workspaces on this machine. On a remote host or in a
     container only web images show, until the page can fetch through `ridged`.
-  - **Find:** Ctrl+F, "Find in rendered markdown" in Settings, opens the find box over the page's
-    top right, as a page tab has it, with Find next and Find previous on their own rows: see [Find
-    in page](pages.md). It closes, with its highlights, when the tab shows Source or another file.
+  - **Find:** Ctrl+F, Find next and Find previous, the same keys as a page's and the source's,
+    open the find box over the page's top right, as a page tab has it: see [Find in
+    page](pages.md). It closes, with its highlights, when the tab shows Source or another file.
     It stays open while the tab is hidden, and finds again in the page made when it's shown, as a
-    live reload finds again in what it shows. Source has the editor's own find bar, on its own
-    Ctrl+F.
+    live reload finds again in what it shows.
   - **A hidden tab drops its page,** which is made again when shown, as the resource rules ask.
 - **Images:** PNG, JPEG, GIF (animated too), WebP, BMP, TIFF, ICO and Netpbm open as a picture
   in place of the editor, drawn by GPUI from the file's bytes, which `ridged` reads, so a remote

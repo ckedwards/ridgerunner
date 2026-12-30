@@ -44,8 +44,9 @@ tab has a bar over it, after VS Code's integrated browser, kept to what checking
   tab shows no speaker while it's quiet until the user has muted or unmuted it; from then on
   it's as any page's.
   There's no mute for every page at once, and nothing is kept per site.
-- **The ⋯ menu:** Find in page (Ctrl+F), zoom out and in, reload without the cache, copy the
-  address, and open the page in the system's browser, for what Ladybird can't do yet.
+- **The ⋯ menu:** Find in page (Ctrl+F, Cmd+F on macOS), zoom out and in, reload without the
+  cache, copy the address, and open the page in the system's browser, for what Ladybird can't do
+  yet.
 - **The page's right-click menu:** View page source (Ctrl+U, Cmd+Alt+U on macOS), where the
   pointer is. The page has the click first: one that shows a menu of its own, by cancelling
   `contextmenu`, gets none of the app's, except with Shift held, as in Firefox. There's none on
@@ -68,6 +69,8 @@ tab has a bar over it, after VS Code's integrated browser, kept to what checking
     macOS), work while the page has the keys: they bring the highlights back from where the
     click was, and open a closed box again with the text it had. Enter or the arrows in the box
     do it too.
+  - **The keys are find's in a file too,** in rendered markdown and the source: one row each in
+    Settings, "In a page or a file", so they can't drift apart.
 - **A pop-up** opens as a tab of its own, so it can't talk to the page that opened it, as some
   sign-ins need. A bar under the tab's own says so, in the pop-up's tab, until it's closed or
   another address is typed. Only a window asked for as a pop-up, by its size or the `popup`

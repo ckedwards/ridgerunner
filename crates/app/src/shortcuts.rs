@@ -19,15 +19,19 @@ use std::rc::Rc;
 pub enum Place {
     Everywhere,
     Terminal,
+    /// A page tab, and a file tab, whatever it shows: for find, which works
+    /// alike in both.
+    PageAndFile,
     Page,
     File,
     FileList,
 }
 
 impl Place {
-    pub const ALL: [Place; 5] = [
+    pub const ALL: [Place; 6] = [
         Place::Everywhere,
         Place::Terminal,
+        Place::PageAndFile,
         Place::Page,
         Place::File,
         Place::FileList,
@@ -37,6 +41,7 @@ impl Place {
         match self {
             Place::Everywhere => "Everywhere",
             Place::Terminal => "In a terminal",
+            Place::PageAndFile => "In a page or a file",
             Place::Page => "In a page",
             Place::File => "In a file",
             Place::FileList => "In the list of files",
@@ -45,7 +50,16 @@ impl Place {
 
     /// The keys of one can be caught before the other's, or in its stead.
     fn overlaps(self, other: Place) -> bool {
-        self == other || self == Place::Everywhere || other == Place::Everywhere
+        self == other
+            || self == Place::Everywhere
+            || other == Place::Everywhere
+            || self.within(other)
+            || other.within(self)
+    }
+
+    /// Its keys go to `place` too: a page's and a file's to each.
+    fn within(self, place: Place) -> bool {
+        self == Place::PageAndFile && matches!(place, Place::Page | Place::File)
     }
 
     /// A terminal sees keys pressed here, unless a shortcut takes them.
@@ -84,6 +98,7 @@ pub enum Id {
     Find,
     FindNext,
     FindPrevious,
+    FindAndReplace,
     EditAddress,
     ZoomIn,
     ZoomOut,
@@ -100,9 +115,6 @@ pub enum Id {
     SaveAs,
     ReplaceNext,
     ReplaceAll,
-    FindRendered,
-    FindNextRendered,
-    FindPreviousRendered,
     PreviousFile,
     NextFile,
     Unstaged,
@@ -301,14 +313,19 @@ pub const TABLE: &[Shortcut] = &[
     ),
     row(Id::Copy, "copy", "Copy", Terminal, &["ctrl-shift-c"]),
     row(Id::Paste, "paste", "Paste", Terminal, &["ctrl-shift-v"]),
-    row(Id::Find, "find-in-page", "Find in page", Page, &["ctrl-f"]),
+    // Find, alike in a page, rendered markdown and the source: Ladybird's
+    // find bar's keys, and the editor's find bar on the same ones.
+    Shortcut {
+        mac: Some(&["cmd-f"]),
+        ..row(Id::Find, "find", "Find", PageAndFile, &["ctrl-f"])
+    },
     Shortcut {
         mac: Some(&["cmd-g"]),
         ..row(
             Id::FindNext,
             "find-next",
             "Find next",
-            Page,
+            PageAndFile,
             &["f3", "ctrl-g"],
         )
     },
@@ -318,7 +335,7 @@ pub const TABLE: &[Shortcut] = &[
             Id::FindPrevious,
             "find-previous",
             "Find previous",
-            Page,
+            PageAndFile,
             &["shift-f3", "ctrl-shift-g"],
         )
     },
@@ -372,6 +389,16 @@ pub const TABLE: &[Shortcut] = &[
         mac: Some(&["cmd-shift-s"]),
         ..row(Id::SaveAs, "save-as", "Save as", File, &["ctrl-shift-s"])
     },
+    Shortcut {
+        mac: Some(&["cmd-alt-f"]),
+        ..row(
+            Id::FindAndReplace,
+            "find-and-replace",
+            "Find and replace",
+            File,
+            &["ctrl-h"],
+        )
+    },
     row(
         Id::ReplaceNext,
         "replace-next",
@@ -386,33 +413,6 @@ pub const TABLE: &[Shortcut] = &[
         File,
         &["ctrl-alt-enter"],
     ),
-    row(
-        Id::FindRendered,
-        "find-in-markdown",
-        "Find in rendered markdown",
-        File,
-        &["ctrl-f"],
-    ),
-    Shortcut {
-        mac: Some(&["cmd-g"]),
-        ..row(
-            Id::FindNextRendered,
-            "find-next-in-markdown",
-            "Find next in rendered markdown",
-            File,
-            &["f3", "ctrl-g"],
-        )
-    },
-    Shortcut {
-        mac: Some(&["cmd-shift-g"]),
-        ..row(
-            Id::FindPreviousRendered,
-            "find-previous-in-markdown",
-            "Find previous in rendered markdown",
-            File,
-            &["shift-f3", "ctrl-shift-g"],
-        )
-    },
     row(
         Id::PictureZoomIn,
         "image-zoom-in",
@@ -737,7 +737,7 @@ impl Keys {
     pub fn find(&self, place: Place, k: &Keystroke) -> Option<Id> {
         let pressed = Combo::from_keystroke(k);
         (TABLE.iter())
-            .filter(|s| s.place == place)
+            .filter(|s| s.place == place || s.place.within(place))
             .find(|s| self.of(s.id).contains(&pressed))
             .map(|s| s.id)
     }
@@ -799,20 +799,29 @@ pub fn apply(keys: Keys, cx: &mut App) {
     cx.set_global(keys);
 }
 
-/// Save, Save as and the find bar's replace buttons, which have no keys of their own,
-/// as GPUI bindings in a file view: a binding runs before the editor's key
+/// Save, Save as, find and the find bar's replace buttons, as GPUI
+/// bindings in a file view: a binding runs before the editor's key
 /// handling, which would otherwise take them. The last ones made are taken
 /// out first, keeping the rest of the keymap as it was.
 fn bind_file_keys(keys: &Keys, cx: &mut App) {
-    use crate::file::{Save, SaveAs};
-    use gpui_kit::component::input::{ReplaceAll, ReplaceNext};
-    let actions: [(Id, Box<dyn Action>); 4] = [
+    use crate::file::{Find, FindAndReplace, FindNext, FindPrevious, Save, SaveAs};
+    use gpui_kit::component::input::{Replace, ReplaceAll, ReplaceNext, Search};
+    let actions: [(Id, Box<dyn Action>); 8] = [
         (Id::Save, Box::new(Save)),
         (Id::SaveAs, Box::new(SaveAs)),
+        (Id::Find, Box::new(Find)),
+        (Id::FindNext, Box::new(FindNext)),
+        (Id::FindPrevious, Box::new(FindPrevious)),
+        (Id::FindAndReplace, Box::new(FindAndReplace)),
         (Id::ReplaceNext, Box::new(ReplaceNext)),
         (Id::ReplaceAll, Box::new(ReplaceAll)),
     ];
-    let ours = |b: &KeyBinding| actions.iter().any(|(_, a)| a.partial_eq(b.action()));
+    // The editor's own keys for its find bar give way to Find's and Find
+    // and replace's, which the file view passes on to it.
+    let editors: [Box<dyn Action>; 2] = [Box::new(Search), Box::new(Replace)];
+    let ours = |b: &KeyBinding| {
+        (actions.iter().map(|(_, a)| a).chain(&editors)).any(|a| a.partial_eq(b.action()))
+    };
     let kept: Vec<KeyBinding> = {
         let keymap = cx.key_bindings();
         let keymap = keymap.borrow();
@@ -925,14 +934,16 @@ mod tests {
         assert_eq!(found(Terminal, &source), None);
         assert_eq!(found(FileList, "f5"), Some(Id::Refresh));
         assert_eq!(found(FileList, "k"), Some(Id::PreviousFile));
-        // Find, in a page and in rendered markdown, each changed apart.
+        // Find, one set of keys for a page and a file alike.
         assert_eq!(found(Page, "ctrl-f"), Some(Id::Find));
-        assert_eq!(found(File, "ctrl-f"), Some(Id::FindRendered));
-        // Find next and previous, as Ladybird has them.
+        assert_eq!(found(File, "ctrl-f"), Some(Id::Find));
         assert_eq!(found(Page, "f3"), Some(Id::FindNext));
+        assert_eq!(found(File, "ctrl-g"), Some(Id::FindNext));
         assert_eq!(found(Page, "ctrl-shift-g"), Some(Id::FindPrevious));
-        assert_eq!(found(File, "ctrl-g"), Some(Id::FindNextRendered));
-        assert_eq!(found(File, "shift-f3"), Some(Id::FindPreviousRendered));
+        assert_eq!(found(File, "shift-f3"), Some(Id::FindPrevious));
+        assert_eq!(found(File, "ctrl-h"), Some(Id::FindAndReplace));
+        assert_eq!(found(Page, "ctrl-h"), None);
+        assert_eq!(found(Terminal, "ctrl-f"), None);
         assert_eq!(found(Terminal, "ctrl-shift-c"), Some(Id::Copy));
         // The character, with or without the Shift that made it.
         assert_eq!(found(Page, "ctrl-shift-="), Some(Id::ZoomIn));
@@ -980,6 +991,20 @@ mod tests {
         assert_eq!(
             keys.taking(Id::NewShell, &combo("ctrl-shift-t")).conflict,
             None
+        );
+        // Find's keys are a page's and a file's both.
+        let keys = Keys::default();
+        assert_eq!(
+            keys.taking(Id::Find, &combo("ctrl-l")).conflict,
+            Some(Id::EditAddress)
+        );
+        assert_eq!(
+            keys.taking(Id::Find, &combo("ctrl-s")).conflict,
+            Some(Id::Save)
+        );
+        assert_eq!(
+            keys.taking(Id::Save, &combo("f3")).conflict,
+            Some(Id::FindNext)
         );
     }
 

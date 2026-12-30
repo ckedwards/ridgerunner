@@ -6,12 +6,15 @@ Rendered markdown has find in page, as a page tab has. The user's request. It's 
 Proposed, the details, until the user decides them (pull request #16):
 
 - The page tab and rendered markdown share one find box.
-- It has its own row in Settings, "Find in rendered markdown" on Ctrl+F in a file, so Ctrl+F in
-  the source stays the editor's find bar.
 - The box works as Ladybird's own find bar does, the user's call (pull request #16): Find next and
   Find previous (F3, Ctrl+G, and with Shift) work while the page has the keys, so they bring the
   highlights back after a click and open a closed box again, and Ctrl+F starts with the text
-  selected in the page. Rendered markdown has its own rows for them, as for Ctrl+F.
+  selected in the page.
+- Find's keys are the same in a page, rendered markdown and the source, the user's call (pull
+  request #16): one row each in Settings, in a place of their own, "In a page or a file". The
+  source's find bar, gpui-component's, gives up its own Ctrl+F and Ctrl+H for them, and takes
+  Find next and Find previous too. Find and replace is a file's row, on Ctrl+H (Cmd+Alt+F on
+  macOS, where Ctrl+H is the editor's backspace; gpui-component had Cmd+Shift+F).
 - It closes, with its highlights, on Source or another file. Left open in a tab that's hidden,
   it's still open when the tab comes back, and finds again in the page made then, from the
   first match. The user asked for that (pull request #16).
