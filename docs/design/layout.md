@@ -302,7 +302,7 @@ on one page (`identity/index.html`), with the files.
 ## Settings
 
 One dialog, opened with Ctrl+, or the gear at the end of the title bar, with every setting the
-design names and no others, in four tabs: General, Themes, Shortcuts and Advanced. A change
+design names and no others, in five tabs: General, Themes, Shortcuts, Waxwing and Advanced. A change
 applies at once and is kept in the state file. ↑ and ↓ move between them; ← and → or Space
 change one; Tab switches tabs; Esc closes.
 
@@ -351,6 +351,30 @@ General:
   it still asks when something isn't merged or clean.
 - **Runs by the agent:** Off, Start, or Start and close: what the agent may do to its
   workspace's runs through `start_run` and `close_run`. Start and close to begin with.
+
+Waxwing: Waxwing's own config file (`~/.config/waxwing/config.toml`, or `$WAXWING_CONFIG`),
+which the `waxwing` command reads too, set here so it needn't be edited by hand. A choice is
+written when it's picked, a field when Enter is pressed in it or it's left, and only what
+changed: the file's comments and the rest stay as they were. A file that doesn't read is left
+alone, and the tab says what's wrong with it. ↑ and ↓ move between the rows; ← and → change a
+choice; Enter or Space puts the keys in a field, and Esc or Tab leaves it.
+
+- **API key from:** Keychain, Environment variable or Command.
+- **Key,** with Keychain: a field that hides what's typed, Save (or Enter) and, once one is
+  there, Remove. The key goes into the system keychain (the Secret Service on Linux, the
+  Keychain on macOS), never into the file, which names the entry; the field empties at once.
+  Under it, whether the keychain has one.
+- **Variable,** with Environment variable: its name, `ANTHROPIC_API_KEY` to begin with, and
+  whether it's set where Ridgerunner started.
+- **Command,** with Command: run with `sh`, its output the key, as from a password manager.
+- **Where sessions get the key now,** under it, while what's picked isn't written yet, as a
+  command not typed.
+- **Model:** blank for Waxwing's default. **Effort:** Low, Medium, High, Extra high or Max.
+  **Compact at:** a number of tokens, from 10,000, blank for the model's own. **Proxy
+  address:** blank for Anthropic's API.
+- **After a change,** each session uses it from its next prompt: one running starts again
+  with it then, keeping its conversation, as `waxwing` reopens it from its log. A turn running
+  isn't cut short.
 
 Advanced:
 
