@@ -50,11 +50,10 @@ of its own, to try, review and land by itself. Decided on 2026-12-30.
   others' keys are the same as in any run.
 - **Runs** has a field over a list, and the lookout stays shown as a run starts from it:
   - **The field** takes a run's first prompt; Enter starts it, and Shift+Enter is a new line.
-    Under it are the new branch's name, if the user types one, the branch it starts from, and
-    the agent. In a devcontainer workspace its container
-    gets the default credentials. "A branch or worktree that exists…" opens the
-    [new-run dialog](#starting-a-run) there, and the run it starts gets what's typed as its first
-    prompt. What went wrong shows under the field, which keeps its text.
+    Under it are "branch name (optional)", the branch it starts from, and the agent. In a
+    devcontainer workspace its container gets the default credentials. What went wrong shows
+    under the field, which keeps its text. A run on a branch or worktree that exists is started
+    from "+ New run", as [anywhere](#starting-a-run).
   - **A branch not named by the user is named by the run's agent** as the run starts, by the kind
     of work, such as `fix/readme-typo`: one question to a small model, with the prompt, no tools
     and no session. When it gives no name in 5 seconds, the branch gets the prompt's first words

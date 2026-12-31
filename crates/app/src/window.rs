@@ -326,8 +326,6 @@ struct NewRun {
     pick: usize,
     /// The agent the run gets, the default to start.
     agent: AgentKind,
-    /// What its agent is told first, typed in the Runs view.
-    prompt: Option<String>,
     /// The worktree made, when its container then failed: tried again
     /// without making it twice.
     made: Option<String>,
@@ -2260,7 +2258,6 @@ impl Root {
             credentials: None,
             pick: 0,
             agent: self.default_agent.unwrap_or_default(),
-            prompt: None,
             made: None,
         });
         self.list_new_run_branches(cx);
@@ -2281,8 +2278,7 @@ impl Root {
                 let _ = this.update(cx, |root, cx| {
                     if let Some(dialog) = root.new_run.as_mut() {
                         let first = dialog.branches.is_none();
-                        let new = dialog.setup == new_run::Setup::NewBranch;
-                        if let (Ok(branches), true, true) = (&result, first, new) {
+                        if let (Ok(branches), true) = (&result, first) {
                             dialog.base = branches
                                 .current
                                 .as_ref()
@@ -2298,11 +2294,6 @@ impl Root {
                             }
                         }
                         dialog.branches = Some(result);
-                        // Opened on the branches that exist: fetched now.
-                        let setup = dialog.setup;
-                        if first {
-                            root.new_run_setup(setup, cx);
-                        }
                     }
                     root.clamp_new_run_pick();
                     cx.notify();
@@ -2400,7 +2391,6 @@ impl Root {
         let ws_id = ws.id;
         let mut start = Start {
             agent: dialog.agent,
-            prompt: dialog.prompt.clone(),
             ..Start::default()
         };
         if dialog.setup == Setup::Checkout {
@@ -2422,9 +2412,7 @@ impl Root {
             let place = ws.plain(&path);
             ws.add_run(path, place, start.clone(), colors, cx);
             self.save(cx);
-            self.new_run_started();
-            self.focus_active(window, cx);
-            cx.notify();
+            self.close_new_run(window, cx);
             return;
         }
         let Some(chosen) = chosen else {
@@ -2479,9 +2467,7 @@ impl Root {
             let place = ws.plain(&folder);
             ws.add_run(folder, place, start, colors, cx);
             self.save(cx);
-            self.new_run_started();
-            self.focus_active(window, cx);
-            cx.notify();
+            self.close_new_run(window, cx);
             return;
         }
         let (host, path) = (ws.host.clone(), ws.path.clone());
@@ -2514,7 +2500,7 @@ impl Root {
                                     ws.add_run(folder, place, start.clone(), colors, cx);
                                 }
                                 root.save(cx);
-                                root.new_run_started();
+                                root.new_run = None;
                                 root.refocus = true;
                             }
                             (Err(e), _) => {
@@ -2537,7 +2523,7 @@ impl Root {
     fn container_started(&mut self, result: Result<(), String>, _: &mut Context<Self>) {
         match result {
             Ok(()) => {
-                self.new_run_started();
+                self.new_run = None;
                 self.refocus = true;
             }
             Err(e) => {
@@ -3983,28 +3969,6 @@ impl Root {
                     .child(label("New branch".into()))
                     .child(dialog.name.view(30., t));
             }
-        }
-        if let Some(prompt) = &dialog.prompt {
-            let line = proto::plain_line(prompt).unwrap_or_default();
-            card = card.child(
-                div()
-                    .flex()
-                    .gap(px(12.))
-                    .text_size(px(12.))
-                    .child(
-                        div()
-                            .flex_none()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(t.muted)
-                            .child("First prompt"),
-                    )
-                    .child(
-                        Clipped::new(line)
-                            .full(prompt.clone())
-                            .el("new-run-prompt")
-                            .flex_1(),
-                    ),
-            );
         }
         card = card.child(self.new_run_agents(t, dialog.agent, cx));
         if dialog.busy && ws.devcontainer && !dialog.setup.worktree() {

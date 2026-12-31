@@ -10,6 +10,7 @@ use crate::workspace::{on_branch, pull_request_pending};
 use gpui::{Animation, AnimationExt};
 use gpui_kit::component::Sizable;
 use gpui_kit::component::input::{Input, InputEvent, Textarea, TextareaState};
+use gpui_kit::component::tooltip::Tooltip;
 
 /// How many of a prompt's words name its branch, and how long the name gets.
 const NAME_WORDS: usize = 5;
@@ -110,7 +111,7 @@ impl Root {
         });
         let branch = cx.new(|cx| {
             InputState::new(window, cx)
-                .placeholder("named as it starts")
+                .placeholder("branch name (optional)")
                 .validate(|name, _| start_run::is_branch_name(name))
         });
         let heard = move |root: &mut Self, event: &InputEvent, cx: &mut Context<Self>| match event {
@@ -392,18 +393,6 @@ impl Root {
                     .child(div().text_color(t.faint).child("▾")),
             )
             .children((field.picking.is_open()).then(|| self.first_prompt_agents(ws, kind, t, cx)));
-        let exists = div()
-            .id("first-prompt-exists")
-            .flex_shrink(1.)
-            .min_w_0()
-            .text_color(t.muted)
-            .cursor_pointer()
-            .hover(|s| s.text_color(t.text))
-            .on_click(cx.listener(|this, _, window, cx| {
-                this.new_run_that_exists(window, cx);
-            }));
-        let link = Clipped::new("A branch or worktree that exists…");
-        let exists = exists.tooltip(link.tooltip()).child(link.text());
         let busy = field.busy.is_some();
         // A quick start says nothing: words there and gone are a flicker.
         let slow = field.busy.filter(|b| b.since.elapsed() >= SLOW);
@@ -453,9 +442,18 @@ impl Root {
                     .child(div().flex_none().child("+"))
                     .child(
                         div()
+                            .id("first-prompt-branch")
                             .flex_1()
-                            .min_w(px(110.))
+                            .min_w(px(170.))
                             .max_w(px(300.))
+                            .tooltip(|window, cx| {
+                                Tooltip::new(
+                                    "The run's new branch. Left empty, it's named from your \
+                                     prompt, such as fix/readme-typo.",
+                                )
+                                .max_w(px(300.))
+                                .build(window, cx)
+                            })
                             .text_color(t.text)
                             .child(
                                 Input::new(&field.branch)
@@ -477,7 +475,6 @@ impl Root {
                     .items_center()
                     .gap(px(10.))
                     .child(agent)
-                    .child(exists)
                     .child(start),
             );
         let starting = (field.busy.is_some_and(|b| !b.naming) && ws.devcontainer).then(|| {
@@ -589,43 +586,6 @@ impl Root {
             .bottom_0()
             .child(deferred(card))
             .into_any_element()
-    }
-
-    /// The new-run dialog on a branch that exists, with what's typed in the
-    /// field as its first prompt.
-    fn new_run_that_exists(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let typed = (self.workspace())
-            .and_then(|ws| self.first_prompts.get(&ws.id))
-            .filter(|field| field.busy.is_none())
-            .map(|field| {
-                (
-                    field.prompt.read(cx).value().trim().to_string(),
-                    field.agent,
-                )
-            });
-        self.open_new_run(window, cx);
-        if let Some(dialog) = &mut self.new_run {
-            // Its branches are fetched once they're listed.
-            dialog.setup = new_run::Setup::Branch;
-            if let Some((prompt, agent)) = typed {
-                dialog.prompt = Some(prompt).filter(|p| !p.is_empty());
-                dialog.agent = agent.unwrap_or(dialog.agent);
-            }
-        }
-    }
-
-    /// The new-run dialog's run has started: it closes, and the field whose
-    /// prompt it took empties.
-    pub(super) fn new_run_started(&mut self) {
-        let Some(dialog) = self.new_run.take() else {
-            return;
-        };
-        if dialog.prompt.is_some()
-            && let Some(ws) = self.workspaces.get(dialog.ws)
-            && let Some(field) = self.first_prompts.get_mut(&ws.id)
-        {
-            field.sent = true;
-        }
     }
 
     /// One of the workspace's runs: its state, name and what its agent is
