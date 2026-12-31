@@ -80,6 +80,7 @@ pub enum Id {
     NewRun,
     NextRun,
     PreviousRun,
+    ShowRuns,
     ShowBench,
     ShowFiles,
     ShowChanges,
@@ -188,6 +189,13 @@ pub const TABLE: &[Shortcut] = &[
         "Previous run",
         Everywhere,
         &["ctrl-shift-pageup"],
+    ),
+    row(
+        Id::ShowRuns,
+        "show-runs",
+        "Show the lookout's Runs",
+        Everywhere,
+        &["ctrl-5"],
     ),
     row(
         Id::ShowBench,

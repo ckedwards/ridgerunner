@@ -30,6 +30,7 @@ mod page_tools;
 mod pull_request;
 mod run_bar;
 mod run_tools;
+mod runs_view;
 mod save_as;
 mod settings;
 mod stack;
@@ -168,6 +169,10 @@ pub struct Root {
     /// The agent-switch question, when asked: the run, by workspace and run
     /// id, and the agent it would get.
     switching_agent: Option<(u64, u32, AgentKind)>,
+    /// The field that starts a run in each workspace's Runs view, by the
+    /// workspace's id, and where the view is scrolled.
+    first_prompts: std::collections::HashMap<u64, runs_view::FirstPrompt>,
+    runs_scroll: ScrollHandle,
     /// The settings dialog, when open.
     settings: Option<settings::Settings>,
     /// The agents' browsers, and their use of pages.
@@ -462,6 +467,8 @@ impl Root {
             agent_wide: state.agent == AgentPane::Wide,
             focus: cx.focus_handle(),
             new_run: None,
+            first_prompts: Default::default(),
+            runs_scroll: ScrollHandle::new(),
             refocus: false,
             focus_made: false,
             save_as: None,
@@ -1047,8 +1054,8 @@ impl Root {
         cx.notify();
     }
 
-    /// Asks for the shown run's pull request, if it wasn't asked for in the
-    /// last minute.
+    /// Asks for the pull request of the run shown, or of each run in the
+    /// Runs view, if it wasn't asked for in the last minute.
     fn refresh_pull_request(&mut self, cx: &mut Context<Self>) {
         if self.overview {
             return;
@@ -1056,10 +1063,20 @@ impl Root {
         let Some(ws) = self.workspaces.get(self.active) else {
             return;
         };
-        let Some(path) = ws.run().map(|r| r.path.clone()) else {
+        let Some(run) = ws.run() else {
             return;
         };
-        self.look_up_pull_request(ws.id, path, false, cx);
+        let id = ws.id;
+        // The Runs view shows every other run's.
+        let paths: Vec<_> = match run.view {
+            View::Runs => (ws.runs.iter().skip(ws.pinned()))
+                .map(|r| r.path.clone())
+                .collect(),
+            _ => vec![run.path.clone()],
+        };
+        for path in paths {
+            self.look_up_pull_request(id, path, false, cx);
+        }
     }
 
     /// Asks for the pull request of the folder at `path`, in workspace
@@ -1437,6 +1454,7 @@ impl Root {
         };
         Some(match (run.view, run.active()) {
             (View::Files | View::Changes, _) => run.changes.read(cx).focus.clone(),
+            (View::Runs, _) => return self.first_prompt_focus(cx),
             (View::PullRequest, _) => return self.pull_request_focus(cx),
             (View::Bench, Some(Tab::Terminal(tab))) => tab.view.read(cx).focus.clone(),
             (
@@ -2655,7 +2673,9 @@ impl Root {
             cx.stop_propagation();
             return;
         }
-        if ev.keystroke.key == "escape" && self.new_menu.close() {
+        if ev.keystroke.key == "escape"
+            && (self.new_menu.close() || self.close_first_prompt_agents())
+        {
             cx.notify();
             cx.stop_propagation();
             return;
@@ -2755,6 +2775,7 @@ impl Root {
             }
             Id::NextTab if has_run => self.select_tab((current + 1) % tabs, window, cx),
             Id::PreviousTab if has_run => self.select_tab((current + tabs - 1) % tabs, window, cx),
+            Id::ShowRuns if has_run && !self.overview => self.select_view(View::Runs, window, cx),
             Id::ShowBench if has_run && !self.overview => self.select_view(View::Bench, window, cx),
             Id::ShowFiles if has_run && !self.overview => self.select_view(View::Files, window, cx),
             Id::ShowPullRequest if has_run && !self.overview => {
@@ -3439,6 +3460,7 @@ impl Root {
         self.show_add_workspace_fields(window, cx);
         self.show_new_run_field(window, cx);
         self.show_save_as_field(window, cx);
+        self.show_first_prompt(window, cx);
         self.fit_agents(cx);
         // Before what's shown is decided: a branch just checked out is asked
         // about first.
@@ -3529,6 +3551,7 @@ impl Root {
         };
         let content = match (run.view, run.active()) {
             (View::Files | View::Changes, _) => div().size_full().child(run.changes.clone()),
+            (View::Runs, _) => self.runs_view(ws, &t, cx),
             (View::PullRequest, _) => self.pull_request_view(ws, run, &t, cx),
             (View::Bench, Some(Tab::Terminal(tab))) => div()
                 .size_full()

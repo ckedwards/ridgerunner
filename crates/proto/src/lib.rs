@@ -249,6 +249,15 @@ pub enum Request {
         branch: String,
         base: Option<String>,
     },
+    /// A name for a new branch of the repository at `path`, that none has, for
+    /// the work in `prompt`: `agent`, a command, is asked for one, and
+    /// `fallback` is used when it has none.
+    BranchName {
+        path: String,
+        agent: Option<String>,
+        prompt: String,
+        fallback: String,
+    },
     /// Whether `branch`, of the repository holding `path`, is merged, so
     /// deleting it loses nothing.
     BranchState {
@@ -274,6 +283,8 @@ pub enum Request {
         /// None when the hook only names the conversation, as Copilot's
         /// `sessionStart` does.
         state: Option<AgentState>,
+        /// What it's doing, in a line, when the hook says.
+        doing: Option<String>,
         /// The agent's conversation, as its hook input names it, for
         /// resuming it after a restart.
         conversation: Option<String>,
@@ -782,6 +793,8 @@ pub enum Event {
         /// The agent's last reported state, if it runs one that reports,
         /// and how many seconds ago it was reported.
         agent: Option<(AgentState, u64)>,
+        /// What it was last doing, in a line.
+        doing: Option<String>,
         /// The agent's conversation, as last reported.
         conversation: Option<String>,
     },
@@ -829,6 +842,10 @@ pub enum Event {
     Fetched {
         path: String,
         result: Result<(), String>,
+    },
+    BranchName {
+        path: String,
+        name: String,
     },
     BranchState {
         path: String,
@@ -949,6 +966,8 @@ pub enum Event {
     AgentState {
         session: String,
         state: Option<AgentState>,
+        /// What it's doing, in a line, as last reported.
+        doing: Option<String>,
         conversation: Option<String>,
     },
     /// The agent in that session moved into the worktree at `worktree`,
@@ -1416,6 +1435,28 @@ pub struct GitEntry {
     /// `git status --porcelain`; `??` for untracked.
     pub status: String,
     pub path: String,
+}
+
+/// The longest line [`plain_line`] keeps, in characters: what's past it
+/// wouldn't show.
+pub const LINE_MOST: usize = 200;
+
+/// The first line of `text` with something in it, without markdown's marks,
+/// for a list: what an agent said or was asked.
+pub fn plain_line(text: &str) -> Option<String> {
+    let bare = |line: &str| {
+        let line = line.trim_start_matches(['#', '>', ' ', '\t']);
+        line.replace("**", "").replace('`', "")
+    };
+    (text.lines().map(bare))
+        .find(|line| line.chars().any(char::is_alphanumeric))
+        .map(|line| {
+            let line = line.split_whitespace().collect::<Vec<_>>().join(" ");
+            match line.char_indices().nth(LINE_MOST) {
+                Some((at, _)) => format!("{}…", &line[..at]),
+                None => line,
+            }
+        })
 }
 
 /// A build's identity: FNV-1a over its executable's bytes. The app names the

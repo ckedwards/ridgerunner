@@ -441,7 +441,7 @@ impl Root {
             && match run.view {
                 View::Bench => is_it(run.active()),
                 View::PullRequest => is_it(run.pull.as_ref().map(|p| &p.tab)),
-                View::Files | View::Changes => false,
+                View::Runs | View::Files | View::Changes => false,
             };
         let Some(from) = run.all_tabs().find(|t| is_it(Some(t))) else {
             return;

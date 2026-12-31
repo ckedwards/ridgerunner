@@ -73,6 +73,8 @@ pub struct Session {
     /// The agent's last reported state, and when it entered it: a repeated
     /// report keeps the time.
     pub agent: Option<(AgentState, Instant)>,
+    /// What the agent is doing, in a line, as its hooks last said.
+    pub doing: Option<String>,
     /// Only attach to it, starting nothing, until it is woken.
     attach_only: bool,
     /// `ridged` had no such session to attach to: it starts when woken.
@@ -218,6 +220,8 @@ pub struct Host {
     lookouts: HashMap<String, proto::Lookout>,
     /// Moves along a stack waiting on their answers, by folder.
     wanted_moves: HashMap<String, Answer<()>>,
+    /// New branches' names waiting on their answers, by folder.
+    wanted_names: HashMap<String, Answer<String>>,
     /// Changes to a pull request's auto-merge waiting on their answers, by
     /// folder. Sent once, never again on a new connection.
     wanted_auto_merges: HashMap<String, Answer<proto::AutoMerged>>,
@@ -357,6 +361,7 @@ impl Host {
             remote_stacks: HashMap::new(),
             lookouts: HashMap::new(),
             wanted_moves: HashMap::new(),
+            wanted_names: HashMap::new(),
             wanted_auto_merges: HashMap::new(),
             gh: HashMap::new(),
             wanted_branches: HashMap::new(),
@@ -430,6 +435,7 @@ impl Host {
             env,
             exited: None,
             agent: None,
+            doing: None,
             attach_only,
             asleep: false,
             elsewhere: None,
@@ -909,6 +915,32 @@ impl Host {
             if let Event::Fetched { result, .. } = event {
                 then(result, cx)
             }
+        });
+    }
+
+    /// A name for a new branch of the repository at `path`, for the work in
+    /// `prompt`: from `agent`, or else `fallback`. One at a time per folder.
+    pub fn name_branch(
+        &mut self,
+        path: String,
+        agent: AgentKind,
+        prompt: String,
+        fallback: String,
+        then: impl FnOnce(Result<String, String>, &mut App) + 'static,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.is_up() {
+            cx.defer(move |cx| then(Err("not connected".into()), cx));
+            return;
+        }
+        self.wanted_names.insert(path.clone(), Box::new(then));
+        // Waxwing has no way to be asked one question yet.
+        let agent = (agent != AgentKind::Waxwing).then(|| agent.command_name().to_string());
+        self.send(Request::BranchName {
+            path,
+            agent,
+            prompt,
+            fallback,
         });
     }
 
@@ -1710,6 +1742,10 @@ impl Host {
             let why = why.clone();
             cx.defer(move |cx| then(Err(why), cx));
         }
+        for (_, then) in self.wanted_names.drain() {
+            let why = why.clone();
+            cx.defer(move |cx| then(Err(why), cx));
+        }
         for (_, then) in self.wanted_auto_merges.drain() {
             let why = why.clone();
             cx.defer(move |cx| then(Err(why), cx));
@@ -1868,6 +1904,7 @@ impl Host {
                 session: name,
                 replay,
                 agent,
+                doing,
                 conversation,
                 ..
             } => {
@@ -1892,6 +1929,7 @@ impl Host {
                             .unwrap_or_else(Instant::now);
                         (state, at)
                     });
+                    session.doing = doing;
                     session.view.update(cx, |view, cx| {
                         view.reset(cx);
                         view.replay(&replay, cx);
@@ -1976,6 +2014,7 @@ impl Host {
             Event::AgentState {
                 session,
                 state,
+                doing,
                 conversation,
             } => {
                 if let Some(conversation) = conversation {
@@ -1983,6 +2022,9 @@ impl Host {
                         session: session.clone(),
                         conversation,
                     });
+                }
+                if let Some(s) = self.sessions.get_mut(&session) {
+                    s.doing = doing;
                 }
                 let Some(state) = state else { return };
                 // An agent's turn may have fixed gh, as after Fix with AI:
@@ -2103,6 +2145,11 @@ impl Host {
                 }
                 if let Some(then) = self.wanted_moves.remove(&path) {
                     cx.defer(move |cx| then(result, cx));
+                }
+            }
+            Event::BranchName { path, name } => {
+                if let Some(then) = self.wanted_names.remove(&path) {
+                    cx.defer(move |cx| then(Ok(name), cx));
                 }
             }
             Event::AutoMerged { path, result, .. } => {
@@ -2504,6 +2551,7 @@ mod tests {
                     attached: false,
                     replay: Vec::new(),
                     agent: None,
+                    doing: None,
                     conversation: None,
                 },
                 cx,

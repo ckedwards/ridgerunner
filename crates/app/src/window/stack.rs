@@ -172,7 +172,7 @@ pub(super) fn review_words(pr: &PullRequest, t: &Theme) -> Vec<(&'static str, Hs
 
 /// A pull request's state, review and checks, each in its color, as the
 /// chip and the panel show them.
-fn pull_request_marks(pr: &PullRequest, t: &Theme) -> Vec<Div> {
+pub(super) fn pull_request_marks(pr: &PullRequest, t: &Theme) -> Vec<Div> {
     let (passed, failed, pending) = pr.checks;
     let checks = match (failed, pending) {
         (0, _) if pr.cancelled > 0 => Some((format!("✗ {}", pr.cancelled), t.deleted)),

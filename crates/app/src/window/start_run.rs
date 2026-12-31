@@ -369,7 +369,7 @@ fn opening(caller: &Caller, why: &str, prompt: &str) -> String {
 
 /// A name the new-run dialog's field would take, and git won't read as an
 /// option. Git refuses the rest of what it can't take, such as `..`.
-fn is_branch_name(name: &str) -> bool {
+pub(super) fn is_branch_name(name: &str) -> bool {
     !name.starts_with('-') && (name.chars()).all(|c| c.is_alphanumeric() || "-_./".contains(c))
 }
 
