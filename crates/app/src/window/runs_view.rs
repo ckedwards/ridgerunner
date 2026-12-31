@@ -370,6 +370,7 @@ impl Root {
         });
         let foot = div()
             .flex()
+            .flex_wrap()
             .items_center()
             .gap(px(10.))
             .pl(px(12.))
@@ -405,9 +406,18 @@ impl Root {
                     )
                     .child(from.el("first-prompt-from").max_w(px(160.))),
             )
-            .child(agent)
-            .child(exists)
-            .child(start);
+            .child(
+                // On a line of its own when the window is too narrow for both.
+                div()
+                    .min_w_0()
+                    .ml_auto()
+                    .flex()
+                    .items_center()
+                    .gap(px(10.))
+                    .child(agent)
+                    .child(exists)
+                    .child(start),
+            );
         let starting = (field.busy && ws.devcontainer).then(|| {
             div()
                 .text_color(t.muted)
