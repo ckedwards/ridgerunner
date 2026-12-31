@@ -29,6 +29,7 @@ mod follow;
 mod mcp;
 mod pull;
 mod record;
+mod strays;
 mod sync;
 mod tree;
 mod upstream;
@@ -1947,8 +1948,14 @@ fn process_cwd(pid: libc::pid_t) -> Option<String> {
     }
     // SAFETY: proc_pidinfo filled all of it.
     let info = unsafe { info.assume_init() };
+    vnode_path(&info.pvi_cdir)
+}
+
+/// The path in the kernel's info for a folder or file.
+#[cfg(target_os = "macos")]
+fn vnode_path(info: &libc::vnode_info_path) -> Option<String> {
     // libc spells MAXPATHLEN's path as 32 rows of 32 for its array limits.
-    let path = info.pvi_cdir.vip_path.as_flattened();
+    let path = info.vip_path.as_flattened();
     // SAFETY: c_char and u8 are the same size.
     let path: &[u8] = unsafe { std::slice::from_raw_parts(path.as_ptr().cast(), path.len()) };
     let path = std::ffi::CStr::from_bytes_until_nul(path).ok()?;
@@ -3284,8 +3291,14 @@ fn rootless_docker() -> bool {
         .is_ok_and(|o| String::from_utf8_lossy(&o.stdout).contains("rootless"))
 }
 
+/// How long a worktree's folder is tried again for, once git has let go of
+/// it and couldn't delete it all.
+const REMOVING: Duration = Duration::from_secs(10);
+
 /// Removes a worktree the app made, changes and all, from its repository:
-/// unlocked first, as the app locks them. Its branch stays.
+/// unlocked first, as the app locks them. Its branch stays. What still runs
+/// in it, as a build that outlived the run's sessions does, is ended first,
+/// as in [`strays`], since it would go on writing into the folder.
 fn worktree_remove(path: &str) -> Result<(), String> {
     let common = git(
         path,
@@ -3317,25 +3330,51 @@ fn worktree_remove(path: &str) -> Result<(), String> {
             .collect::<Vec<_>>()
     };
     let before = listed();
+    if let Ok(folder) = std::fs::canonicalize(path) {
+        strays::end_in(&folder, tree::GRACE);
+    }
     let _ = in_repo(&["worktree", "unlock", path]);
     let Err(e) = in_repo(&["worktree", "remove", "--force", path]) else {
         return Ok(());
     };
-    // Something still writing into it as git deleted it, as a build that
-    // outlived its session did, leaves it not empty. git has let go of the
-    // worktree by then, so what's left is a folder, removed after a moment
-    // for whatever made it to have stopped.
+    // Something that wrote into it as git deleted it leaves it not empty.
+    // git has let go of the worktree by then, so what's left is a folder,
+    // removed once whatever wrote there has ended too.
     let Some(folder) = leftover(path, &before, &listed()) else {
         return Err(e);
     };
-    std::thread::sleep(Duration::from_millis(500));
-    if std::fs::remove_dir_all(&folder).is_ok() || !folder.exists() {
-        return Ok(());
+    let until = Instant::now() + REMOVING;
+    loop {
+        strays::end_in(&folder, tree::GRACE);
+        let Err(e) = std::fs::remove_dir_all(&folder) else {
+            return Ok(());
+        };
+        if !folder.exists() {
+            return Ok(());
+        }
+        // Another user's files, as a container's root leaves, stay so.
+        let denied = e.kind() == std::io::ErrorKind::PermissionDenied;
+        if denied || Instant::now() >= until {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(100));
     }
-    Err(format!(
-        "{e}; still in it after trying again: {}",
-        left_in(&folder)
-    ))
+    let mut e = format!("{e}; still in it after trying again: {}", left_in(&folder));
+    let running = strays::commands_in(&folder);
+    if !running.is_empty() {
+        e.push_str(&format!("; still running in it: {}", first_few(&running)));
+    }
+    Err(e)
+}
+
+/// The first few of `names`, and how many more there are.
+fn first_few(names: &[String]) -> String {
+    const SHOWN: usize = 3;
+    let shown = names[..names.len().min(SHOWN)].join(", ");
+    match names.len().saturating_sub(SHOWN) {
+        0 => shown,
+        more => format!("{shown} and {more} more"),
+    }
 }
 
 /// The folder of the worktree at `path` if git has let go of it, listed
@@ -6451,6 +6490,49 @@ done
         assert!(!tree::alive(writer));
         worktree_remove(&folder).unwrap();
         assert!(!Path::new(&folder).exists());
+    }
+
+    /// Something no session has any more, as an agent's background build
+    /// whose shell has exited, remakes the folder as fast as it's deleted.
+    #[test]
+    fn a_worktree_is_removed_while_a_stray_process_writes_into_it() {
+        let repo = Repo::new("stray-writer");
+        let folder = worktree_add(repo.path(), "stray", "main").unwrap();
+        let script = r#"
+trap '' HUP TERM
+while :; do mkdir -p "$PWD/target/debug"; : > "$PWD/target/debug/.cargo-build-lock"; done
+"#;
+        let mut writer = Command::new("sh")
+            .args(["-c", script])
+            .current_dir(&folder)
+            .stdin(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        let lock = Path::new(&folder).join("target/debug/.cargo-build-lock");
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !lock.exists() && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let result = worktree_remove(&folder);
+        // Time for the writer to put it back, if it's still there.
+        std::thread::sleep(Duration::from_millis(200));
+        let (alive, there) = (
+            tree::alive(writer.id() as libc::pid_t),
+            Path::new(&folder).exists(),
+        );
+        let _ = writer.kill();
+        let _ = writer.wait();
+        assert_eq!(result, Ok(()));
+        assert!(!alive, "the writer is still running");
+        assert!(!there, "the folder is there again");
+    }
+
+    #[test]
+    fn a_long_list_is_cut_to_its_first_few() {
+        let names = ["a", "b", "c", "d", "e"].map(String::from);
+        assert_eq!(first_few(&names[..2]), "a, b");
+        assert_eq!(first_few(&names), "a, b, c and 2 more");
     }
 
     #[test]

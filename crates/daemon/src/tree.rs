@@ -12,7 +12,8 @@
 //! any child it didn't start races the waits of the ones it did, git's
 //! and the sessions' own. What has left the session and the tree both by
 //! the time of the close, a daemon such as `gpg-agent` or an ssh
-//! ControlMaster, outlives the session by its own choice and is left be.
+//! ControlMaster, outlives the session by its own choice and is left be,
+//! unless it works in a worktree being removed: see `strays`.
 
 use libc::pid_t;
 use std::collections::HashMap;
@@ -29,13 +30,13 @@ const POLL: Duration = Duration::from_millis(20);
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Process {
     pub(crate) pid: pid_t,
-    ppid: pid_t,
-    sid: pid_t,
+    pub(crate) ppid: pid_t,
+    pub(crate) sid: pid_t,
     /// When it started, in the kernel's units: a pid reused by a new
     /// process starts at another time.
-    start: u64,
+    pub(crate) start: u64,
     /// Exited, waiting for its parent to reap it.
-    zombie: bool,
+    pub(crate) zombie: bool,
 }
 
 /// Ends the sessions led by `leaders` and everything they started, and the
@@ -51,16 +52,29 @@ pub(crate) fn end(leaders: &[pid_t], left: &[(pid_t, u64)], grace: Duration) {
     if leaders.is_empty() && left.is_empty() {
         return;
     }
-    let mut members: HashMap<pid_t, u64> = left.iter().copied().collect();
-    // Stopped, it can't start anything more: look again until nothing new
-    // has been started since the last look. The leaders and their sessions
-    // count only in the first look: once a leader is reaped, its pid may be
-    // another process's. Whatever joins a session later is started by one of
-    // its members, and so is a member's child.
+    // The leaders and their sessions count only in the first look: once a
+    // leader is reaped, its pid may be another process's. Whatever joins a
+    // session later is started by one of its members, and so is a member's
+    // child.
     let mut from = leaders;
+    let find = |members: &mut HashMap<pid_t, u64>, table: &[Process]| {
+        gather(std::mem::take(&mut from), members, table)
+    };
+    end_found(left.iter().copied().collect(), find, grace);
+}
+
+/// Ends `members`, by pid and start time, and what `find` adds to them each
+/// time it's given the process table, as [`end`] says. `find` also takes out
+/// of them what has exited, and returns what it added.
+pub(crate) fn end_found(
+    mut members: HashMap<pid_t, u64>,
+    mut find: impl FnMut(&mut HashMap<pid_t, u64>, &[Process]) -> Vec<pid_t>,
+    grace: Duration,
+) {
+    // Stopped, it can't start anything more: look again until nothing new
+    // has been started since the last look.
     for look in 0..50 {
-        let new = gather(from, &mut members, &processes());
-        from = &[];
+        let new = find(&mut members, &processes());
         // The first look stops what was left too, as still there.
         let stop = match look {
             0 => members.keys().copied().collect(),
@@ -77,7 +91,7 @@ pub(crate) fn end(leaders: &[pid_t], left: &[(pid_t, u64)], grace: Duration) {
     }
     let until = Instant::now() + grace;
     loop {
-        let new = gather(&[], &mut members, &processes());
+        let new = find(&mut members, &processes());
         for sig in [libc::SIGHUP, libc::SIGTERM, libc::SIGCONT] {
             signal(&new, sig);
         }
@@ -91,7 +105,7 @@ pub(crate) fn end(leaders: &[pid_t], left: &[(pid_t, u64)], grace: Duration) {
     }
     let until = Instant::now() + Duration::from_secs(1);
     loop {
-        gather(&[], &mut members, &processes());
+        find(&mut members, &processes());
         let all: Vec<pid_t> = members.keys().copied().collect();
         signal(&all, libc::SIGKILL);
         if members.is_empty() || Instant::now() >= until {
@@ -116,12 +130,7 @@ pub(crate) fn in_session(leader: pid_t) -> Vec<(pid_t, u64)> {
 /// and in come the processes in a leader's session and the children of
 /// any member. Returns those that came in.
 fn gather(leaders: &[pid_t], members: &mut HashMap<pid_t, u64>, table: &[Process]) -> Vec<pid_t> {
-    let by_pid: HashMap<pid_t, &Process> = table.iter().map(|p| (p.pid, p)).collect();
-    members.retain(|pid, start| {
-        by_pid
-            .get(pid)
-            .is_some_and(|p| p.start == *start && !p.zombie)
-    });
+    keep_running(members, table);
     let own = std::process::id() as pid_t;
     let mut new = Vec::new();
     loop {
@@ -142,6 +151,17 @@ fn gather(leaders: &[pid_t], members: &mut HashMap<pid_t, u64>, table: &[Process
             return new;
         }
     }
+}
+
+/// Takes out of `members` what has exited, or whose pid is another process's
+/// now.
+pub(crate) fn keep_running(members: &mut HashMap<pid_t, u64>, table: &[Process]) {
+    let by_pid: HashMap<pid_t, &Process> = table.iter().map(|p| (p.pid, p)).collect();
+    members.retain(|pid, start| {
+        by_pid
+            .get(pid)
+            .is_some_and(|p| p.start == *start && !p.zombie)
+    });
 }
 
 fn signal(pids: &[pid_t], sig: libc::c_int) {
