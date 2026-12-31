@@ -755,9 +755,7 @@ for line in sys.stdin:
             let _ = std::fs::remove_dir_all(&dir);
             std::fs::create_dir_all(dir.join("work")).unwrap();
             let program = dir.join("waxwing");
-            std::fs::write(&program, format!("#!/usr/bin/env python3\n{FAKE}")).unwrap();
-            use std::os::unix::fs::PermissionsExt;
-            std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+            testing::write_program(&program, &format!("#!/usr/bin/env python3\n{FAKE}"));
             let server = Arc::new(Server::new("test", dir.join("sockets")));
             Fake { dir, server }
         }
@@ -938,7 +936,10 @@ for line in sys.stdin:
         // A turn with no app attached: the session goes on, and is kept.
         prompt(&fake, "printf second");
         let deadline = std::time::Instant::now() + Duration::from_secs(10);
-        while entries_of(&fake.server, "/w#1/agent") < 2 {
+        // Its entry comes first, then that it's idle.
+        while entries_of(&fake.server, "/w#1/agent") < 2
+            || state_of(&fake.server, "/w#1/agent") != Some(State::Idle)
+        {
             assert!(std::time::Instant::now() < deadline, "the turn never ended");
             std::thread::sleep(Duration::from_millis(20));
         }

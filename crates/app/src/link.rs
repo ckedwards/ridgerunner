@@ -642,9 +642,7 @@ mod tests {
         ));
         std::fs::create_dir_all(&dir).unwrap();
         let uname = dir.join("uname");
-        std::fs::write(&uname, format!("#!/bin/sh\necho '{system}'\n")).unwrap();
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(&uname, std::fs::Permissions::from_mode(0o755)).unwrap();
+        testing::write_program(&uname, &format!("#!/bin/sh\necho '{system}'\n"));
         let path = format!("{}:{}", dir.display(), std::env::var("PATH").unwrap());
         let output = Command::new("sh")
             .args(["-c", script])

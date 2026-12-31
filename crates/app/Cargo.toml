@@ -38,6 +38,7 @@ serde-saphyr = { version = "3", default-features = false, features = ["deseriali
 url = "2"
 
 [dev-dependencies]
+testing = { path = "../testing" }
 gpui = { version = "0.3.0", features = ["test-support"] }
 # Finding a drawn button in a test, to press it and read its tooltip.
 gpui-kit = { version = "1.0.0", features = ["test-support"] }
