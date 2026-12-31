@@ -37,6 +37,7 @@ mod settings;
 mod stack;
 mod start_run;
 mod status_bar;
+mod strays;
 mod tab_bar;
 mod tab_menu;
 
@@ -178,6 +179,13 @@ pub struct Root {
     runs_scroll: ScrollHandle,
     /// How each lookout's default branch stands, by its workspace's id.
     kept: std::collections::HashMap<u64, current::Kept>,
+    /// Each lookout's checkout, watched for changes, by its workspace's id.
+    strays: std::collections::HashMap<u64, (Entity<strays::Watched>, gpui::Subscription)>,
+    /// What's being done about a lookout's changes, or asked first.
+    clearing: Option<strays::Clearing>,
+    /// The workspace just added, until it's known whether its checkout is on
+    /// its default branch.
+    just_added: Option<u64>,
     /// The settings dialog, when open.
     settings: Option<settings::Settings>,
     /// The agents' browsers, and their use of pages.
@@ -476,6 +484,9 @@ impl Root {
             first_prompts: Default::default(),
             runs_scroll: ScrollHandle::new(),
             kept: Default::default(),
+            strays: Default::default(),
+            clearing: None,
+            just_added: None,
             refocus: false,
             focus_made: false,
             save_as: None,
@@ -2644,7 +2655,8 @@ impl Root {
         let field = self.add_workspace.is_some()
             || self.new_run.is_some()
             || self.renaming.is_some()
-            || self.naming_branch.is_some();
+            || self.naming_branch.is_some()
+            || self.is_clearing();
         if took || (field && key == "tab") {
             cx.stop_propagation();
         }
@@ -2735,6 +2747,12 @@ impl Root {
         if self.unlocking.is_some() {
             self.unlock_key(&ev.keystroke.key, window, cx);
             cx.stop_propagation();
+            return;
+        }
+        if self.is_clearing() {
+            if self.clearing_key(&ev.keystroke.key, window, cx) {
+                cx.stop_propagation();
+            }
             return;
         }
         if self.save_as.is_some() {
@@ -3462,6 +3480,7 @@ impl Render for Root {
             .children(self.close_dialog(&t, cx))
             .children(self.discard_dialog(&t, cx))
             .children(self.unlock_dialog(&t, cx))
+            .children(self.clearing_dialog(&t, cx))
             .children(self.save_as_dialog(&t, cx))
             .children(self.settings_dialog(&t, window, cx))
             .children(self.tab_menu(&t, window, cx))
@@ -3475,6 +3494,7 @@ impl Root {
     fn body(&mut self, t: &Theme, window: &mut Window, cx: &mut Context<Self>) -> Div {
         let t = *t;
         self.listen(window, cx);
+        self.watch_strays(cx);
         if std::mem::take(&mut self.refocus) {
             self.focus_active(window, cx);
         }
@@ -3482,6 +3502,7 @@ impl Root {
         self.show_add_workspace_fields(window, cx);
         self.show_new_run_field(window, cx);
         self.show_save_as_field(window, cx);
+        self.show_clearing_field(window, cx);
         self.show_first_prompt(window, cx);
         self.fit_agents(cx);
         // Before what's shown is decided: a branch just checked out is asked
@@ -3596,34 +3617,36 @@ impl Root {
             (View::Bench, Some(Tab::Page { view: None, .. })) => div().size_full(),
             (View::Bench, None) => self.empty_bench(&t, cx),
         };
-        root.children(self.countdown_bar(ws, run, &t, cx)).child(
-            div()
-                .id("run-body")
-                .flex_1()
-                .min_h_0()
-                .flex()
-                .on_drag_move(cx.listener(|_, ev: &DragMoveEvent<AgentEdge>, _, cx| {
-                    let b = ev.bounds;
-                    let width = f32::from(b.right() - ev.event.position.x);
-                    let max = f32::from(b.size.width) - TABS_MIN - run_bar::WIDTH;
-                    let width = split::clamp(width, AGENT_MIN, max);
-                    Sizes::set(cx, |s| s.agent = Some(width));
-                    cx.notify();
-                }))
-                .child(self.run_bar(ws, run, &t, cx))
-                .when(!(self.agent_open && self.agent_wide), |body| {
-                    body.child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .flex()
-                            .flex_col()
-                            .child(self.view_row(ws, run, &t, window, cx))
-                            .child(div().flex_1().min_h_0().child(content)),
-                    )
-                })
-                .child(self.agent_bar(ws, run, &t, window, cx)),
-        )
+        root.children(self.countdown_bar(ws, run, &t, cx))
+            .children(self.strays_bar(ws, run, &t, cx))
+            .child(
+                div()
+                    .id("run-body")
+                    .flex_1()
+                    .min_h_0()
+                    .flex()
+                    .on_drag_move(cx.listener(|_, ev: &DragMoveEvent<AgentEdge>, _, cx| {
+                        let b = ev.bounds;
+                        let width = f32::from(b.right() - ev.event.position.x);
+                        let max = f32::from(b.size.width) - TABS_MIN - run_bar::WIDTH;
+                        let width = split::clamp(width, AGENT_MIN, max);
+                        Sizes::set(cx, |s| s.agent = Some(width));
+                        cx.notify();
+                    }))
+                    .child(self.run_bar(ws, run, &t, cx))
+                    .when(!(self.agent_open && self.agent_wide), |body| {
+                        body.child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .flex()
+                                .flex_col()
+                                .child(self.view_row(ws, run, &t, window, cx))
+                                .child(div().flex_1().min_h_0().child(content)),
+                        )
+                    })
+                    .child(self.agent_bar(ws, run, &t, window, cx)),
+            )
     }
 }
 
@@ -4623,6 +4646,7 @@ impl Root {
         let open: Vec<u64> = self.workspaces.iter().map(|ws| ws.id).collect();
         self.first_prompts.retain(|id, _| open.contains(id));
         self.kept.retain(|id, _| open.contains(id));
+        self.strays.retain(|id, _| open.contains(id));
     }
 
     /// Keys while the close dialog is open: it takes them all.
@@ -5305,7 +5329,7 @@ fn option_card(
     on: bool,
     square: bool,
     title: &'static str,
-    note: &'static str,
+    note: impl Into<SharedString>,
 ) -> Stateful<Div> {
     div()
         .id(id)
@@ -5329,11 +5353,18 @@ fn option_card(
         )
         .child(
             div()
+                .flex_1()
+                .min_w_0()
                 .flex()
                 .flex_col()
                 .gap(px(2.))
                 .child(div().text_color(t.bright).child(title))
-                .child(div().text_color(t.muted).text_size(px(12.)).child(note)),
+                .child(
+                    div()
+                        .text_color(t.muted)
+                        .text_size(px(12.))
+                        .child(note.into()),
+                ),
         )
 }
 

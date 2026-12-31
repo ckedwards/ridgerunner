@@ -112,7 +112,7 @@ impl Root {
         cx.notify();
     }
 
-    fn set_unlocked(&mut self, ws: u64, unlocked: bool, cx: &mut Context<Self>) {
+    pub(super) fn set_unlocked(&mut self, ws: u64, unlocked: bool, cx: &mut Context<Self>) {
         if let Some(ws) = self.workspace_by_id(ws) {
             ws.set_unlocked(unlocked, cx);
             let id = ws.id;

@@ -618,6 +618,7 @@ impl Root {
                 let colors = Theme::get(cx).terminal;
                 let agent = self.default_agent.unwrap_or_default();
                 ws.learn_flow(flow, agent, colors, cx);
+                self.just_added = Some(ws.id);
                 self.workspaces.push(ws);
                 self.active = self.workspaces.len() - 1;
             }

@@ -94,6 +94,18 @@ of its own, to try, review and land by itself. Decided on 2026-12-30.
   - **Pulling automatically** is a setting under [Advanced](layout.md), off to begin with, as the user
     may be in the middle of something there. On, what's new is pulled at each check, and what
     waited while the lookout was unlocked once it's locked again: never while it's unlocked.
+- **What changes there anyway,** by a command or outside the app, shows in an amber bar over the
+  locked lookout, once it's been there for half a second or so:
+  - **"2 files changed here, where nothing is written",** with their names: Move to a new run asks
+    for a branch's name, and takes them, uncommitted as they are, to a worktree on it. Show opens
+    Changes. Discard… lists every file first, and discards only those, as they were when listed.
+  - **"This checkout is on old-idea, not master":** Move it to a run takes the branch, and what's
+    changed, to a worktree of its own. Back to master switches, and git carries the changes along
+    or refuses. On no branch, Move to a new run makes one, so its commits aren't lost.
+  - Midway through a merge or a rebase, with conflicts, or with a repository inside the checkout
+    among the changes, nothing is moved, and it says why.
+- **A repository added on another branch** than its default one is asked about once: move that
+  branch to a run, the first choice, or leave it as it is, with the lookout unlocked.
 - **It stays on its checkout** wherever its agent goes: it doesn't
   [follow its agent](pull-requests.md#the-run-follows-its-agent), as other runs do.
 - **It's on the workspace's host,** never in a container, in a devcontainer workspace too: each

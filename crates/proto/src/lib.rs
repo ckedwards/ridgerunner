@@ -268,6 +268,25 @@ pub enum Request {
         prompt: String,
         fallback: String,
     },
+    /// What's changed in the lookout's checkout at `path`, where nothing is
+    /// to be.
+    Strays {
+        path: String,
+    },
+    /// Moves those changes, uncommitted, to a new worktree: on the new branch
+    /// `branch`, or, when it's not `new`, on `branch`, checked out there now.
+    /// The checkout is then clean and on its default branch.
+    StraysMove {
+        path: String,
+        branch: String,
+        new: bool,
+    },
+    /// Puts the checkout at `path` back on its default branch, its changes
+    /// first discarded if `discard` is their [`Strays::tree`].
+    StraysPutBack {
+        path: String,
+        discard: Option<String>,
+    },
     /// Whether `branch`, of the repository holding `path`, is merged, so
     /// deleting it loses nothing.
     BranchState {
@@ -856,6 +875,19 @@ pub enum Event {
     BranchName {
         path: String,
         name: String,
+    },
+    Strays {
+        path: String,
+        result: Result<Strays, String>,
+    },
+    /// Moved, to the worktree there.
+    StraysMoved {
+        path: String,
+        result: Result<String, String>,
+    },
+    StraysPutBack {
+        path: String,
+        result: Result<(), String>,
     },
     /// A [`Request::KeepCurrent`] done.
     KeptCurrent {
@@ -1450,6 +1482,16 @@ pub struct GitEntry {
     /// `git status --porcelain`; `??` for untracked.
     pub status: String,
     pub path: String,
+}
+
+/// What's changed in a checkout, its untracked files too.
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
+pub struct Strays {
+    /// Git's name for all its files as they are: the same only while nothing
+    /// in them changes.
+    pub tree: String,
+    /// The files that changed, by their paths in the checkout.
+    pub files: Vec<String>,
 }
 
 /// How a checkout's default branch stands beside the remote's.
