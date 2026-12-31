@@ -244,10 +244,20 @@ pub enum Request {
     /// `<repo>.worktrees/`, locked: on a new branch `branch` from `base`; or,
     /// with no `base`, on the branch `branch` that exists, a local one or a
     /// remote's such as `origin/fix`, which gets a local branch tracking it.
+    /// With `latest`, a `base` that's the default branch is the remote's copy
+    /// of it, fetched first.
     WorktreeAdd {
         path: String,
         branch: String,
         base: Option<String>,
+        latest: bool,
+    },
+    /// How the default branch of the checkout at `path`, a lookout's, stands
+    /// beside the remote's, fetched first; with `forward`, once
+    /// fast-forwarded to it, if that's all it takes.
+    KeepCurrent {
+        path: String,
+        forward: bool,
     },
     /// A name for a new branch of the repository at `path`, that none has, for
     /// the work in `prompt`: `agent`, a command, is asked for one, and
@@ -847,6 +857,11 @@ pub enum Event {
         path: String,
         name: String,
     },
+    /// A [`Request::KeepCurrent`] done.
+    KeptCurrent {
+        path: String,
+        result: Result<Current, String>,
+    },
     BranchState {
         path: String,
         branch: String,
@@ -1435,6 +1450,25 @@ pub struct GitEntry {
     /// `git status --porcelain`; `??` for untracked.
     pub status: String,
     pub path: String,
+}
+
+/// How a checkout's default branch stands beside the remote's.
+#[derive(Serialize, Deserialize, Debug, Clone, Default, PartialEq, Eq)]
+pub struct Current {
+    /// The default branch, by its local name; none when that can't be told.
+    pub trunk: Option<String>,
+    /// The remote has it.
+    pub remote: bool,
+    /// How many commits just came in.
+    pub came: u32,
+    /// How many commits of the remote's it still doesn't have.
+    pub behind: u32,
+    /// How many of its commits the remote doesn't have.
+    pub ahead: u32,
+    /// Why the remote couldn't be fetched.
+    pub unfetched: Option<String>,
+    /// Why the commits couldn't come in, by a fast-forward.
+    pub stuck: Option<String>,
 }
 
 /// The longest line [`plain_line`] keeps, in characters: what's past it

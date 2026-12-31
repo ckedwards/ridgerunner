@@ -288,6 +288,7 @@ fn answer_key(event: &Event) -> Option<String> {
         Event::MergeOptions { path, .. } => format!("merge options {path}"),
         Event::DirListing { path, .. } => format!("ls {path}"),
         Event::Fetched { path, .. } => format!("fetch {path}"),
+        Event::KeptCurrent { path, .. } => format!("current {path}"),
         Event::BranchState { path, branch, .. } => format!("merged {path}\0{branch}"),
         Event::Containers { .. } => "containers".into(),
         Event::ProjectFiles { path, .. } => format!("project {path}"),
@@ -944,6 +945,26 @@ impl Host {
         });
     }
 
+    /// Brings the default branch of a lookout's checkout at `path` up to the
+    /// remote's, or without `forward` only says how it stands.
+    pub fn keep_current(
+        &mut self,
+        path: String,
+        forward: bool,
+        then: impl FnOnce(Result<proto::Current, String>, &mut App) + 'static,
+    ) {
+        let key = format!("current {path}");
+        self.ask(
+            key,
+            Request::KeepCurrent { path, forward },
+            move |event, cx| {
+                if let Event::KeptCurrent { result, .. } = event {
+                    then(result, cx)
+                }
+            },
+        );
+    }
+
     /// Whether `branch` of the repository holding `path` is merged.
     pub fn branch_state(
         &mut self,
@@ -987,13 +1008,15 @@ impl Host {
     }
 
     /// A new worktree: on a new branch from `base`, or with no `base` on
-    /// `branch`, which exists, a local branch or a remote's. `then` gets its
-    /// folder.
+    /// `branch`, which exists, a local branch or a remote's; with `latest`, the
+    /// default branch as a `base` is the remote's, just fetched. `then` gets
+    /// its folder.
     pub fn add_worktree(
         &mut self,
         path: String,
         branch: String,
         base: Option<String>,
+        latest: bool,
         then: impl FnOnce(Result<String, String>, &mut App) + 'static,
         cx: &mut Context<Self>,
     ) {
@@ -1006,6 +1029,7 @@ impl Host {
             path: path.clone(),
             branch: branch.clone(),
             base,
+            latest,
         });
         let host = cx.weak_entity();
         let then = move |result: Result<String, String>, cx: &mut App| {
@@ -2241,6 +2265,7 @@ impl Host {
             | Event::MergeOptions { .. }
             | Event::DirListing { .. }
             | Event::Fetched { .. }
+            | Event::KeptCurrent { .. }
             | Event::BranchState { .. }
             | Event::Containers { .. }
             | Event::ProjectFiles { .. }

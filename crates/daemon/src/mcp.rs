@@ -162,7 +162,7 @@ fn tools() -> Value {
                 "type": "object",
                 "properties": {
                     "branch": {"type": "string", "description": "A new branch's name, such as `fix/parser-crash`."},
-                    "from": {"type": "string", "description": "With `branch`: the branch to start it from, your run's branch if not given."},
+                    "from": {"type": "string", "description": "With `branch`: the branch to start it from, your run's branch if not given. The default branch is the remote's copy, fetched as the run starts."},
                     "existing_branch": {"type": "string", "description": "A branch that exists and is in no worktree: a local one, or a remote's as fetched, such as `origin/fix`."},
                     "worktree": {"type": "string", "description": "The full path of a worktree of your workspace's repository that no run has open, as `git worktree list` gives it."},
                     "prompt": {"type": "string", "description": "The new run's agent's first message, after Ridgerunner's line saying who started the run and why."},

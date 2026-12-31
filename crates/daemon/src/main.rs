@@ -27,6 +27,7 @@
 mod builds;
 mod changes;
 mod commands;
+mod current;
 mod doing;
 mod follow;
 mod guard;
@@ -1434,9 +1435,25 @@ fn handle(
                 });
             });
         }
-        Request::WorktreeAdd { path, branch, base } => {
+        Request::KeepCurrent { path, forward } => {
             let tx = tx.clone();
             std::thread::spawn(move || {
+                let result = current::bring(&path, forward);
+                let _ = tx.send(Event::KeptCurrent { path, result });
+            });
+        }
+        Request::WorktreeAdd {
+            path,
+            branch,
+            base,
+            latest,
+        } => {
+            let tx = tx.clone();
+            std::thread::spawn(move || {
+                let base = match (base, latest) {
+                    (Some(base), true) => Some(current::start_from(&path, &base)),
+                    (base, _) => base,
+                };
                 let result = match &base {
                     Some(base) => worktree_add(&path, &branch, base),
                     None => worktree_on(&path, &branch),

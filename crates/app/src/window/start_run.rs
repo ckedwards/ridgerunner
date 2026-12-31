@@ -123,12 +123,17 @@ impl Root {
             quiet: true,
             branch: from.is_some().then(|| branch.clone()),
         };
+        let latest = ws.has_lookout();
+        if from.is_some() {
+            self.keep_current(ws_id, true, cx);
+        }
         let this = cx.entity().downgrade();
         ws_host.update(cx, |ws_host, cx| {
             ws_host.add_worktree(
                 path,
                 branch.clone(),
                 from.clone(),
+                latest,
                 move |result, cx| {
                     let folder = match result {
                         Ok(folder) => folder,

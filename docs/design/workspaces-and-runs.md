@@ -80,6 +80,13 @@ of its own, to try, review and land by itself. Decided on 2026-12-30.
   first, offering a run instead; then all of it is allowed at once, for the user and the agent,
   until the user locks it again. The padlock is amber meanwhile. Only the user unlocks it: no
   tool does. A timer would end in the middle of something.
+- **Its default branch is kept current,** as nobody works on it to do so: fetched, then
+  fast-forwarded, never merged or rebased. That's when the lookout is shown, or its window comes
+  to the front, at most once a minute; when a run's pull request is seen to merge; as a run
+  starts; and when it's locked again. Not on a timer. While it's unlocked it's only fetched.
+  The chip says how it stands: "up to date", or "↓ 3 just now" for commits that came in. When
+  they can't, it's amber with why in its tooltip: a file changed here too, commits here that the
+  remote doesn't have, or a fetch that failed. With no remote it says nothing.
 - **It stays on its checkout** wherever its agent goes: it doesn't
   [follow its agent](pull-requests.md#the-run-follows-its-agent), as other runs do.
 - **It's on the workspace's host,** never in a container, in a devcontainer workspace too: each
@@ -98,7 +105,9 @@ It opens a dialog of two pages. The agent can start one too, as in
 
 1. **Setup:** one of these, each with the list it picks from:
    - **New branch:** a new worktree on a new branch, named in a field, from a branch, local or
-     a remote's.
+     a remote's. From the default branch it starts from the remote's copy, fetched just then, so
+     an old checkout is never an old start. The same goes for a run an agent starts, and one from
+     the lookout's Runs.
    - **A branch that exists:** a new worktree on a local branch in no worktree, or on a
      remote's branch, which gets a local branch of its name tracking it. The remotes are
      fetched when this is first picked, so a branch just pushed is there. A branch of a
