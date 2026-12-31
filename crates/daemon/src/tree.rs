@@ -125,6 +125,18 @@ pub(crate) fn in_session(leader: pid_t) -> Vec<(pid_t, u64)> {
         .collect()
 }
 
+/// What ending the sessions led by `leaders`, and the processes `left`, as
+/// [`end`] takes them, would end: by pid, with the time each started.
+pub(crate) fn would_end(
+    leaders: &[pid_t],
+    left: &[(pid_t, u64)],
+    table: &[Process],
+) -> HashMap<pid_t, u64> {
+    let mut members = left.iter().copied().collect();
+    gather(leaders, &mut members, table);
+    members
+}
+
 /// Brings `members` up to date with `table`, by pid with the time each
 /// started: what has exited or whose pid is another process's now goes,
 /// and in come the processes in a leader's session and the children of

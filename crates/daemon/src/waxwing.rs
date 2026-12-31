@@ -645,6 +645,20 @@ pub fn take(server: &Server, names: &[String]) -> Vec<Arc<Agent>> {
     names.iter().filter_map(|n| agents.remove(n)).collect()
 }
 
+/// The processes of the sessions named, and the terminals of the commands
+/// they're running, which end with them.
+pub fn running(server: &Server, names: &[String]) -> (Vec<u32>, Vec<String>) {
+    let agents = server.waxwing.lock().unwrap();
+    let named: Vec<&Arc<Agent>> = names.iter().filter_map(|n| agents.get(n)).collect();
+    let terminals = (named.iter())
+        .flat_map(|a| {
+            let requests = a.requests.lock().unwrap();
+            requests.values().flatten().cloned().collect::<Vec<_>>()
+        })
+        .collect();
+    (named.iter().map(|a| a.pid).collect(), terminals)
+}
+
 /// Ends sessions taken out, returning once their `waxwing`s have, with the
 /// terminals of the commands they were running, for the caller to end.
 pub fn stop(ended: Vec<Arc<Agent>>) -> Vec<String> {

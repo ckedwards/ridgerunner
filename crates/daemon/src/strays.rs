@@ -57,28 +57,106 @@ pub(crate) fn end_in(folder: &Path, grace: Duration) {
     );
 }
 
+/// How much of a command the notice of a folder that wasn't removed shows.
+const IN_NOTICE: usize = 60;
+
+/// How much of one the close dialog shows, a row each: a compiler's runs to
+/// thousands of characters, and its start says what it is.
+const IN_DIALOG: usize = 160;
+
 /// The commands of what works in `folder`, oldest first, for saying what may
 /// have kept it from being removed: what [`end_in`] leaves alone too, but no
 /// `ridged`, which is the app's own.
 pub(crate) fn commands_in(folder: &Path) -> Vec<String> {
     let table = tree::processes();
     let works = works_in(folder, &HashMap::new(), &table);
-    let mut found: Vec<&Process> = (table.iter())
+    let found: Vec<Process> = (table.iter())
         .filter(|p| works.contains_key(&p.pid))
+        .copied()
         .collect();
-    found.sort_by_key(|p| p.start);
     let mut commands = Vec::new();
-    for p in found {
-        let args = arguments(p.pid);
-        if args.is_empty() || ridged_does(&args).is_some() {
-            continue;
-        }
-        let command = shown(&args);
+    for command in commands_of(&found, &table, IN_NOTICE) {
         if !commands.contains(&command) {
             commands.push(command);
         }
     }
     commands
+}
+
+/// The commands of what [`end_in`] would end in `folder`, oldest first, once
+/// the sessions led by `leaders`, and the processes `left` of others, as
+/// [`tree::end`] takes them, have ended with all they started.
+///
+/// Nor what runs in another build's server's sessions, as the run's own are
+/// there after an update, and end too.
+pub(crate) fn still_running(
+    folder: &Path,
+    leaders: &[pid_t],
+    left: &[(pid_t, u64)],
+) -> Vec<String> {
+    let table = tree::processes();
+    let ending = tree::would_end(leaders, left, &table);
+    let spared = Spared::among(&table);
+    let parents = parents(&table);
+    let own = std::process::id() as pid_t;
+    let elsewhere = |p: &Process| {
+        (ancestors(p.pid, &parents).into_iter())
+            .find(|up| *up == own || spared.servers.contains(up))
+            .is_some_and(|server| server != own)
+    };
+    let works = works_in(folder, &HashMap::new(), &table);
+    let mut found = to_end(&works, &spared, &table);
+    found.retain(|p| !ending.contains_key(&p.pid) && !elsewhere(p));
+    commands_of(&found, &table, IN_DIALOG)
+}
+
+/// The commands of `found`, oldest first, as a person would name them: only
+/// the first of those that started each other, as `cargo build` rather than
+/// its compilers, and what a shell runs rather than the shell. No `ridged`.
+fn commands_of(found: &[Process], table: &[Process], length: usize) -> Vec<String> {
+    let args: HashMap<pid_t, Vec<String>> = (found.iter())
+        .map(|p| (p.pid, arguments(p.pid)))
+        .filter(|(_, args)| !args.is_empty() && ridged_does(args).is_none())
+        .collect();
+    let mut named = first_of(&args, table);
+    named.sort_by_key(|p| p.start);
+    (named.iter())
+        .map(|p| shown(&args[&p.pid], length))
+        .collect()
+}
+
+/// Those of `args`, processes by pid with their arguments, that none of the
+/// others started, passing over the shells that started one.
+fn first_of(args: &HashMap<pid_t, Vec<String>>, table: &[Process]) -> Vec<Process> {
+    let parents = parents(table);
+    let started: HashSet<pid_t> = (args.keys())
+        .flat_map(|pid| ancestors(*pid, &parents))
+        .collect();
+    let passed_over = |pid: &pid_t| started.contains(pid) && is_shell(&args[pid]);
+    (table.iter())
+        .filter(|p| args.contains_key(&p.pid) && !passed_over(&p.pid))
+        .filter(|p| {
+            !(ancestors(p.pid, &parents).iter()).any(|up| args.contains_key(up) && !passed_over(up))
+        })
+        .copied()
+        .collect()
+}
+
+fn is_shell(args: &[String]) -> bool {
+    let name = args
+        .first()
+        .and_then(|a| Path::new(a).file_name()?.to_str());
+    // A login shell's name starts with a dash.
+    name.is_some_and(|n| {
+        matches!(
+            n.trim_start_matches('-'),
+            "sh" | "bash" | "zsh" | "fish" | "dash" | "ksh"
+        )
+    })
+}
+
+fn parents(table: &[Process]) -> HashMap<pid_t, pid_t> {
+    table.iter().map(|p| (p.pid, p.ppid)).collect()
 }
 
 /// The processes in `table` that work in `folder`, and how: this user's, and
@@ -127,7 +205,7 @@ fn works_in(
 /// Those of `works` to end: all but the `spared`, and those that only have
 /// their folder there while something that doesn't work there runs under them.
 fn to_end(works: &HashMap<pid_t, Works>, spared: &Spared, table: &[Process]) -> Vec<Process> {
-    let parents: HashMap<pid_t, pid_t> = table.iter().map(|p| (p.pid, p.ppid)).collect();
+    let parents = parents(table);
     let mut over_others = HashSet::new();
     for p in table {
         if p.zombie || works.contains_key(&p.pid) {
@@ -179,7 +257,7 @@ struct Spared {
 
 impl Spared {
     fn among(table: &[Process]) -> Self {
-        let parents: HashMap<pid_t, pid_t> = table.iter().map(|p| (p.pid, p.ppid)).collect();
+        let parents = parents(table);
         // Each build's copy has its own path, so this names its own links.
         let own = std::env::args().next();
         let mut spared = Self::default();
@@ -220,9 +298,8 @@ fn ridged_does(args: &[String]) -> Option<&str> {
 }
 
 /// A command as a person knows it: its program by name, and its arguments,
-/// cut short, as a compiler's run to thousands of characters.
-fn shown(args: &[String]) -> String {
-    const SHOWN: usize = 60;
+/// cut to `length` characters.
+fn shown(args: &[String], length: usize) -> String {
     let program = args.first().map_or("", String::as_str);
     let name = Path::new(program)
         .file_name()
@@ -233,7 +310,7 @@ fn shown(args: &[String]) -> String {
     // One line, whatever a script given as an argument holds.
     let command = words.join(" ");
     let command = command.split_whitespace().collect::<Vec<_>>().join(" ");
-    match command.char_indices().nth(SHOWN) {
+    match command.char_indices().nth(length) {
         Some((end, _)) => format!("{}…", command[..end].trim_end()),
         None => command,
     }
@@ -606,6 +683,34 @@ mod tests {
     }
 
     #[test]
+    fn only_what_started_the_rest_is_named_and_not_its_shell() {
+        let table = [
+            process(10, 1),  // an agent's background shell
+            process(11, 10), // its build
+            process(12, 11), // a script of the build's
+            process(13, 12), // and a compiler
+            process(20, 1),  // a shell running nothing
+            process(30, 1),  // a server,
+            process(31, 30), // under something not working there,
+            process(32, 31), // and a part of it
+        ];
+        let args = [
+            (10, "/usr/bin/bash"),
+            (11, "cargo"),
+            (12, "sh"),
+            (13, "rustc"),
+            (20, "-zsh"),
+            (30, "npm"),
+            (32, "node"),
+        ]
+        .map(|(pid, name)| (pid, vec![name.to_string()]));
+        let first: Vec<pid_t> = (first_of(&HashMap::from(args), &table).iter())
+            .map(|p| p.pid)
+            .collect();
+        assert_eq!(first, [11, 20, 30]);
+    }
+
+    #[test]
     fn a_ridged_is_known_by_what_it_does() {
         let does = |line: &str| {
             let args: Vec<String> = line.split(' ').map(String::from).collect();
@@ -623,9 +728,12 @@ mod tests {
     #[test]
     fn a_command_is_shown_short_and_by_its_programs_name() {
         let args = |line: &[&str]| line.iter().map(|a| a.to_string()).collect::<Vec<_>>();
-        assert_eq!(shown(&args(&["/usr/bin/cargo", "build"])), "cargo build");
-        assert_eq!(shown(&args(&["sh", "-c", "a\n  b"])), "sh -c a b");
-        let long = shown(&args(&["rustc", &"é".repeat(100)]));
+        assert_eq!(
+            shown(&args(&["/usr/bin/cargo", "build"]), 60),
+            "cargo build"
+        );
+        assert_eq!(shown(&args(&["sh", "-c", "a\n  b"]), 60), "sh -c a b");
+        let long = shown(&args(&["rustc", &"é".repeat(100)]), 60);
         assert_eq!(long, format!("rustc {}…", "é".repeat(54)));
     }
 

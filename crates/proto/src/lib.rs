@@ -220,6 +220,12 @@ pub enum Request {
     Dirty {
         path: String,
     },
+    /// What still runs in the worktree at `path` that removing it would
+    /// stop, apart from `sessions` and what they started, which end first.
+    StillRunning {
+        path: String,
+        sessions: Vec<String>,
+    },
     /// Removes the worktree at `path`, changes and all; its branch stays.
     WorktreeRemove {
         path: String,
@@ -837,6 +843,12 @@ pub enum Event {
     Dirty {
         path: String,
         result: Result<usize, String>,
+    },
+    /// The commands a [`Request::StillRunning`] found, oldest first, each on
+    /// one line and cut short if it's long.
+    StillRunning {
+        path: String,
+        commands: Vec<String>,
     },
     Changes {
         path: String,

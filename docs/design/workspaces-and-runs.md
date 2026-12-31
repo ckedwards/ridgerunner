@@ -86,6 +86,13 @@ A run closes from the "×" on its place in the run strip, or, with one run and s
   every `ridged` and the programs of its other sessions, the app, and a process that writes
   nothing there and has others running under it elsewhere, as a tmux server does. The folder is
   tried again for 10 seconds if it can't be deleted at once.
+- **The dialog says what else it stops:** beside the worktree, "2 still running" in amber, with
+  the commands on hover, a row each: a build left behind, or an editor open there from another
+  terminal. Not the run's own agent and terminals, which the dialog says end. Of commands that
+  started each other it's the first, and what a shell runs rather than the shell. A command is cut
+  at 160 characters, as a compiler's runs to thousands, and after six it says how many more.
+  With the worktree unticked they keep running, and it says so. The close doesn't wait to find
+  them, and "Don't ask again" doesn't ask because of them.
 - **What can go, ticked when it's safe:** the dialog lists, top to bottom, the run's worktree
   with how many uncommitted changes it has, then each of its branches from the top of its
   stack down: every branch of the run's stack, not only the one checked out, as a run walks

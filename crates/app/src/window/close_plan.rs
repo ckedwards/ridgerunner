@@ -39,6 +39,10 @@ pub(super) struct Group {
 pub(super) struct Tree {
     /// Its uncommitted changes, once counted.
     pub changes: Option<Result<usize, String>>,
+    /// The commands still running in it that removing it stops, once found,
+    /// apart from the run's own agent and terminals. It says so and no more:
+    /// a close doesn't wait to hear, nor ask because of them.
+    pub running: Vec<String>,
     /// Ticked or unticked by hand.
     pub chosen: Option<bool>,
 }
@@ -107,6 +111,8 @@ pub(super) enum Settled {
 pub(super) enum Heard {
     /// A worktree's uncommitted changes, by its folder.
     Counted(String, Result<usize, String>),
+    /// The commands still running in a worktree, by its folder.
+    Running(String, Vec<String>),
     /// The repository's worktrees and local branches.
     Listed(Result<Repo, String>),
     /// Whether a branch is merged, by its name.
@@ -214,6 +220,14 @@ impl Plan {
         }
     }
 
+    fn running(&mut self, path: &str, commands: Vec<String>) {
+        for group in self.groups.iter_mut().filter(|g| g.path == path) {
+            if let Some(tree) = &mut group.tree {
+                tree.running = commands.clone();
+            }
+        }
+    }
+
     pub fn merged(&mut self, branch: &str, result: Result<proto::BranchMerge, String>) {
         for b in (self.groups.iter_mut())
             .flat_map(|g| g.branches.iter_mut())
@@ -226,6 +240,7 @@ impl Plan {
     pub fn hear(&mut self, heard: Heard) {
         match heard {
             Heard::Counted(path, result) => self.counted(&path, result),
+            Heard::Running(path, commands) => self.running(&path, commands),
             Heard::Listed(repo) => self.listed(repo),
             Heard::Merged(branch, result) => self.merged(&branch, result),
         }
@@ -428,6 +443,38 @@ pub(super) fn tree_note(tree: &Tree) -> (String, Tone) {
         Some(Err(e)) if tree.checked() => (format!("changes unknown ({e})"), Tone::Lost),
         Some(Err(e)) => (format!("changes unknown ({e}), so it's kept"), Tone::Kept),
     }
+}
+
+/// How many commands the tooltip of what's still running lists.
+const RUNNING_SHOWN: usize = 6;
+
+/// What's still running in a worktree, for the dialog: how many beside it,
+/// and what the tooltip on that says.
+#[derive(Clone, Debug, PartialEq)]
+pub(super) struct Running {
+    pub count: String,
+    /// They're stopped, as the worktree goes.
+    pub stopped: bool,
+    pub heading: &'static str,
+    pub commands: Vec<String>,
+    /// Said under the commands, when there are more.
+    pub more: Option<String>,
+}
+
+pub(super) fn running(tree: &Tree) -> Option<Running> {
+    let n = tree.running.len();
+    let stopped = tree.checked();
+    (n > 0).then(|| Running {
+        count: format!("{n} still running"),
+        stopped,
+        heading: match (stopped, n) {
+            (true, _) => "Stopped when closed",
+            (false, 1) => "It keeps running",
+            (false, _) => "They keep running",
+        },
+        commands: tree.running.iter().take(RUNNING_SHOWN).cloned().collect(),
+        more: (n > RUNNING_SHOWN).then(|| format!("and {} more", n - RUNNING_SHOWN)),
+    })
 }
 
 /// What the dialog says beside a branch.
@@ -666,6 +713,35 @@ mod tests {
     }
 
     #[test]
+    fn what_still_runs_is_counted_and_never_makes_a_close_ask() {
+        let mut plan = stacked();
+        plan.counted("/w/b", Ok(0));
+        for b in ["a", "b", "c"] {
+            plan.merged(b, merged("main"));
+        }
+        let tree = |plan: &Plan| running(plan.groups[0].tree.as_ref().unwrap());
+        assert_eq!(tree(&plan), None);
+        let commands = |n: usize| (0..n).map(|i| format!("sleep {i}")).collect::<Vec<_>>();
+        plan.hear(Heard::Running("/w/b".into(), commands(1)));
+        let one = tree(&plan).unwrap();
+        assert_eq!(
+            (one.count.as_str(), one.heading, one.more),
+            ("1 still running", "Stopped when closed", None)
+        );
+        assert_eq!(plan.settled(), Settled::Safe);
+        assert_eq!(plan.blocker(), None);
+
+        plan.hear(Heard::Running("/w/b".into(), commands(9)));
+        let nine = tree(&plan).unwrap();
+        assert_eq!(nine.commands, commands(6));
+        assert_eq!(nine.more.as_deref(), Some("and 3 more"));
+        // Its worktree kept, they go on.
+        plan.toggle(Toggle::Tree(0));
+        let kept = tree(&plan).unwrap();
+        assert_eq!((kept.stopped, kept.heading), (false, "They keep running"));
+    }
+
+    #[test]
     fn what_stops_a_close_when_merged_is_said_in_a_few_words() {
         let mut plan = stacked();
         assert_eq!(plan.blocker(), None);
@@ -782,6 +858,7 @@ mod tests {
         let tree = |changes, chosen| Tree {
             changes: Some(changes),
             chosen,
+            running: Vec::new(),
         };
         assert_eq!(tree_note(&tree(Ok(0), None)).1, Tone::Fine);
         assert_eq!(

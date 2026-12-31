@@ -2186,6 +2186,14 @@ impl Run {
             .collect()
     }
 
+    /// The sessions that end as it closes: those, and its commands still
+    /// running, as a dev server.
+    pub fn ending_sessions(&self) -> Vec<String> {
+        let mut sessions = self.sessions();
+        sessions.extend(self.commands.running().map(|e| e.session.clone()));
+        sessions
+    }
+
     /// Its sessions still in another build's `ridged`, as after an update.
     pub fn elsewhere(&self, cx: &App) -> Vec<String> {
         let host = self.place.host.read(cx);
