@@ -264,6 +264,7 @@ impl Root {
             return;
         }
         self.chip_panel_closed();
+        self.keep_shown_current(cx);
         self.ask_merge_options(ws, run, cx);
         let Some(workspace) = self.workspace_by_id(ws) else {
             return;
@@ -846,7 +847,11 @@ impl Root {
                                 row.tooltip(clipped::tooltip_of(texts)).child(lines)
                             }),
                     ),
-                    None => panel.child(footer(t, "No pull request yet")),
+                    // The lookout's default branch never has one.
+                    None => match self.current_card(ws, run, t, cx) {
+                        Some(card) => panel.child(card),
+                        None => panel.child(footer(t, "No pull request yet")),
+                    },
                 };
             }
         }

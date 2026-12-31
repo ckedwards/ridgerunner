@@ -252,7 +252,7 @@ impl Root {
         }
         start.branch = Some(branch.clone());
         cx.notify();
-        // The checkout catches up too, as the run starts from the remote's.
+        // The run starts from the remote's, which the checkout may not have.
         self.keep_current(id, true, cx);
         let this = cx.entity().downgrade();
         host.update(cx, |host, cx| {

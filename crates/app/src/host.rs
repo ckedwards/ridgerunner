@@ -945,8 +945,8 @@ impl Host {
         });
     }
 
-    /// Brings the default branch of a lookout's checkout at `path` up to the
-    /// remote's, or without `forward` only says how it stands.
+    /// How the default branch of a lookout's checkout at `path` stands beside
+    /// the remote's, fetched; with `forward`, once what's there is pulled.
     pub fn keep_current(
         &mut self,
         path: String,

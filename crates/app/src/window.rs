@@ -139,6 +139,8 @@ pub struct Root {
     cookie_handoff: bool,
     /// Advanced's "Tool calls as sent", for Waxwing: `waxwing::Raw`.
     waxwing_raw: bool,
+    /// The lookout pulls by itself, as Settings has it.
+    auto_pull: bool,
     /// The sites a 404 offers no handoff on; the pages read it as
     /// `handoff::Quiet`.
     handoff_quiet: std::collections::BTreeSet<String>,
@@ -488,6 +490,7 @@ impl Root {
             sounds: state.sounds,
             cookie_handoff: state.cookie_handoff,
             waxwing_raw: state.waxwing_raw,
+            auto_pull: state.auto_pull,
             handoff_quiet: state.handoff_quiet,
             handoff_starts: state.handoff_starts,
             handoff_fields,
@@ -783,6 +786,7 @@ impl Root {
             sounds: self.sounds,
             cookie_handoff: self.cookie_handoff,
             waxwing_raw: self.waxwing_raw,
+            auto_pull: self.auto_pull,
             handoff_quiet: self.handoff_quiet.clone(),
             handoff_starts: self.handoff_starts.clone(),
             theme: self.theme_pair,

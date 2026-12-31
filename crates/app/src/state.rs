@@ -72,6 +72,10 @@ pub struct State {
     /// whole and as they are. Off unless turned on.
     #[serde(default)]
     pub waxwing_raw: bool,
+    /// The lookout pulls what lands on its default branch by itself. Off
+    /// unless turned on: the user pulls.
+    #[serde(default)]
+    pub auto_pull: bool,
     /// The sites whose pages that load as a 404 offer no handoff, from the
     /// strip's "Don't show again"; Settings' Reset empties it.
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
@@ -118,6 +122,7 @@ impl Default for State {
             shortcuts: BTreeMap::new(),
             cookie_handoff: false,
             waxwing_raw: false,
+            auto_pull: false,
             handoff_quiet: BTreeSet::new(),
             handoff_starts: BTreeMap::new(),
         }

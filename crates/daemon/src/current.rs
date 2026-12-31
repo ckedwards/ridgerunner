@@ -1,6 +1,7 @@
-//! Keeps a lookout's checkout current: nobody works on its default branch, so
-//! nothing else brings in what lands there. A fetch, then a fast-forward and
-//! nothing more: never a merge or a rebase, and never over a change.
+//! How a lookout's default branch stands beside the remote's, and pulling what
+//! landed there when the user asks, or always if they chose that. A fetch,
+//! then a fast-forward and nothing more: never a merge or a rebase, and never
+//! over a change.
 
 use crate::{changes, git};
 use proto::Current;
@@ -70,14 +71,24 @@ pub fn bring(path: &str, forward: bool) -> Result<Current, String> {
         Ok(())
     };
     counts(&mut now)?;
+    let mut new = format!("{local}..{remote}");
     let on = git(path, &["symbolic-ref", "-q", "--short", "HEAD"]);
     if forward && now.behind > 0 && now.ahead == 0 && on.as_deref() == Ok(&trunk) {
         let behind = now.behind;
+        let before = git(path, &["rev-parse", &local])?;
         now.stuck = git(path, &["merge", "--ff-only", "--quiet", &remote])
             .err()
             .map(|e| in_the_way(&e));
         counts(&mut now)?;
         now.came = behind.saturating_sub(now.behind);
+        if now.came > 0 {
+            new = format!("{}..{local}", before.trim());
+        }
+    }
+    if now.came > 0 || now.behind > 0 {
+        let most = format!("-{}", proto::TITLES_MOST);
+        let titles = git(path, &["log", "--format=%s", &most, &new])?;
+        now.titles = titles.lines().map(str::to_string).collect();
     }
     Ok(now)
 }
@@ -138,7 +149,7 @@ mod tests {
     }
 
     #[test]
-    fn what_lands_comes_in_by_fast_forward_only() {
+    fn what_lands_is_pulled_by_fast_forward_only() {
         let (_origin, here, there) = shared("current");
         let now = bring(here.path(), true).unwrap();
         assert_eq!(now.trunk.as_deref(), Some("main"));
@@ -146,13 +157,18 @@ mod tests {
         assert_eq!((now.came, now.behind, now.ahead), (0, 0, 0));
 
         land(&there, "two");
-        // Unlocked, it's only told of.
+        // Not asked to pull, it's only told of.
+        let tip = here.git(&["rev-parse", "HEAD"]);
         let now = bring(here.path(), false).unwrap();
         assert_eq!((now.came, now.behind), (0, 1));
+        assert_eq!(now.titles, ["two"]);
+        assert_eq!(here.git(&["rev-parse", "HEAD"]), tip);
         // A change elsewhere in the checkout stays, and isn't in the way.
         std::fs::write(here.0.join("mine.txt"), "mine").unwrap();
         let now = bring(here.path(), true).unwrap();
         assert_eq!((now.came, now.behind, now.stuck), (1, 0, None));
+        assert_eq!(now.titles, ["two"]);
+        assert!(bring(here.path(), true).unwrap().titles.is_empty());
         assert!(here.0.join("mine.txt").exists());
 
         // One to the same file is, and is kept.

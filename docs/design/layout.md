@@ -399,3 +399,5 @@ Advanced:
 - **Waxwing:** "Tool calls as sent", a box, off to begin with: Waxwing's opened tool calls show
   the input the model sent and the answer it got back, whole and as they are, as in
   [Workspaces and runs](workspaces-and-runs.md).
+- **Lookout:** "Pull automatically", a box, off to begin with: what lands on a lookout's default
+  branch is pulled without asking, as in [Workspaces and runs](workspaces-and-runs.md).

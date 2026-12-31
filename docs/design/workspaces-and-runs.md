@@ -80,13 +80,19 @@ of its own, to try, review and land by itself. Decided on 2026-12-30.
   first, offering a run instead; then all of it is allowed at once, for the user and the agent,
   until the user locks it again. The padlock is amber meanwhile. Only the user unlocks it: no
   tool does. A timer would end in the middle of something.
-- **Its default branch is kept current,** as nobody works on it to do so: fetched, then
-  fast-forwarded, never merged or rebased. That's when the lookout is shown, or its window comes
-  to the front, at most once a minute; when a run's pull request is seen to merge; as a run
-  starts; and when it's locked again. Not on a timer. While it's unlocked it's only fetched.
-  The chip says how it stands: "up to date", or "↓ 3 just now" for commits that came in. When
-  they can't, it's amber with why in its tooltip: a file changed here too, commits here that the
-  remote doesn't have, or a fetch that failed. With no remote it says nothing.
+- **Its default branch is checked, and the user pulls.** The app fetches, which changes no file:
+  when the lookout is shown, its window comes to the front or its chip's panel opens, at most
+  once a minute; when a run's pull request is seen to merge; and as a run starts. Not on a timer.
+  - **The chip** says how it stands: "up to date", or "3 to pull". It's amber when something's in
+    the way: "2 not pushed", for commits the remote doesn't have, or "can't check", for a fetch
+    that failed. With no remote it says nothing.
+  - **Its panel** says that in words, with the titles of up to five commits, when it was checked,
+    and Pull. That only fast-forwards, never merges or rebases, and leaves a file changed here as
+    it is, saying which one is in the way. There's no line on a pull request, as the default
+    branch has none.
+  - **Pulling automatically** is a setting under [Advanced](layout.md), off to begin with, as the user
+    may be in the middle of something there. On, what's new is pulled at each check, and what
+    waited while the lookout was unlocked once it's locked again: never while it's unlocked.
 - **It stays on its checkout** wherever its agent goes: it doesn't
   [follow its agent](pull-requests.md#the-run-follows-its-agent), as other runs do.
 - **It's on the workspace's host,** never in a container, in a devcontainer workspace too: each

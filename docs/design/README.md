@@ -39,7 +39,7 @@ one window.
   refused, until the user unlocks it. Its Runs view lists the workspace's runs, each with what
   its agent is doing and its pull request, under a field that starts one from its first prompt,
   on a branch the agent names.
-  Its default branch is kept up to date with the remote's, and runs start from there.
+  It says when there's something to pull on its default branch, and runs start from the remote's.
 - **Picks up where it left off:** a restart reopens the workspaces, their runs and tabs and the agents'
   conversations as they were.
 - **Light on resources:** an idle app with ten runs should cost close to nothing.

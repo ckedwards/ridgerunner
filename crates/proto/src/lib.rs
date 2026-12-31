@@ -1459,7 +1459,7 @@ pub struct Current {
     pub trunk: Option<String>,
     /// The remote has it.
     pub remote: bool,
-    /// How many commits just came in.
+    /// How many commits were just pulled.
     pub came: u32,
     /// How many commits of the remote's it still doesn't have.
     pub behind: u32,
@@ -1467,9 +1467,15 @@ pub struct Current {
     pub ahead: u32,
     /// Why the remote couldn't be fetched.
     pub unfetched: Option<String>,
-    /// Why the commits couldn't come in, by a fast-forward.
+    /// Why the commits couldn't be pulled, by a fast-forward.
     pub stuck: Option<String>,
+    /// The titles of the commits just pulled, or else of those it doesn't
+    /// have, newest first: [`TITLES_MOST`] at most.
+    pub titles: Vec<String>,
 }
+
+/// The most titles [`Current`] has.
+pub const TITLES_MOST: usize = 5;
 
 /// The longest line [`plain_line`] keeps, in characters: what's past it
 /// wouldn't show.
