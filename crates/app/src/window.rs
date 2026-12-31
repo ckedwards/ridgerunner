@@ -323,6 +323,22 @@ struct NewRun {
     made: Option<String>,
 }
 
+/// The key context a window sets while a dialog takes Tab, see `bind_keys`.
+const TAB_CONTEXT: &str = "TabDialog";
+
+/// gpui-base's root binds Tab to an action that moves the focus and stops
+/// there, before any key listener, `capture_key` included, sees the key. A
+/// dialog's field takes Tab before that (`IndentInline`); with no field
+/// focused, this binding in `TAB_CONTEXT`, set while a dialog takes Tab,
+/// leaves Tab to `capture_key`. The terminal does the same for its own Tab.
+pub(crate) fn bind_keys(cx: &mut gpui::App) {
+    cx.bind_keys([gpui::KeyBinding::new(
+        "tab",
+        gpui::NoAction,
+        Some(TAB_CONTEXT),
+    )]);
+}
+
 impl Root {
     /// The window, with the saved workspaces and their runs, and the places
     /// named on the command line added to them. With none at all, it opens
@@ -2593,6 +2609,21 @@ impl Root {
         }
     }
 
+    /// Whether an open dialog takes Tab for its own keys in `capture_key`,
+    /// with no field to take it first: the new-run dialog, the add-workspace
+    /// choice and the close dialog's list. Elsewhere Tab moves the focus.
+    fn dialog_takes_tab(&self) -> bool {
+        self.new_run.is_some()
+            || self
+                .add_workspace
+                .as_ref()
+                .is_some_and(|dialog| dialog.choosing())
+            || self
+                .closing
+                .as_ref()
+                .is_some_and(|closing| !closing.quiet && !closing.plan.is_empty())
+    }
+
     /// The app's keys, before the terminal sees them.
     fn capture_key(&mut self, ev: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         if self.onboarding_key(ev, window, cx) || self.switch_agent_key(ev, window, cx) {
@@ -3357,6 +3388,7 @@ impl Render for Root {
             .relative()
             .size_full()
             .font_family(theme::UI_FONT)
+            .when(self.dialog_takes_tab(), |d| d.key_context(TAB_CONTEXT))
             .capture_key_down(cx.listener(Self::capture_key))
             .capture_action(
                 cx.listener(|this, _: &MoveUp, window, cx| this.field_key("up", window, cx)),
@@ -5474,6 +5506,8 @@ fn follow_link(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::cell::{Cell, RefCell};
+    use std::rc::Rc;
     use std::time::Duration;
 
     #[test]
@@ -5586,5 +5620,92 @@ mod tests {
                 false => assert!(keep.top() - footer.top() > px(10.), "{width}: {footer:?}"),
             }
         }
+    }
+
+    /// A window with a focus that takes Tab, and one after it, as `render`
+    /// sets the dialog's context and `capture_key` takes Tab for it.
+    struct TabDialog {
+        focus: FocusHandle,
+        other: FocusHandle,
+        open: bool,
+        taken: Rc<Cell<u32>>,
+    }
+
+    impl TabDialog {
+        fn new(open: bool, taken: Rc<Cell<u32>>, cx: &mut Context<Self>) -> Self {
+            Self {
+                focus: cx.focus_handle().tab_stop(true),
+                other: cx.focus_handle().tab_stop(true),
+                open,
+                taken,
+            }
+        }
+
+        fn key(&mut self, ev: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
+            if self.open && ev.keystroke.key == "tab" {
+                self.taken.set(self.taken.get() + 1);
+                cx.stop_propagation();
+            }
+        }
+    }
+
+    impl Render for TabDialog {
+        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            div()
+                .size_full()
+                .relative()
+                .when(self.open, |d| d.key_context(TAB_CONTEXT))
+                .capture_key_down(cx.listener(Self::key))
+                .child(div().track_focus(&self.focus))
+                .child(div().track_focus(&self.other))
+        }
+    }
+
+    /// Opens a window whose root is gpui-base's, as the app's is, with the
+    /// view in it; returns the view.
+    fn tab_window<'a>(
+        open: bool,
+        taken: &Rc<Cell<u32>>,
+        cx: &'a mut gpui::TestAppContext,
+    ) -> (Entity<TabDialog>, &'a mut gpui::VisualTestContext) {
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            bind_keys(cx);
+        });
+        let view = RefCell::new(None);
+        let (_, cx) = cx.add_window_view(|window, cx| {
+            let tabs = cx.new(|cx| TabDialog::new(open, taken.clone(), cx));
+            *view.borrow_mut() = Some(tabs.clone());
+            gpui_kit::base::Root::new(tabs, window, cx)
+        });
+        (view.into_inner().unwrap(), cx)
+    }
+
+    /// With a dialog open that takes Tab, and no field in it focused, Tab
+    /// reaches the dialog rather than moving the focus on: gpui-base's root
+    /// would take it as an action before the dialog's key listener sees it.
+    #[gpui::test]
+    fn tab_reaches_an_open_dialog_with_no_field_focused(cx: &mut gpui::TestAppContext) {
+        let taken = Rc::new(Cell::new(0));
+        let (view, cx) = tab_window(true, &taken, cx);
+        let (focus, other) = view.read_with(cx, |v, _| (v.focus.clone(), v.other.clone()));
+        cx.update(|window, cx| window.focus(&focus, cx));
+        cx.simulate_keystrokes("tab");
+        assert_eq!(taken.get(), 1);
+        assert!(cx.update(|window, _| focus.is_focused(window)));
+        assert!(!cx.update(|window, _| other.is_focused(window)));
+    }
+
+    /// With no dialog open, Tab still moves the focus along, as it always
+    /// has.
+    #[gpui::test]
+    fn tab_moves_the_focus_with_no_dialog_open(cx: &mut gpui::TestAppContext) {
+        let taken = Rc::new(Cell::new(0));
+        let (view, cx) = tab_window(false, &taken, cx);
+        let (focus, other) = view.read_with(cx, |v, _| (v.focus.clone(), v.other.clone()));
+        cx.update(|window, cx| window.focus(&focus, cx));
+        cx.simulate_keystrokes("tab");
+        assert_eq!(taken.get(), 0);
+        assert!(cx.update(|window, _| other.is_focused(window)));
     }
 }
