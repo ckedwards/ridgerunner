@@ -8,6 +8,9 @@ use proto::Current;
 /// How long after asking the lookout asks again as it's shown.
 const FRESH: Duration = Duration::from_secs(60);
 
+/// How long after an answer a lookout left on screen is checked again.
+const AGAIN: Duration = Duration::from_secs(5 * 60);
+
 /// How a workspace's lookout stands, as last asked.
 pub(super) struct Kept {
     /// When it was last answered, or first asked.
@@ -16,7 +19,7 @@ pub(super) struct Kept {
     /// The user pressed Pull, and it isn't done.
     pulling: bool,
     says: Option<Current>,
-    /// Draws it again as its words go out of date.
+    /// Keeps it from going out of date on screen.
     _aging: Option<gpui::Task<()>>,
 }
 
@@ -125,21 +128,32 @@ fn since(ago: Duration) -> String {
     }
 }
 
-/// Draws workspace `id`'s lookout again a minute after its answer, when what
-/// was pulled is no longer news, and then each minute its chip's panel is
-/// open, which says how long ago that was. Nothing else may: the window can
-/// be in front with nothing going on in it.
+/// Keeps workspace `id`'s lookout from going out of date on screen, as the
+/// window can be in front with nothing going on in it. A minute after its
+/// answer it's drawn again, when what was pulled is no longer news, and then
+/// each minute its chip's panel is open, which says how long ago that was.
+/// While it's shown, in the window in front, it's checked again in time.
 fn aging(id: u64, cx: &mut Context<Root>) -> gpui::Task<()> {
     cx.spawn(async move |this, cx| {
+        let mut first = true;
         loop {
             cx.background_executor().timer(FRESH).await;
-            let open = this.update(cx, |root, cx| {
-                cx.notify();
-                root.chip_panel.get().is_some_and(|opened| opened.ws == id)
+            let on = this.update(cx, |root, cx| {
+                let open = root.chip_panel.get().is_some_and(|opened| opened.ws == id);
+                if first || open {
+                    cx.notify();
+                }
+                let shown = root.in_front && root.shown_lookout() == Some(id);
+                if shown && root.kept.get(&id).is_some_and(|k| k.at.elapsed() >= AGAIN) {
+                    root.keep_current(id, true, cx);
+                }
+                shown || open
             });
-            if !matches!(open, Ok(true)) {
+            // Shown again, it's checked, and this starts over.
+            if !matches!(on, Ok(true)) {
                 return;
             }
+            first = false;
         }
     })
 }
@@ -228,12 +242,16 @@ impl Root {
     /// The run on screen, or the window, has just come up, or the chip's panel
     /// has opened: a lookout is checked.
     pub(super) fn keep_shown_current(&mut self, cx: &mut Context<Self>) {
-        let shown = (self.workspace().filter(|_| !self.overview))
-            .filter(|ws| ws.run().is_some_and(|run| ws.is_lookout(run.id)))
-            .map(|ws| ws.id);
-        if let Some(id) = shown {
+        if let Some(id) = self.shown_lookout() {
             self.keep_current(id, false, cx);
         }
+    }
+
+    /// The workspace whose lookout is on screen, if one is.
+    fn shown_lookout(&self) -> Option<u64> {
+        (self.workspace().filter(|_| !self.overview))
+            .filter(|ws| ws.run().is_some_and(|run| ws.is_lookout(run.id)))
+            .map(|ws| ws.id)
     }
 
     /// How the lookout's default branch stands, in words; none for another

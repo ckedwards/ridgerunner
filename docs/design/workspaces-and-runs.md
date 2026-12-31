@@ -82,7 +82,8 @@ of its own, to try, review and land by itself. Decided on 2026-12-30.
   tool does. A timer would end in the middle of something.
 - **Its default branch is checked, and the user pulls.** The app fetches, which changes no file:
   when the lookout is shown, its window comes to the front or its chip's panel opens, at most
-  once a minute; when a run's pull request is seen to merge; and as a run starts. Not on a timer.
+  once a minute; every 5 minutes while it stays on screen, in the window in front; when a run's
+  pull request is seen to merge; and as a run starts.
   - **The chip** says how it stands: "up to date", or "3 to pull". It's amber when something's in
     the way: "2 not pushed", for commits the remote doesn't have, or "can't check", for a fetch
     that failed. With no remote it says nothing.
