@@ -15,7 +15,7 @@
 //! A crash can leave a last line half written. Opening the log drops it, and
 //! the step that wrote it runs again.
 
-use std::fs::{File, OpenOptions};
+use std::fs::{File, OpenOptions, TryLockError};
 use std::io::{BufRead, BufReader, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
@@ -246,9 +246,31 @@ pub struct Store {
 }
 
 struct Inner {
-    file: File,
+    file: Locked,
     seq: u64,
     state: State,
+}
+
+/// The log's file, locked, and unlocked when it's dropped.
+///
+/// Closing the file isn't enough: the lock lasts until every copy of its
+/// descriptor is closed, and a process another thread is starting holds one
+/// from its fork until its exec. Opening the session again in that moment
+/// would find it still locked.
+struct Locked(File);
+
+impl Locked {
+    fn new(file: File) -> Result<Locked, TryLockError> {
+        file.try_lock()?;
+        Ok(Locked(file))
+    }
+}
+
+impl Drop for Locked {
+    fn drop(&mut self) {
+        // Failing that, closing the file unlocks it, if later.
+        let _ = self.0.unlock();
+    }
 }
 
 /// Where a session's log is kept when nothing says: the user's state folder,
@@ -285,23 +307,24 @@ impl Store {
         options.read(true).append(true).create(true);
         #[cfg(unix)]
         std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
-        let mut file = options
+        let file = options
             .open(path)
             .with_context(|| format!("opening {}", path.display()))?;
         // One writer: a second waxwing on the same session, as when a new
         // ridged starts one while an old one's still runs, is refused. The
-        // lock goes with the file, when the store is dropped or the process
-        // ends.
-        match file.try_lock() {
-            Ok(()) => {}
-            Err(std::fs::TryLockError::WouldBlock) => {
+        // lock ends when the store is dropped, after its last write, or when
+        // the process ends.
+        let mut locked = match Locked::new(file) {
+            Ok(locked) => locked,
+            Err(TryLockError::WouldBlock) => {
                 bail!("session {} is open in another waxwing", header.session)
             }
-            Err(std::fs::TryLockError::Error(e)) => {
+            Err(TryLockError::Error(e)) => {
                 return Err(e).with_context(|| format!("locking {}", path.display()));
             }
-        }
-        let (found, seq, state, good) = replay(&mut file, path)?;
+        };
+        let file = &mut locked.0;
+        let (found, seq, state, good) = replay(file, path)?;
         let header = match found {
             Some(found) => {
                 if found.session != header.session {
@@ -329,7 +352,11 @@ impl Store {
         Ok(Store {
             path: path.to_path_buf(),
             header,
-            inner: Mutex::new(Inner { file, seq, state }),
+            inner: Mutex::new(Inner {
+                file: locked,
+                seq,
+                state,
+            }),
         })
     }
 
@@ -380,8 +407,8 @@ impl Store {
             text.push_str(&serde_json::to_string(&line)?);
             text.push('\n');
         }
-        inner.file.write_all(text.as_bytes())?;
-        inner.file.sync_data()?;
+        inner.file.0.write_all(text.as_bytes())?;
+        inner.file.0.sync_data()?;
         inner.seq = seq;
         let mut changed: Vec<String> = Vec::new();
         for record in &records {
@@ -564,6 +591,18 @@ mod tests {
             second.to_string().contains("open in another waxwing"),
             "{second}"
         );
+        drop(first);
+        Store::open(&path, header()).unwrap();
+    }
+
+    /// A process being started holds a copy of every open file until its
+    /// exec, here one that lasts.
+    #[test]
+    fn a_closed_session_opens_again_while_a_copy_of_its_file_is_open() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("s.jsonl");
+        let first = Store::open(&path, header()).unwrap();
+        let _copy = first.inner.lock().unwrap().file.0.try_clone().unwrap();
         drop(first);
         Store::open(&path, header()).unwrap();
     }
