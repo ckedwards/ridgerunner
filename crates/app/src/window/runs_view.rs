@@ -252,12 +252,15 @@ impl Root {
         }
         start.branch = Some(branch.clone());
         cx.notify();
+        // The run starts from the remote's, which the checkout may not have.
+        self.keep_current(id, true, cx);
         let this = cx.entity().downgrade();
         host.update(cx, |host, cx| {
             host.add_worktree(
                 path,
                 branch.clone(),
                 Some(base),
+                true,
                 move |result, cx| {
                     let _ = this.update(cx, |root, cx| match result {
                         Ok(folder) => {

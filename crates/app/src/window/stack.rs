@@ -11,6 +11,7 @@
 
 use super::*;
 use gpui::{Anchor, ClipboardItem, point};
+use gpui_kit::component::tooltip::Tooltip;
 use proto::{GhStatus, PullRequest, StackMove};
 
 /// A new branch's name, typed in the chip's panel, for the run it goes on.
@@ -263,6 +264,7 @@ impl Root {
             return;
         }
         self.chip_panel_closed();
+        self.keep_shown_current(cx);
         self.ask_merge_options(ws, run, cx);
         let Some(workspace) = self.workspace_by_id(ws) else {
             return;
@@ -457,6 +459,7 @@ impl Root {
             run: run_id,
         });
         let branch = Clipped::new(branch);
+        let current = self.current_mark(ws, run, t, cx);
         Some(
             div()
                 .id("run-chip")
@@ -474,7 +477,13 @@ impl Root {
                 .text_color(t.text)
                 .cursor_pointer()
                 .hover(|s| s.border_color(t.faint))
-                .tooltip(branch.tooltip())
+                .map(|d| match &current {
+                    Some((.., tip)) if !open => {
+                        let tip = SharedString::from(tip.clone());
+                        d.tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
+                    }
+                    _ => d.tooltip(branch.tooltip()),
+                })
                 .on_mouse_down(
                     MouseButton::Left,
                     cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
@@ -492,6 +501,9 @@ impl Root {
                 // It hugs what it shows; in a narrow window the branch
                 // shortens, and the rest stays whole.
                 .child(branch.shortening(px(40.)))
+                .children(
+                    current.map(|(mark, color, _)| div().flex_none().text_color(color).child(mark)),
+                )
                 .children(stack.map(|s| {
                     (div().flex_none().text_color(t.muted)).child(format!(
                         "{}/{}",
@@ -835,7 +847,11 @@ impl Root {
                                 row.tooltip(clipped::tooltip_of(texts)).child(lines)
                             }),
                     ),
-                    None => panel.child(footer(t, "No pull request yet")),
+                    // The lookout's default branch never has one.
+                    None => match self.current_card(ws, run, t, cx) {
+                        Some(card) => panel.child(card),
+                        None => panel.child(footer(t, "No pull request yet")),
+                    },
                 };
             }
         }

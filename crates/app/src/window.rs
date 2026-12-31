@@ -24,6 +24,7 @@ mod auto_merge;
 mod close_plan;
 mod close_run;
 mod commands;
+mod current;
 mod lookout;
 mod new_run;
 mod page_tools;
@@ -138,6 +139,8 @@ pub struct Root {
     cookie_handoff: bool,
     /// Advanced's "Tool calls as sent", for Waxwing: `waxwing::Raw`.
     waxwing_raw: bool,
+    /// The lookout pulls by itself, as Settings has it.
+    auto_pull: bool,
     /// The sites a 404 offers no handoff on; the pages read it as
     /// `handoff::Quiet`.
     handoff_quiet: std::collections::BTreeSet<String>,
@@ -173,6 +176,8 @@ pub struct Root {
     /// workspace's id, and where the view is scrolled.
     first_prompts: std::collections::HashMap<u64, runs_view::FirstPrompt>,
     runs_scroll: ScrollHandle,
+    /// How each lookout's default branch stands, by its workspace's id.
+    kept: std::collections::HashMap<u64, current::Kept>,
     /// The settings dialog, when open.
     settings: Option<settings::Settings>,
     /// The agents' browsers, and their use of pages.
@@ -363,8 +368,9 @@ impl Root {
         cx.observe_window_activation(window, |this, window, cx| {
             this.in_front = window.is_window_active();
             // When it was last looked at, kept for the next launch.
-            if !this.in_front {
-                this.save(cx);
+            match this.in_front {
+                true => this.keep_shown_current(cx),
+                false => this.save(cx),
             }
             cx.notify();
         })
@@ -469,6 +475,7 @@ impl Root {
             new_run: None,
             first_prompts: Default::default(),
             runs_scroll: ScrollHandle::new(),
+            kept: Default::default(),
             refocus: false,
             focus_made: false,
             save_as: None,
@@ -483,6 +490,7 @@ impl Root {
             sounds: state.sounds,
             cookie_handoff: state.cookie_handoff,
             waxwing_raw: state.waxwing_raw,
+            auto_pull: state.auto_pull,
             handoff_quiet: state.handoff_quiet,
             handoff_starts: state.handoff_starts,
             handoff_fields,
@@ -778,6 +786,7 @@ impl Root {
             sounds: self.sounds,
             cookie_handoff: self.cookie_handoff,
             waxwing_raw: self.waxwing_raw,
+            auto_pull: self.auto_pull,
             handoff_quiet: self.handoff_quiet.clone(),
             handoff_starts: self.handoff_starts.clone(),
             theme: self.theme_pair,
@@ -1127,6 +1136,11 @@ impl Root {
                     };
                     match result {
                         Ok(pr) => {
+                            let state =
+                                |pr: Option<&proto::PullRequest>| pr.map(|p| p.state == "MERGED");
+                            let was = (ws.pull_requests.get(&path))
+                                .and_then(|asked| state(asked.pull_request.as_ref()));
+                            let merged = was == Some(false) && state(pr.as_ref()) == Some(true);
                             let entry = AskedPullRequest {
                                 at: Instant::now(),
                                 branch,
@@ -1136,6 +1150,10 @@ impl Root {
                             ws.pull_requests.insert(path.clone(), entry);
                             root.pull_request_known(ws_id, &path, cx);
                             root.pull_request_told(ws_id, &path, cx);
+                            // What it brought to the default branch is there.
+                            if merged {
+                                root.keep_current(ws_id, true, cx);
+                            }
                         }
                         Err(e) => {
                             if let Some(asked) = ws.pull_requests.get_mut(&path) {
@@ -2470,13 +2488,17 @@ impl Root {
             self.close_new_run(window, cx);
             return;
         }
-        let (host, path) = (ws.host.clone(), ws.path.clone());
+        let (host, path, latest) = (ws.host.clone(), ws.path.clone(), ws.has_lookout());
+        if base.is_some() {
+            self.keep_current(ws_id, true, cx);
+        }
         let this = cx.entity().downgrade();
         host.update(cx, |host, cx| {
             host.add_worktree(
                 path,
                 name,
                 base,
+                latest,
                 move |result, cx| {
                     let _ = this.update(cx, |root, cx| {
                         match (result, credentials) {
@@ -4597,6 +4619,10 @@ impl Root {
         for host in unused {
             host.update(cx, |h, _| h.stop());
         }
+        // What's kept by a workspace's id goes with it.
+        let open: Vec<u64> = self.workspaces.iter().map(|ws| ws.id).collect();
+        self.first_prompts.retain(|id, _| open.contains(id));
+        self.kept.retain(|id, _| open.contains(id));
     }
 
     /// Keys while the close dialog is open: it takes them all.

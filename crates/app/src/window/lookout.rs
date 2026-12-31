@@ -61,6 +61,7 @@ impl Root {
             }
             self.start_waiting(id, true, cx);
         }
+        self.keep_shown_current(cx);
         self.refocus = true;
         self.save(cx);
         cx.notify();
@@ -114,7 +115,12 @@ impl Root {
     fn set_unlocked(&mut self, ws: u64, unlocked: bool, cx: &mut Context<Self>) {
         if let Some(ws) = self.workspace_by_id(ws) {
             ws.set_unlocked(unlocked, cx);
+            let id = ws.id;
             self.save(cx);
+            // What waited while it was the user's comes in, if that's by itself.
+            if !unlocked {
+                self.keep_current(id, true, cx);
+            }
             cx.notify();
         }
     }

@@ -317,6 +317,7 @@ impl Root {
             return;
         }
         self.shown = shown;
+        self.keep_shown_current(cx);
         let Some((ws, id)) = shown else {
             return;
         };

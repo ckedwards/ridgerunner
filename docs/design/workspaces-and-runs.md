@@ -80,6 +80,20 @@ of its own, to try, review and land by itself. Decided on 2026-12-30.
   first, offering a run instead; then all of it is allowed at once, for the user and the agent,
   until the user locks it again. The padlock is amber meanwhile. Only the user unlocks it: no
   tool does. A timer would end in the middle of something.
+- **Its default branch is checked, and the user pulls.** The app fetches, which changes no file:
+  when the lookout is shown, its window comes to the front or its chip's panel opens, at most
+  once a minute; every 5 minutes while it stays on screen, in the window in front; when a run's
+  pull request is seen to merge; and as a run starts.
+  - **The chip** says how it stands: "up to date", or "3 to pull". It's amber when something's in
+    the way: "2 not pushed", for commits the remote doesn't have, or "can't check", for a fetch
+    that failed. With no remote it says nothing.
+  - **Its panel** says that in words, with the titles of up to five commits, when it was checked,
+    and Pull. That only fast-forwards, never merges or rebases, and leaves a file changed here as
+    it is, saying which one is in the way. There's no line on a pull request, as the default
+    branch has none.
+  - **Pulling automatically** is a setting under [Advanced](layout.md), off to begin with, as the user
+    may be in the middle of something there. On, what's new is pulled at each check, and what
+    waited while the lookout was unlocked once it's locked again: never while it's unlocked.
 - **It stays on its checkout** wherever its agent goes: it doesn't
   [follow its agent](pull-requests.md#the-run-follows-its-agent), as other runs do.
 - **It's on the workspace's host,** never in a container, in a devcontainer workspace too: each
@@ -98,7 +112,9 @@ It opens a dialog of two pages. The agent can start one too, as in
 
 1. **Setup:** one of these, each with the list it picks from:
    - **New branch:** a new worktree on a new branch, named in a field, from a branch, local or
-     a remote's.
+     a remote's. From the default branch it starts from the remote's copy, fetched just then, so
+     an old checkout is never an old start. The same goes for a run an agent starts, and one from
+     the lookout's Runs.
    - **A branch that exists:** a new worktree on a local branch in no worktree, or on a
      remote's branch, which gets a local branch of its name tracking it. The remotes are
      fetched when this is first picked, so a branch just pushed is there. A branch of a

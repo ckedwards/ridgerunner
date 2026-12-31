@@ -36,6 +36,7 @@ const HANDOFF: usize = 8;
 const HANDOFF_404: usize = 9;
 const HANDOFF_STARTS: usize = 10;
 const RAW: usize = 17;
+const AUTO_PULL: usize = 18;
 
 /// How often Advanced looks at the browsers again while it's shown, so a
 /// browser turns connected once its extension is added.
@@ -55,7 +56,7 @@ const GENERAL: [usize; 8] = [
 
 /// Advanced's rows, in order, for the keys: the handoff's after its first
 /// only while it's on.
-const ADVANCED: [usize; 4] = [HANDOFF, HANDOFF_STARTS, HANDOFF_404, RAW];
+const ADVANCED: [usize; 5] = [HANDOFF, HANDOFF_STARTS, HANDOFF_404, RAW, AUTO_PULL];
 
 /// The grid's cells: a pair to a row, dark then light.
 const CELLS: usize = Pair::ALL.len() * 2;
@@ -372,6 +373,12 @@ impl Root {
                 self.waxwing_raw = !self.waxwing_raw;
                 cx.set_global(crate::waxwing::Raw(self.waxwing_raw));
             }
+            AUTO_PULL => {
+                self.auto_pull = !self.auto_pull;
+                if self.auto_pull {
+                    self.pull_all(cx);
+                }
+            }
             waxwing_tab::SOURCE => self.pick_waxwing_source(SOURCES[index % SOURCES.len()], cx),
             waxwing_tab::EFFORT => {
                 let all = waxwing_wire::Effort::ALL;
@@ -503,7 +510,9 @@ impl Root {
                 }
                 (Tab::Advanced, Pick::Setting(setting)) => {
                     let rows: Vec<usize> = (ADVANCED.into_iter())
-                        .filter(|&s| self.cookie_handoff || s == HANDOFF || s == RAW)
+                        .filter(|&s| {
+                            self.cookie_handoff || !matches!(s, HANDOFF_STARTS | HANDOFF_404)
+                        })
                         .collect();
                     let n = rows.len();
                     let at = rows.iter().position(|s| *s == setting).unwrap_or(0);
@@ -1024,6 +1033,24 @@ impl Root {
                                 "An opened tool call shows the input the model sent and the \
                                  answer it got back, whole and as they are, for looking into \
                                  what it did."
+                                    .into(),
+                            )),
+                    ),
+            )
+            .child(
+                self.setting_row(&t, pick, AUTO_PULL, "Lookout", cx)
+                    .items_start()
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap(px(4.))
+                            .min_w_0()
+                            .child(check(AUTO_PULL, self.auto_pull, "Pull automatically", cx))
+                            .child(note(
+                                "New commits on the default branch are pulled when the app sees them, \
+                                 except while the lookout is unlocked. With this off, you pull \
+                                 them from the branch at the top right."
                                     .into(),
                             )),
                     ),
