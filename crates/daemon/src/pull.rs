@@ -22,7 +22,7 @@ pub struct Checks {
 }
 
 /// Counts `gh pr view --json statusCheckRollup`'s checks: a check run by its
-/// conclusion, or its status while it runs; a commit status by its state.
+/// conclusion, running until it has one; a commit status by its state.
 /// What the app says of a pull request and what Fix CI is given both come
 /// from here, so they agree on what fails.
 ///
@@ -61,7 +61,7 @@ pub fn count_checks(rollup: &Value) -> Checks {
     for check in latest.into_values() {
         match outcome(check) {
             "SUCCESS" | "NEUTRAL" | "SKIPPED" => checks.passed += 1,
-            "PENDING" | "EXPECTED" | "QUEUED" | "IN_PROGRESS" | "" => checks.running += 1,
+            "PENDING" | "EXPECTED" | "" => checks.running += 1,
             "CANCELLED" => checks.cancelled += 1,
             _ => {
                 let (name, link) = match word(check, "__typename") {
@@ -81,13 +81,13 @@ pub fn count_checks(rollup: &Value) -> Checks {
     checks
 }
 
-/// What came of a check: its conclusion, or a commit status' state;
-/// `PENDING` while it runs.
+/// What came of a check: its conclusion, empty while it runs or waits to, or a
+/// commit status' state. A check run's `status` isn't read, as GitHub can leave
+/// it at `IN_PROGRESS` for good on one that has finished.
 fn outcome(check: &Value) -> &str {
-    match (word(check, "__typename"), word(check, "status")) {
-        ("StatusContext", _) => word(check, "state"),
-        (_, "COMPLETED") => word(check, "conclusion"),
-        _ => "PENDING",
+    match word(check, "__typename") {
+        "StatusContext" => word(check, "state"),
+        _ => word(check, "conclusion"),
     }
 }
 
@@ -276,6 +276,25 @@ mod tests {
             job("CI", "check", 79, "36", "FAILURE"),
         ]));
         assert_eq!(counts(&checks), (0, 1, 0, 1));
+        assert_eq!(checks.failed[0].name, "check");
+    }
+
+    #[test]
+    fn a_check_with_a_conclusion_has_finished_whatever_its_status() {
+        // As GitHub left a job of a run that had finished 13 hours before.
+        let stuck = |name: &str, conclusion: &str| {
+            let mut check = job("CI", name, 11, "30", conclusion);
+            check["status"] = "IN_PROGRESS".into();
+            check["completedAt"] = "2026-12-29T22:18:51Z".into();
+            check
+        };
+        let checks = count_checks(&serde_json::json!([
+            stuck("secrets", "SUCCESS"),
+            stuck("check", "FAILURE"),
+            {"__typename": "CheckRun", "name": "deploy", "status": "IN_PROGRESS",
+             "conclusion": "", "completedAt": "0001-01-01T00:00:00Z"},
+        ]));
+        assert_eq!(counts(&checks), (1, 1, 1, 0));
         assert_eq!(checks.failed[0].name, "check");
     }
 
