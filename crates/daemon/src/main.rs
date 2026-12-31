@@ -1335,6 +1335,13 @@ fn handle(
                 let _ = tx.send(Event::Dirty { path, result });
             });
         }
+        Request::StillRunning { path, sessions } => {
+            let (server, tx) = (server.clone(), tx.clone());
+            std::thread::spawn(move || {
+                let commands = still_running(&server, &path, &sessions);
+                let _ = tx.send(Event::StillRunning { path, commands });
+            });
+        }
         Request::WorktreeRemove { path } => {
             let tx = tx.clone();
             std::thread::spawn(move || {
@@ -2303,6 +2310,30 @@ fn end_sessions(server: &Server, names: &[String]) {
             .collect()
     };
     end_all(&ended);
+}
+
+/// The commands still running in the worktree at `path` that removing it
+/// would end, once the sessions named have ended with all they started.
+fn still_running(server: &Server, path: &str, names: &[String]) -> Vec<String> {
+    let Ok(folder) = std::fs::canonicalize(path) else {
+        return Vec::new();
+    };
+    let (agents, terminals) = waxwing::running(server, names);
+    let sessions: Vec<Arc<Session>> = {
+        let sessions = server.sessions.lock().unwrap();
+        (names.iter().chain(&terminals))
+            .filter_map(|name| sessions.get(name).cloned())
+            .collect()
+    };
+    let mut leaders: Vec<libc::pid_t> = agents.iter().map(|pid| *pid as libc::pid_t).collect();
+    let mut left = Vec::new();
+    for s in &sessions {
+        match s.left.lock().unwrap().as_deref() {
+            None => leaders.extend(s.pid.map(|pid| pid as libc::pid_t)),
+            Some(processes) => left.extend_from_slice(processes),
+        }
+    }
+    strays::still_running(&folder, &leaders, &left)
 }
 
 /// Ends every session and everything they started, then the server. Its
@@ -6526,6 +6557,47 @@ while :; do mkdir -p "$PWD/target/debug"; : > "$PWD/target/debug/.cargo-build-lo
         assert_eq!(result, Ok(()));
         assert!(!alive, "the writer is still running");
         assert!(!there, "the folder is there again");
+    }
+
+    /// What the close ends with its sessions isn't named, and what has left
+    /// them is, by its own name rather than its shell's.
+    #[test]
+    fn what_outlives_a_runs_sessions_is_named() {
+        let repo = Repo::new("still-running");
+        let folder = worktree_add(repo.path(), "running", "main").unwrap();
+        let server = test_server();
+        let (mut app, _events) = connected(&server);
+        open_script(
+            &mut app,
+            "mine",
+            Path::new(&folder),
+            "sleep 61 & echo $$ > ../mine.pid; wait",
+        );
+        pid_in(&Path::new(&folder).join("../mine.pid"));
+        let mut stray = Command::new("sh")
+            .args(["-c", "sleep 62; :"])
+            .current_dir(&folder)
+            .spawn()
+            .unwrap();
+        // Until the shells have started what they run.
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let both = loop {
+            let found = still_running(&server, &folder, &[]);
+            if found.iter().any(|c| c == "sleep 61") && found.iter().any(|c| c == "sleep 62")
+                || Instant::now() > deadline
+            {
+                break found;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        };
+        let without_mine = still_running(&server, &folder, &["mine".into()]);
+        end_sessions(&server, &["mine".into()]);
+        strays::end_in(Path::new(&folder), tree::GRACE);
+        let _ = stray.wait();
+        assert_eq!(both.len(), 2, "{both:?}");
+        assert_eq!(without_mine, ["sleep 62"]);
+        assert!(still_running(&server, &folder, &[]).is_empty());
+        worktree_remove(&folder).unwrap();
     }
 
     #[test]

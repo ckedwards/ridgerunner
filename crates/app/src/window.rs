@@ -4147,6 +4147,11 @@ impl Root {
         let unsaved = !unsaved_edits(workspace, run, cx).is_empty();
         let plan = close_plan::Plan::new(groups);
         let (trees, branches) = (plan.tree_paths(), plan.branch_names());
+        // The agents and terminals that end with it, which the dialog says.
+        let ending: Vec<String> = (workspace.runs.iter())
+            .filter(|r| run.is_none_or(|id| r.id == id))
+            .flat_map(|r| r.ending_sessions())
+            .collect();
         self.closing = Some(Closing {
             ws,
             run,
@@ -4159,6 +4164,25 @@ impl Root {
         if nothing {
             // No run, so nothing to lose.
             return self.finish_close(true, window, cx);
+        }
+        for path in trees.clone() {
+            let this = cx.entity().downgrade();
+            let ending = ending.clone();
+            host.update(cx, |h, cx| {
+                let tree = path.clone();
+                let heard = move |result: Result<Vec<String>, String>, cx: &mut App| {
+                    // Not found out, it's as if nothing were: the close
+                    // stops what's there all the same.
+                    let Ok(commands) = result else { return };
+                    let _ = this.update(cx, |root, cx| {
+                        if let Some(c) = root.closing.as_mut().filter(|c| c.serial == serial) {
+                            c.plan.hear(close_plan::Heard::Running(tree, commands));
+                            cx.notify();
+                        }
+                    });
+                };
+                h.still_running(path, ending, heard, cx)
+            });
         }
         self.ask_plan(
             &host,
@@ -4366,14 +4390,7 @@ impl Root {
             Some((c, _)) if !shared(c) => Some(c.clone()),
             _ => None,
         };
-        let sessions: Vec<String> = std::iter::once(run.agent.session.clone())
-            .chain(run.tabs.iter().filter_map(|tab| match tab {
-                Tab::Terminal(tab) => Some(tab.session.clone()),
-                _ => None,
-            }))
-            // Its commands still running, as a dev server.
-            .chain(run.commands.running().map(|e| e.session.clone()))
-            .collect();
+        let sessions = run.ending_sessions();
         // Its files' unsaved edits go with it, as the dialog said.
         let target = host.read(cx).target.to_string();
         let open: Vec<String> = (run.changes.read(cx).open_paths())
@@ -4818,6 +4835,8 @@ impl Root {
                             format!("Remove the worktree {folder}"),
                             note,
                             tone,
+                            close_plan::running(tree)
+                                .map(|r| still_running(t, format!("close-running-{g}"), r)),
                         )
                         .on_click(cx.listener(move |this, _, _, cx| {
                             if let Some(c) = this.closing.as_mut() {
@@ -4853,6 +4872,7 @@ impl Root {
                     format!("Delete {}", branch.name),
                     note,
                     tone,
+                    None,
                 )
                 .when(group.tree.is_some(), |d| d.ml(px(18.)));
                 if deletable {
@@ -4885,7 +4905,9 @@ fn elsewhere_text(runs: usize, read_only: bool) -> String {
 }
 
 /// A line of the close dialog's list: a box to tick, or none for what
-/// can't go (`on` None), the label, and a note on the right in its tone.
+/// can't go (`on` None), the label, and a note on the right in its tone,
+/// with `after` following it.
+#[allow(clippy::too_many_arguments)] // each is the row's own, none a setting
 fn close_row(
     t: &Theme,
     id: SharedString,
@@ -4894,6 +4916,7 @@ fn close_row(
     label: String,
     note: String,
     tone: close_plan::Tone,
+    after: Option<Stateful<Div>>,
 ) -> Stateful<Div> {
     let ticked = on == Some(true);
     div()
@@ -4934,14 +4957,69 @@ fn close_row(
             div()
                 .flex_1()
                 .min_w(px(140.))
+                .flex()
+                .flex_wrap()
+                .justify_end()
                 .text_right()
                 .text_color(match tone {
                     close_plan::Tone::Fine => t.muted,
                     close_plan::Tone::Kept => t.input,
                     close_plan::Tone::Lost => t.error,
                 })
-                .child(note),
+                .child(div().min_w_0().child(note))
+                .children(after.map(|after| {
+                    div()
+                        .flex()
+                        .flex_none()
+                        .child(div().px(px(4.)).text_color(t.muted).child("·"))
+                        .child(after)
+                })),
         )
+}
+
+/// How many commands still run in a worktree, beside it in the close
+/// dialog, with the commands in a tooltip.
+fn still_running(t: &Theme, id: String, running: close_plan::Running) -> Stateful<Div> {
+    let t = *t;
+    div()
+        .id(SharedString::from(id))
+        .border_b_1()
+        .border_dashed()
+        .border_color(t.faint)
+        .text_color(if running.stopped { t.input } else { t.muted })
+        .child(running.count.clone())
+        .tooltip(move |window, cx| {
+            let running = running.clone();
+            gpui_kit::component::tooltip::Tooltip::element(move |_, _| running_list(&t, &running))
+                .p(px(0.))
+                .bg(t.chrome)
+                .border_color(t.border)
+                .build(window, cx)
+        })
+}
+
+/// The commands still running, a row each under a line between, so that a
+/// long one that wraps is still seen to be one.
+fn running_list(t: &Theme, running: &close_plan::Running) -> Div {
+    let row = || div().px(px(11.)).py(px(6.));
+    let under = || row().border_t_1().border_color(t.border);
+    div()
+        .flex()
+        .flex_col()
+        .max_w(px(440.))
+        .text_size(px(12.))
+        .text_color(t.muted)
+        .child(row().child(running.heading))
+        .children(running.commands.iter().map(|command| {
+            under()
+                .flex()
+                .gap(px(8.))
+                .font_family(theme::mono())
+                .text_size(px(11.5))
+                .child(div().flex_none().text_color(t.faint).child("$"))
+                .child(div().min_w_0().text_color(t.text).child(command.clone()))
+        }))
+        .children(running.more.clone().map(|more| under().child(more)))
 }
 
 /// The titles of the files with unsaved edits in the run `run` of `ws`, or
@@ -5529,6 +5607,17 @@ mod tests {
                 format!("Delete {LONG}"),
                 "not merged: 3 commits in no copy of the trunk, so it's kept".into(),
                 close_plan::Tone::Kept,
+                Some(still_running(
+                    &t,
+                    "running".into(),
+                    close_plan::Running {
+                        count: "3 still running".into(),
+                        stopped: true,
+                        heading: "Stopped when closed",
+                        commands: vec!["cargo build --release".into(); 3],
+                        more: None,
+                    },
+                )),
             )
             .debug_selector(|| "row".into());
             let card = dialog_card(&t, 560.)

@@ -228,6 +228,8 @@ pub struct Host {
     wanted_worktrees: HashMap<(String, String), Answer<String>>,
     wanted_containers: HashMap<String, Vec<(Request, Answer<Container>)>>,
     wanted_dirty: HashMap<String, Vec<Answer<usize>>>,
+    /// What still runs in a worktree, by its folder.
+    wanted_running: HashMap<String, Answer<Vec<String>>>,
     /// Removals asked for, by `worktree:<path>` or `container:<id>`.
     wanted_removals: HashMap<String, Answer<()>>,
     /// Branches being deleted, by repository and name.
@@ -361,6 +363,7 @@ impl Host {
             wanted_worktrees: HashMap::new(),
             wanted_containers: HashMap::new(),
             wanted_dirty: HashMap::new(),
+            wanted_running: HashMap::new(),
             wanted_removals: HashMap::new(),
             wanted_deletes: HashMap::new(),
             wanted_ends: HashMap::new(),
@@ -1463,6 +1466,27 @@ impl Host {
         (self.wanted_dirty.entry(path).or_default()).push(Box::new(then));
     }
 
+    /// The commands that removing the worktree at `path` would stop, apart
+    /// from the sessions named and what they started. Asked again before the
+    /// answer comes, only the later one is told.
+    pub fn still_running(
+        &mut self,
+        path: String,
+        sessions: Vec<String>,
+        then: impl FnOnce(Result<Vec<String>, String>, &mut App) + 'static,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.is_up() {
+            cx.defer(move |cx| then(Err("not connected".into()), cx));
+            return;
+        }
+        self.send(Request::StillRunning {
+            path: path.clone(),
+            sessions,
+        });
+        self.wanted_running.insert(path, Box::new(then));
+    }
+
     /// Removes the worktree at `path`, changes and all.
     pub fn remove_worktree(
         &mut self,
@@ -1689,6 +1713,10 @@ impl Host {
             cx.defer(move |cx| then(Err(why), cx));
         }
         for then in self.wanted_dirty.drain().flat_map(|(_, t)| t) {
+            let why = why.clone();
+            cx.defer(move |cx| then(Err(why), cx));
+        }
+        for (_, then) in self.wanted_running.drain() {
             let why = why.clone();
             cx.defer(move |cx| then(Err(why), cx));
         }
@@ -1999,6 +2027,11 @@ impl Host {
                 for then in self.wanted_dirty.remove(&path).unwrap_or_default() {
                     let result = result.clone();
                     cx.defer(move |cx| then(result, cx));
+                }
+            }
+            Event::StillRunning { path, commands } => {
+                if let Some(then) = self.wanted_running.remove(&path) {
+                    cx.defer(move |cx| then(Ok(commands), cx));
                 }
             }
             Event::WorktreeRemoved { path, result } => {
