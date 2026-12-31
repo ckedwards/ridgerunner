@@ -164,6 +164,12 @@ pub struct SavedWorkspace {
     /// Opened in its devcontainer.
     #[serde(default)]
     pub devcontainer: bool,
+    /// How work goes in it, once known.
+    #[serde(default)]
+    pub flow: Option<crate::workspace::Flow>,
+    /// Its lookout was unlocked by the user.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub unlocked: bool,
     pub runs: Vec<SavedRun>,
     #[serde(default)]
     pub active_run: usize,
@@ -246,6 +252,37 @@ pub struct SavedRun {
     /// have lost something: shown until the run is next shown.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stopped: Option<String>,
+}
+
+impl SavedRun {
+    /// A run in `path` that hasn't started: opened as a saved one is, so its
+    /// agent starts when it's first shown.
+    pub fn unstarted(
+        id: u32,
+        path: String,
+        agent: crate::workspace::AgentKind,
+        view: crate::workspace::View,
+    ) -> Self {
+        Self {
+            id,
+            name: RunName::default(),
+            path,
+            container: None,
+            conversation: None,
+            agent,
+            tabs: Vec::new(),
+            last_tab: 0,
+            active_tab: 0,
+            view,
+            files: Vec::new(),
+            file: None,
+            change: None,
+            seen: None,
+            cwd: None,
+            close_when_merged: false,
+            stopped: None,
+        }
+    }
 }
 
 /// A tab on a run's bench, with the name it was given and the number the

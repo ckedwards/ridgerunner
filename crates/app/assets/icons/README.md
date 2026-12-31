@@ -24,6 +24,8 @@ only the ones its own components use. The others the app draws are here, served 
   Lucide release under the same license.
 - `list-todo.svg`, `wrench.svg` and `lightbulb.svg`: Waxwing's lines for a plan, a group of
   tool calls or another tool, and its thinking, from the same Lucide release under the same license.
+- `binoculars.svg`, `lock.svg` and `lock-open.svg`: the lookout and its padlock, from the same
+  Lucide release under the same license.
 - `bird.svg`: Waxwing's mark, for the agent of Ridgerunner's own, from the same Lucide release
   under the same license.
 - `claude.svg`: Claude's mark, for Claude Code, from Simple Icons 16.41.0, under CC0 1.0.

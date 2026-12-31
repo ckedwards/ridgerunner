@@ -613,7 +613,11 @@ impl Root {
                 self.refocus = true;
             }
             None => {
-                let ws = Workspace::new(host, place.path, devcontainer, cx);
+                let flow = lookout::flow_of(&place, &host.read(cx).target);
+                let mut ws = Workspace::new(host, place.path, devcontainer, cx);
+                let colors = Theme::get(cx).terminal;
+                let agent = self.default_agent.unwrap_or_default();
+                ws.learn_flow(flow, agent, colors, cx);
                 self.workspaces.push(ws);
                 self.active = self.workspaces.len() - 1;
             }
@@ -622,8 +626,11 @@ impl Root {
         if let Some(step_host) = self.add_workspace.take().and_then(|d| d.host()) {
             self.forget_host(&step_host, cx);
         }
-        if known.is_none() {
-            self.start_new_run(cx);
+        // A repository's lookout is there to ask, or to start a run from.
+        match self.workspace().is_some_and(|ws| ws.lookout().is_some()) {
+            true => self.refocus = true,
+            false if known.is_none() => self.start_new_run(cx),
+            false => {}
         }
         self.save(cx);
     }
@@ -1314,7 +1321,7 @@ impl Root {
                     devcontainer,
                     false,
                     "In its devcontainer",
-                    "Each new worktree gets a container of its own.",
+                    "Each run's worktree gets a container of its own; the lookout works outside them.",
                 )
                 .on_click(pick(true)),
             )

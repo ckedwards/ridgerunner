@@ -150,7 +150,7 @@ impl Root {
             .bg(t.chrome)
             .border_r_1()
             .border_color(t.border);
-        for view in View::ALL {
+        for view in ws.views(run, cx) {
             let selected = !hidden && run.view == view;
             let mark = self.mark(ws, run, view, cx);
             let keys = cx.global::<Keys>().label(shortcut(view));
@@ -256,7 +256,7 @@ impl Root {
             .border_color(t.border)
             .children(own)
             .children(self.run_chip(ws, run, t, cx))
-            .when(ws.runs.len() < 2, |row| {
+            .when(!ws.strip_shown(), |row| {
                 row.child(self.run_menu_button(ws, run, t, cx))
             })
     }

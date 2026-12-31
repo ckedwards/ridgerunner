@@ -143,7 +143,7 @@ says when they're missing, rather than leaving the chip's parts out without a wo
 A run points at the worktree its agent is working in. When the agent moves into the worktree
 of another of the run's own branches, the run moves with it: its files, its watch and its
 pull request. Its open files stay behind, as they were the other worktree's. That's for one agent working in one worktree; subagents and edits across
-many worktrees don't move it.
+many worktrees don't move it. The [lookout](workspaces-and-runs.md#the-lookout) never moves.
 
 - **From Claude Code's hooks:** the app's hooks include `CwdChanged`, which fires when a
   command in the main conversation changes its folder, never for a subagent's, and gives the

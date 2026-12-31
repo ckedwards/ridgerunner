@@ -374,7 +374,7 @@ fn is_branch_name(name: &str) -> bool {
 }
 
 /// A workspace that is a container opened as it is: one run, no worktrees.
-fn plain_container(target: &Target) -> bool {
+pub(super) fn plain_container(target: &Target) -> bool {
     matches!(target.hops.last(), Some(Hop::Container { .. }))
 }
 

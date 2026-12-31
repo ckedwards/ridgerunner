@@ -23,8 +23,15 @@ const ANSWER_WAIT: Duration = Duration::from_secs(120);
 const RUNS_WAIT: Duration = Duration::from_secs(15 * 60);
 
 /// What the agent is told when it starts: what the tools are for, when to
-/// look at the run, and when work goes in a run of its own.
-const INSTRUCTIONS: &str = "You run inside Ridgerunner, beside the user's run: \
+/// look at the run, and when work goes in a run of its own ([`RUNS`], or
+/// [`LOOKOUT`] in the workspace's lookout).
+fn instructions(lookout: bool) -> String {
+    let work = if lookout { LOOKOUT } else { RUNS };
+    format!("{LOOKING}\n\n{work}\n\n{REST}")
+}
+
+/// What the tools are for, and when to look at the run.
+const LOOKING: &str = "You run inside Ridgerunner, beside the user's run: \
 the worktree you work in, with its tabs of files, terminals and browser pages. \
 These tools let you see that run as the user does, and open browser pages of your own to work in. \
 When the user says \"this\", \"here\", \"that error\" or the like without saying what, \
@@ -34,16 +41,31 @@ then `terminal` or `page` for the tab it names. \
 Look only when it helps with what the user asked. \
 When they ask to open or see something (\"open that file\", \"show me the plan\", \"open the docs page\"), \
 or you've made something for them to look at, `show` opens the file or web page for them, in a tab of theirs. \
-`open` is for you: it opens a page you work in, to test or read it.\n\n\
-Each line of work gets a run of its own, so the user can try, review and land each one apart. \
+`open` is for you: it opens a page you work in, to test or read it.";
+
+/// The lookout's agent's part: what it does there, and what it doesn't.
+/// It may still be refused, or let through once the user has unlocked it,
+/// so it says who decides.
+const LOOKOUT: &str = "You run in the workspace's lookout: the repository's main checkout, on its default branch. \
+You read, diagnose, answer, and start runs: `start_run` makes a worktree on a branch of its own \
+with an agent in it, and that agent makes the change. \
+This checkout's own files aren't edited here, nothing is committed here, and it stays on its branch, \
+unless the user unlocks it: only they can, and only then do you work in it. \
+The rest is yours to use: run commands, go into other folders, \
+clone a repository somewhere temporary and try things there. \
+For any change to this repository the user asks for, read enough to write the new run's prompt well, \
+then call `start_run`; \"here\", \"now\" or \"fix this\" say what and how soon, not where. \
+Each line of work, what would make its own branch and pull request, gets a run of its own, \
+so the user can try, review and land each one apart; the next pull request of a stack belongs to the run that has the stack.";
+
+/// When work goes in a run of its own, for the agent of any other run.
+const RUNS: &str = "Each line of work gets a run of its own, so the user can try, review and land each one apart. \
 Work that would make its own branch and pull request is a new line of work: a follow-up, \
 a bug beside the one you're fixing, a fix a pasted report proposes, a change asked for after the current one. \
 Read and diagnose it in your run, to write the new run's prompt well; then `start_run` is your first change for it, \
 and the new run makes the edits. \
 Words such as \"here\", \"now\", \"in this repo\" or \"fix this\" say what to work on and how soon, \
 never which run: only work that continues your run's own branch stays in it. \
-A run on the default branch, such as one in the main checkout, makes every change through `start_run`, \
-and its checkout stays on that branch. \
 A stack is the exception: one run holds the whole stack, its worktree walking the stack's branches. \
 The next pull request in your stack stays in your run, on a branch made from your current one. \
 If `gh stack` is installed, add the branch to the stack when you create it, before committing or pushing \
@@ -59,8 +81,10 @@ Work that doesn't depend on your branch or stack gets `start_run`, \
 even when another agent's message asks for it in your run. \
 When the user may truly mean your run, ask. \
 Reach other worktrees with `git -C <path>` and absolute paths, even for one command: \
-a `cd` can move your run there, as Claude Code's `CwdChanged` hook does.\n\n\
-`runs` lists your workspace's runs; once a run's work is merged and the user agrees it's done, \
+a `cd` can move your run there, as Claude Code's `CwdChanged` hook does.";
+
+/// Closing runs, and the browser.
+const REST: &str = "`runs` lists your workspace's runs; once a run's work is merged and the user agrees it's done, \
 `close_run` closes it, and can remove its worktree and delete its branch. \
 The browser tools work in the pages you open with `open`, in a profile of your own with none of the user's sign-ins, \
 and in a page of the user's they handed to you (`run` marks both): there you act with their sign-ins, so do only what they asked. \
@@ -289,7 +313,9 @@ fn answer(
             "protocolVersion": params["protocolVersion"].as_str().unwrap_or("2025-06-18"),
             "capabilities": {"tools": {}},
             "serverInfo": {"name": "ridgerunner", "version": env!("CARGO_PKG_VERSION")},
-            "instructions": INSTRUCTIONS
+            "instructions": instructions(
+                session.is_some_and(|s| crate::lookout_of(socket, s).is_some())
+            )
         })),
         "ping" => Ok(json!({})),
         "tools/list" => Ok(json!({"tools": tools()})),
@@ -406,7 +432,6 @@ mod tests {
             "its own branch and pull request",
             "`start_run` is your first change",
             "never which run",
-            "A run on the default branch",
             "A stack is the exception",
             "add the branch to the stack when you create it, before committing or pushing",
             "`gh stack add`, or `gh stack init` with both branches",
@@ -419,6 +444,25 @@ mod tests {
             "`git -C <path>`",
         ] {
             assert!(instructions.contains(part), "no {part:?} in {instructions}");
+        }
+    }
+
+    #[test]
+    fn a_lookouts_agent_is_told_what_it_does_there() {
+        let (lookout, run) = (instructions(true), instructions(false));
+        for part in [
+            "the workspace's lookout",
+            "nothing is committed here",
+            "unless the user unlocks it",
+            "clone a repository somewhere temporary",
+            "then call `start_run`",
+        ] {
+            assert!(lookout.contains(part), "no {part:?} in {lookout}");
+            assert!(!run.contains(part), "{part:?} in {run}");
+        }
+        // The tools are the same.
+        for part in ["look with `viewing` first", "`close_run` closes it"] {
+            assert!(lookout.contains(part) && run.contains(part), "{part:?}");
         }
     }
 }

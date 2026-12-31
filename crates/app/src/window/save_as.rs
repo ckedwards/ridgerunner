@@ -215,6 +215,15 @@ impl Root {
                 return;
             }
         };
+        if dialog.host.read(cx).is_locked(&target) {
+            dialog.error = Some(
+                "Nothing is written in the lookout's checkout: save it somewhere else, or \
+                 unlock the lookout."
+                    .into(),
+            );
+            cx.notify();
+            return;
+        }
         let name = target.rsplit('/').next().unwrap_or_default().to_string();
         if dialog.path.as_deref().is_some_and(|folder| {
             target

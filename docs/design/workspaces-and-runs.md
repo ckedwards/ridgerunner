@@ -1,9 +1,10 @@
 # Workspaces and runs
 
 A workspace is a host and a path: a folder on this machine or an SSH host, opened plain or in
-its devcontainer, or a running container. A run is an agent working in it, in the workspace's
-checkout as it is or in a new worktree on a branch of its own, with its terminals, files and
-browser pages. A small project has one run; a main project has several. A run follows the
+its devcontainer, or a running container. A run is an agent working in it, in a worktree on a
+branch of its own, with its terminals, files and browser pages. A repository's main checkout is
+the [lookout](#the-lookout)'s, which starts the runs. A folder that can't have worktrees has one
+run, in the folder itself. A run follows the
 worktree its agent is working in, and walks its branch's stack, as in [Stacks](pull-requests.md#stacks).
 
 ## Adding a workspace
@@ -28,16 +29,56 @@ The app looks at what is there:
   opens as it is, with no worktrees.
 - **A running container** opens as it is.
 
-Adding a workspace goes on to starting its first run, as a workspace without one is empty.
+Adding a repository shows its lookout. Any other folder goes on to starting its first run, as a
+workspace without one is empty.
+
+## The lookout
+
+The run in a repository's main checkout: named after the fire lookouts on the mountains, which
+sit up high, report what they see and send a crew, and never fight the fire themselves. Its
+agent reads, answers and starts runs; no code is written there. Each line of work has a worktree
+of its own, to try, review and land by itself. Decided on 2026-12-30.
+
+- **Every repository has one,** in its main checkout, made when it's added, or from the first run
+  open in its checkout. A folder that isn't a repository, a container opened as it is, and a
+  worktree opened as a workspace have none, and work as they did.
+- **In the strip** it's first and stays there, with a line after it, and the strip shows even
+  with no other run: its agent's state, binoculars, "Lookout" and a padlock. It has no "×" and no
+  other name, isn't dragged, and closes only with its workspace.
+- **Its views** are Files, on which it opens, and Bench; Changes only once something changed or
+  while it's unlocked, and no pull request, as its branch has none. The views' keys are the same
+  as in any run.
+- **What its agent is refused,** and only that: editing the checkout's own files, committing
+  there, and switching it to another branch. Ignored files, as a build's, are fine, and so is
+  everything elsewhere: going into other folders, other worktrees, and cloning a repository
+  somewhere temporary to try things in. The user wants the agent held to little: the rule is
+  there for slips, not as a wall, and what can't be told beforehand goes through. The refusal
+  says to start a run instead. How is in
+  [The lookout's guard](architecture.md#the-lookouts-guard).
+- **In the app** its files are read only, with a padlock by the file's name. A key that would
+  change one opens a line over it: Edit it in a new run, or Unlock…. New file is gone there, and
+  Save As doesn't write into it. Its branch menu doesn't offer Create stack, which would switch it.
+- **Unlocking** is the way out. The padlock, or its item in the lookout's right-click menu, asks
+  first, offering a run instead; then all of it is allowed at once, for the user and the agent,
+  until the user locks it again. The padlock is amber meanwhile. Only the user unlocks it: no
+  tool does. A timer would end in the middle of something.
+- **It stays on its checkout** wherever its agent goes: it doesn't
+  [follow its agent](pull-requests.md#the-run-follows-its-agent), as other runs do.
+- **It's on the workspace's host,** never in a container, in a devcontainer workspace too: each
+  run's worktree has a container, and the lookout is outside them all.
+- **The user's own shells there** aren't guarded.
+- **One way of working, for now.** What a workspace's checkout is for is decided in one place in
+  the code, `Flow` in `crates/app/src/workspace.rs`, so another way of working can be added later
+  without looking for this one everywhere.
 
 ## Starting a run
 
-A run starts in the workspace whose tab is open, from the "+" at the end of the run strip, or,
-with one run and so no strip, "+ run" at the end of the run's tabs; Ctrl+Shift+N from anywhere.
+A run starts in the workspace whose tab is open, from the "+" at the end of the run strip,
+"+ New run" while the lookout is shown, or, with one run and so no strip, "+ run" at the end of the run's tabs; Ctrl+Shift+N from anywhere.
 It opens a dialog of two pages. The agent can start one too, as in
 [The agent starts a run](architecture.md#the-agent-starts-a-run).
 
-1. **Setup:** one of four, each with the list it picks from:
+1. **Setup:** one of these, each with the list it picks from:
    - **New branch:** a new worktree on a new branch, named in a field, from a branch, local or
      a remote's.
    - **A branch that exists:** a new worktree on a local branch in no worktree, or on a
@@ -45,7 +86,8 @@ It opens a dialog of two pages. The agent can start one too, as in
      fetched when this is first picked, so a branch just pushed is there. A branch of a
      stack on GitHub brings the whole stack, as in [Stacks](pull-requests.md#stacks).
    - **A worktree that exists:** one of the repository's worktrees that no run has open.
-   - **The checkout as it is.**
+   - **The checkout as it is,** only in a folder that isn't a repository: a repository's is the
+     lookout's.
 
    And the agent, Claude Code or GitHub Copilot, starting from the default in settings.
 2. **Credentials,** only when the run gets a new container, that is a worktree in a
@@ -65,7 +107,7 @@ opens a menu of a shell (Ctrl+Shift+T), a page ([Pages](pages.md)) or a scratchp
 
 - **A new worktree in a devcontainer workspace** gets a container of its own, as in
   [Containers](architecture.md#containers).
-- **A plain container's workspace has one run,** as it is. A worktree made inside it would
+- **A plain container's workspace has one run,** as it is, and no lookout. A worktree made inside it would
   share the container with the run it came from, and the design keeps one container per
   worktree.
 

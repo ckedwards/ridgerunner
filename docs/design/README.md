@@ -9,7 +9,8 @@ This app does the same for coding agents working in their own worktrees.
 ## What it is
 
 A lightweight desktop app for running and supervising coding agents across many workspaces,
-each with one or more runs: an agent in its own checkout or worktree.
+each with one or more runs: an agent in a worktree of its own, started from the workspace's
+lookout.
 It is inspired by Herdr, but shaped around one person's workflow: terminals for agents, a fast
 read-first code and diff viewer, good markdown rendering, and a browser for pull requests, all in
 one window.
@@ -32,7 +33,10 @@ one window.
   its tool calls as sent, the model's input and the answer whole, for looking into what it
   did.
 - **Workspaces and runs:** a workspace opens a folder, on this machine or an SSH host, a
-  devcontainer or a container; a run is an agent in it, in its checkout or a new worktree.
+  devcontainer or a container; a run is an agent in it, in a new worktree.
+- **The lookout:** the run in a repository's main checkout, which reads, answers and starts
+  runs. No code is written there: its files are read only and its agent's edits and commits are
+  refused, until the user unlocks it.
 - **Picks up where it left off:** a restart reopens the workspaces, their runs and tabs and the agents'
   conversations as they were.
 - **Light on resources:** an idle app with ten runs should cost close to nothing.
@@ -67,7 +71,7 @@ checkpoints, and notes.
 ## The design, by area
 
 - [Layout](layout.md): the window, getting your attention, the status bar, themes, the look and settings
-- [Workspaces and runs](workspaces-and-runs.md): adding a workspace, starting, closing and restoring runs, the agent and commands
+- [Workspaces and runs](workspaces-and-runs.md): adding a workspace, the lookout, starting, closing and restoring runs, the agent and commands
 - [Stack](stack.md): what it's built with, what was ruled out, and licenses
 - [Architecture](architecture.md): the daemon, containers, the browser host, and the agent's tools
 - [Terminals](terminals.md)

@@ -119,7 +119,8 @@ Devcontainers are the main case; plain docker and podman containers are also sup
 - **SSH is the fallback:** anything the container integration does not handle can still be
   reached as an SSH workspace.
 
-Worktrees and containers: **one container per worktree.**
+Worktrees and containers: **one container per worktree,** and none for the
+[lookout](workspaces-and-runs.md#the-lookout), which works on the host.
 
 - **How:** the worktree is created on the host, then a container is started with that worktree
   as its workspace folder. Coder's Mux and the devcontainer-wt project work the same way.
@@ -149,8 +150,8 @@ Worktrees and containers: **one container per worktree.**
 - **Bringing containers up:** `ridged` runs `devcontainer up` for a run when it starts, and
   again for each saved run at launch, which finds the running container or starts a stopped
   one. The state file keeps only the answers from the second page; the identity, socket and
-  token are worked out again each time. A run in the checkout of a devcontainer workspace uses
-  the checkout's container, shared by the runs there, with the default answers.
+  token are worked out again each time. In a devcontainer folder that isn't a repository, the
+  runs share the folder's own container, with the default answers.
 - **Git inside the container:** a worktree's `.git` file points at the main repository by
   absolute path. The main repository's git directory, found with
   `git rev-parse --git-common-dir`, is mounted at that same path so git resolves it. Not the
@@ -366,7 +367,7 @@ into a run they started from the "+".
   and `why`, a sentence on why the work was split out. No title: the run is named after the
   branch it starts on.
 - **What it starts:** in the agent's workspace, a run in that worktree, as the "+" dialog makes
-  one, its agent given the prompt. Never the checkout as it is, nor in another workspace.
+  one, its agent given the prompt. Never the main checkout, which is the lookout's, nor in another workspace.
 - **The setting:** with "Runs by the agent" Off, it's refused, saying so.
 - **It doesn't take the screen:** the new run is added to the strip and the run shown stays
   shown, as when a run off screen finishes. Its dot shows it working; a workspace that had one
@@ -377,7 +378,7 @@ into a run they started from the "+".
   the tool does is undone by closing the run.
 - **In a devcontainer workspace,** the new worktree gets its container with the defaults in
   settings for the second page, which an agent can't answer: sign-in shared, the SSH agent on,
-  `gh` off. As the checkout's runs there take them.
+  `gh` off.
 - **Refused,** with what to do instead: in a plain container's workspace, which has one run; in a
   folder that isn't a git repository; with no `from` when the agent's run has no branch
   checked out; and with a `worktree` that a run has open, or that isn't one of the
@@ -397,13 +398,14 @@ into a run they started from the "+".
   `ridged mcp` on any host, Claude Code and Copilot alike, so it needs no dotfiles: each line of
   work gets a run of its own, and work that would make its own branch and pull request is one,
   with `start_run` its first change; "here", "now" or "fix this" say what and how soon, not which
-  run; a run on the default branch changes nothing itself and starts a run for everything; a
-  stack is the exception, its next pull request staying in the run on a branch added to the
+  run; a stack is the exception, its next pull request staying in the run on a branch added to the
   stack as it's created, before a commit or push, or, without `gh stack`, made with git, its
   pull request based on the branch below; work that doesn't depend on the run's branch
   or stack starts a run also when another agent asks for it; and other worktrees are reached
   with `git -C`, since a `cd` can move the run. The tool's description says how, the
-  instructions when.
+  instructions when. The [lookout](workspaces-and-runs.md#the-lookout)'s agent gets a text of its
+  own in place of the exceptions, as it starts a run for everything: what it is, what's refused
+  there, and that the rest, cloning somewhere temporary included, is its to do.
 - **Advice on stacks is in the instructions too, not tools for them:** run the project's checks
   on the top branch after a rebase, bring in commits added on the remote before a push, and set
   titles and auto-merge right after `gh stack submit`. The user decided this on 2026-12-30, to be
@@ -423,6 +425,31 @@ How it's built:
   found for the call, before the prompt goes to Claude Code.
 - **The answer waits longer for `start_run`,** 15 minutes in place of 2, as a devcontainer's
   first build takes minutes.
+
+## The lookout's guard
+
+What keeps the [lookout](workspaces-and-runs.md#the-lookout)'s checkout as it is:
+
+- **The agent's own hook, before each tool.** `ridged hook tool` already runs then, for its
+  state, in Claude Code (`PreToolUse`) and Copilot (`preToolUse`). In a locked lookout it also
+  answers: a refusal, with the reason the agent reads. No other process and no new setting. It
+  asks `ridged` how the lookout stands each time, so unlocking works at once. Waxwing's calls are
+  refused the same way where `ridged` reviews them (`crates/daemon/src/guard.rs`).
+- **What it refuses:** an edit of a file in the checkout that git doesn't ignore, by the agent's
+  own tools or by a shell line that plainly writes one, as a redirect, `sed -i`, `cp`, `mv` or
+  `rm`; `git commit` there; and `git switch` or `checkout` to a branch that isn't the default
+  one. The shell line is read word by word, following `cd` and `git -C`; a word whose value isn't
+  known, as `$D/file`, is let through.
+- **What gets by:** files another program writes, as `cargo fmt` or a script. It isn't a security
+  boundary, and an agent set on getting round it can.
+- **Tried and dropped:** allowing only a list of git's commands, which refused `git clone` to a
+  temporary folder and `git pull`; git's own hooks set through the environment, which reached
+  every repository the agent touched, temporary clones included; a check of the checkout after
+  each command, which costs a `git status` and a diff each time; and Claude Code's sandbox and
+  deny rules, which stopped `git fetch`, builds and commits in other worktrees.
+- **Tried on Linux with Claude Code** on 2026-12-30, in the app: its edit and its switch were
+  refused, a clone in `/tmp` and a commit in it weren't, and asked to fix something "here, now",
+  it went straight to `start_run`.
 
 ## The agent closes a run
 
@@ -449,8 +476,8 @@ own agent.
   worktree to remove has uncommitted changes, when the user has unsaved edits in the run, and
   when the branch to delete isn't merged. The tool's description says to use `force` only when
   the user said so.
-- **Refused,** with what to do instead: `remove_worktree` for a run in the workspace's checkout,
-  which isn't a worktree, and `delete_branch` for a run whose branch isn't known, as one not up
+- **Refused,** with what to do instead: the lookout, which closes only with its workspace;
+  `remove_worktree` for a run in the workspace's own folder, which isn't a worktree, and `delete_branch` for a run whose branch isn't known, as one not up
   since a restart.
 - **Its own run:** the answer comes first, then the run closes a moment later, as the agent's
   session ends with it; only what isn't done then shows in the status bar's notices, as for

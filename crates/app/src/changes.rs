@@ -1017,6 +1017,12 @@ impl ChangesView {
 
     /// Opens the field for a new file's name in `folder`, "" for the root,
     /// with `start` in it, selected, to type over or after.
+    /// In the checkout of a lookout that's locked: files open read only,
+    /// and none is made.
+    fn locked(&self, cx: &App) -> bool {
+        self.host.read(cx).is_locked(&self.path)
+    }
+
     fn start_naming(
         &mut self,
         folder: String,
@@ -1025,6 +1031,9 @@ impl ChangesView {
         cx: &mut Context<Self>,
     ) {
         self.menu = None;
+        if self.locked(cx) {
+            return;
+        }
         self.tree_folded = false;
         // Its folder opens, to type in it.
         if !folder.is_empty()
@@ -1646,6 +1655,29 @@ impl ChangesView {
         .when(dirty, |d| {
             d.child(div().flex_none().text_color(t.text).child("•"))
         })
+        .when(self.side == Side::Files && self.locked(cx), |d| {
+            d.child(
+                div()
+                    .id("read-only")
+                    .flex_none()
+                    .flex()
+                    .items_center()
+                    .gap(px(4.))
+                    .text_size(px(12.))
+                    .text_color(t.muted)
+                    .tooltip(|window, cx| {
+                        Tooltip::new("Nothing is written in the lookout's checkout")
+                            .build(window, cx)
+                    })
+                    .child(
+                        gpui::svg()
+                            .path("icons/lock.svg")
+                            .size(px(11.))
+                            .text_color(t.muted),
+                    )
+                    .child("read only"),
+            )
+        })
         .child(div().flex_1())
         .children(changed.as_ref().and_then(|c| c.lines).map(|(a, d)| {
             div()
@@ -1705,7 +1737,7 @@ impl ChangesView {
             } else {
                 "▾ Files"
             })
-            .child(new)
+            .children((!self.locked(cx)).then_some(new))
     }
 
     /// The open files, under the tree.
@@ -1822,6 +1854,8 @@ impl ChangesView {
             cx.notify();
         }));
         let file = match on {
+            // There's only a new file to make in one.
+            Menu::Folder(_) if self.locked(cx) => return None,
             Menu::Folder(folder) => {
                 let menu = menu.child(new_file(folder));
                 return Some(deferred(anchored().position(at).child(menu)).into_any_element());
@@ -1874,7 +1908,7 @@ impl ChangesView {
                 )
             })
             .child(in_tab)
-            .child(new_file(folder));
+            .children((!self.locked(cx)).then(|| new_file(folder)));
         Some(deferred(anchored().position(at).child(menu)).into_any_element())
     }
 }

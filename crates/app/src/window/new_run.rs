@@ -27,9 +27,11 @@ impl Setup {
         Setup::Checkout,
     ];
 
-    pub fn next(self) -> Self {
-        let at = Self::ALL.iter().position(|s| *s == self).unwrap_or(0);
-        Self::ALL[(at + 1) % Self::ALL.len()]
+    /// The one after it: not the checkout, where that's a `lookout`'s.
+    pub fn next(self, lookout: bool) -> Self {
+        let all = &Self::ALL[..Self::ALL.len() - usize::from(lookout)];
+        let at = all.iter().position(|s| *s == self).unwrap_or(0);
+        all[(at + 1) % all.len()]
     }
 
     /// It makes or opens a worktree, so a devcontainer workspace gives it a
@@ -166,8 +168,10 @@ mod tests {
 
     #[test]
     fn tab_goes_through_the_setups_and_round() {
-        assert_eq!(Setup::NewBranch.next(), Setup::Branch);
-        assert_eq!(Setup::Checkout.next(), Setup::NewBranch);
+        assert_eq!(Setup::NewBranch.next(true), Setup::Branch);
+        assert_eq!(Setup::Checkout.next(false), Setup::NewBranch);
+        assert_eq!(Setup::Worktree.next(false), Setup::Checkout);
+        assert_eq!(Setup::Worktree.next(true), Setup::NewBranch);
         assert!(!Setup::Checkout.worktree() && Setup::Worktree.worktree());
     }
 }

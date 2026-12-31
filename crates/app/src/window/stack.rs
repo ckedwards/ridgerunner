@@ -486,7 +486,7 @@ impl Root {
                     d.child(div().flex_none().text_color(t.input).child("⚠"))
                 })
                 // With one run there's no strip to show its ◷.
-                .when(ws.runs.len() < 2, |d| {
+                .when(!ws.strip_shown(), |d| {
                     d.children(self.close_mark(ws, run, "chip", t))
                 })
                 // It hugs what it shows; in a narrow window the branch
@@ -701,7 +701,10 @@ impl Root {
             None => create == CreateStack::Ready,
         };
         let naming = (self.naming_branch.as_ref()).filter(|n| n.ws == ws_id && n.run == run_id);
-        let make = if let Some(naming) = naming {
+        // Never from the locked lookout, whose checkout stays on its branch.
+        let make = if ws.is_lookout(run_id) && !ws.unlocked {
+            None
+        } else if let Some(naming) = naming {
             Some(
                 row("stack-add".into(), false)
                     .items_center()
@@ -837,7 +840,7 @@ impl Root {
             }
         }
         let panel = (panel.children(self.auto_merge_row(ws, run, t, cx)))
-            .child(self.close_when_merged_row(ws, run, t, cx));
+            .children((!ws.is_lookout(run.id)).then(|| self.close_when_merged_row(ws, run, t, cx)));
         Some(hung_below(BELOW_CHIP, panel))
     }
 }

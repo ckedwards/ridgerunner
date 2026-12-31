@@ -11,7 +11,9 @@
 //!   tells the server the agent's state, from the session named in
 //!   `RIDGE_SESSION`. It never fails the hook. The server takes it only from
 //!   the session's own agent, or the session Claude Code continued its
-//!   conversation in, as in [`Session::hears`].
+//!   conversation in, as in [`Session::hears`]. In a workspace's lookout,
+//!   the one before a tool also answers the agent, refusing what would write
+//!   in its checkout (`guard.rs`).
 //! - `ridged mcp` is the agent's browser tools, an MCP server over stdio that
 //!   relays each call to the app attached to its session (`mcp.rs`).
 //! - `ridged stop` ends the server of its own build, if one is running, with
@@ -26,6 +28,7 @@ mod builds;
 mod changes;
 mod commands;
 mod follow;
+mod guard;
 mod mcp;
 mod pull;
 mod record;
@@ -224,6 +227,12 @@ fn report(socket: &Path, word: &str) {
     let Ok(session) = std::env::var("RIDGE_SESSION") else {
         return;
     };
+    if word == "tool"
+        && let Some(lookout) = lookout_of(socket, &session).filter(|l| l.locked)
+        && let Some(answer) = guard::hook_answer(&lookout.folder, &input)
+    {
+        println!("{answer}");
+    }
     // The agent that ran the hook, as the hook's command `exec`s this.
     let from = unsafe { libc::getppid() } as u32;
     if let Some(mut request) = hook_request(word, &input, session, from) {
@@ -272,6 +281,19 @@ fn hook_request(word: &str, input: &str, session: String, from: u32) -> Option<R
 fn send_to_server(socket: &Path, request: &Request) {
     if let Ok(mut stream) = UnixStream::connect(socket) {
         let _ = write_frame(&mut stream, request);
+    }
+}
+
+/// How the lookout stands whose agent `session` is, asked of the server;
+/// none when it isn't one, or the server doesn't answer.
+fn lookout_of(socket: &Path, session: &str) -> Option<proto::Lookout> {
+    let mut stream = UnixStream::connect(socket).ok()?;
+    let _ = stream.set_read_timeout(Some(Duration::from_secs(1)));
+    let session = session.to_string();
+    write_frame(&mut stream, &Request::LookoutOf { session }).ok()?;
+    match read_frame::<Event>(&mut stream) {
+        Ok(Some(Event::Lookout(lookout))) => lookout,
+        _ => None,
     }
 }
 
@@ -414,6 +436,8 @@ struct Server {
     next_call: AtomicU64,
     /// Waxwing's sessions running, by name.
     waxwing: Mutex<HashMap<String, Arc<waxwing::Agent>>>,
+    /// How each workspace's lookout stands, by its agent's session.
+    lookouts: Mutex<HashMap<String, proto::Lookout>>,
 }
 
 impl Server {
@@ -430,6 +454,7 @@ impl Server {
             calls: Mutex::default(),
             next_call: AtomicU64::new(1),
             waxwing: Mutex::default(),
+            lookouts: Mutex::default(),
         }
     }
 
@@ -1484,6 +1509,16 @@ fn handle(
                 }
             });
         }
+        Request::Lookout { session, lookout } => {
+            let mut lookouts = server.lookouts.lock().unwrap();
+            match lookout {
+                Some(lookout) => lookouts.insert(session, lookout),
+                None => lookouts.remove(&session),
+            };
+        }
+        Request::LookoutOf { session } => send(Event::Lookout(
+            server.lookouts.lock().unwrap().get(&session).cloned(),
+        )),
         Request::Stack { path } => {
             let tx = tx.clone();
             coalesced(running, format!("stack {path}"), move || {
@@ -3088,7 +3123,23 @@ fn probe(path: &str) -> Result<Place, String> {
         return Err(format!("{path} isn't a folder"));
     }
     let resolved = resolved.to_string_lossy().into_owned();
-    let git = git(&resolved, &["rev-parse", "--show-toplevel"]).is_ok();
+    // A worktree added to the repository has a git directory of its own in
+    // the shared one.
+    let dirs = git(
+        &resolved,
+        &[
+            "rev-parse",
+            "--path-format=absolute",
+            "--show-toplevel",
+            "--git-dir",
+            "--git-common-dir",
+        ],
+    );
+    let main = (dirs.as_deref()).is_ok_and(|dirs| {
+        let mut dirs = dirs.lines().skip(1);
+        dirs.next() == dirs.next()
+    });
+    let git = dirs.is_ok();
     let devcontainer = Path::new(&resolved)
         .join(".devcontainer/devcontainer.json")
         .is_file()
@@ -3096,6 +3147,7 @@ fn probe(path: &str) -> Result<Place, String> {
     Ok(Place {
         path: resolved,
         git,
+        main,
         devcontainer,
     })
 }

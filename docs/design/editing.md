@@ -5,7 +5,8 @@ Editing is required for 1.0. The viewer came first and editing is layered on it.
 - **A file opens in Files,** in its list of open files, or in a tab of its own when
   asked, with highlighting and line numbers and no wrapping. A file with unsaved edits has a dot
   after its name, and the icon of Files has one while one of its files has. Ctrl+S saves
-  (Cmd+S on macOS). A file that isn't UTF-8 opens to view only, as saving it would change its bytes.
+  (Cmd+S on macOS). A file that isn't UTF-8 opens to view only, as saving it would change its bytes, and so does one
+  in the [lookout](workspaces-and-runs.md#the-lookout)'s checkout while it's locked.
 - **Find, in the source:** a bar over the editor, on the keys find has in a page and in
   rendered markdown, one row each in Settings, "In a page or a file": Find on Ctrl+F (Cmd+F on
   macOS), opened with the text selected or the text it had; Find next and Find previous on Ctrl+G

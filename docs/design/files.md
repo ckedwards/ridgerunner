@@ -23,7 +23,7 @@ Files is the run's worktree: every file, and the files open.
   it. A file closes from its × or a middle click. A right click on a file offers to keep it, to
   close it, or to open it in a tab of its own on the Bench, the one way a file of the worktree gets a tab. There is no second
   row of tabs for open files: the window has enough rows.
-- **A new file:** the "+" at the end of the tree's header opens a
+- **A new file,** but in the locked [lookout](workspaces-and-runs.md#the-lookout): the "+" at the end of the tree's header opens a
   field at the top of the tree for a path from the worktree's root, with the shown file's folder
   written in and selected, so typing replaces it and → types after it. New file… in a folder's
   right-click menu, a file's (its folder) or the tree's empty space's (the root) opens the field
