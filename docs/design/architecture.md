@@ -442,6 +442,11 @@ What keeps the [lookout](workspaces-and-runs.md#the-lookout)'s checkout as it is
   known, as `$D/file`, is let through.
 - **What gets by:** files another program writes, as `cargo fmt` or a script. It isn't a security
   boundary, and an agent set on getting round it can.
+- **What got by is moved without a loss** (`crates/daemon/src/strays.rs`). `ridged` names the
+  whole checkout as it is with a tree, made through a copy of the index; writes that in the new
+  worktree; and compares the two trees. Only then does it clean the checkout, if that's still the
+  same tree. What fails before leaves the checkout as it was, and the new worktree and branch are
+  removed. It's asked for once, and never again on a new connection.
 - **Tried and dropped:** allowing only a list of git's commands, which refused `git clone` to a
   temporary folder and `git pull`; git's own hooks set through the environment, which reached
   every repository the agent touched, temporary clones included; a check of the checkout after

@@ -254,6 +254,14 @@ impl Root {
             .map(|ws| ws.id)
     }
 
+    /// The default branch of workspace `id`'s repository, as last told; or
+    /// else whether it may still be, as it's being asked.
+    pub(super) fn trunk_of(&self, id: u64) -> Result<String, bool> {
+        let kept = self.kept.get(&id).ok_or(true)?;
+        let trunk = kept.says.as_ref().and_then(|now| now.trunk.clone());
+        trunk.ok_or(kept.waiting)
+    }
+
     /// How the lookout's default branch stands, in words; none for another
     /// run, or on another branch.
     fn current_says(&self, ws: &Workspace, run: &Run, cx: &App) -> Option<(&Kept, Says)> {

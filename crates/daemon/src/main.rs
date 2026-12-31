@@ -35,6 +35,7 @@ mod mcp;
 mod naming;
 mod pull;
 mod record;
+mod strays;
 mod sync;
 mod tree;
 mod upstream;
@@ -1433,6 +1434,27 @@ fn handle(
                     branch,
                     result,
                 });
+            });
+        }
+        Request::Strays { path } => {
+            let tx = tx.clone();
+            std::thread::spawn(move || {
+                let result = strays::look(&path);
+                let _ = tx.send(Event::Strays { path, result });
+            });
+        }
+        Request::StraysMove { path, branch, new } => {
+            let tx = tx.clone();
+            std::thread::spawn(move || {
+                let result = strays::move_out(&path, &branch, new);
+                let _ = tx.send(Event::StraysMoved { path, result });
+            });
+        }
+        Request::StraysPutBack { path, discard } => {
+            let tx = tx.clone();
+            std::thread::spawn(move || {
+                let result = strays::put_back(&path, discard.as_deref());
+                let _ = tx.send(Event::StraysPutBack { path, result });
             });
         }
         Request::KeepCurrent { path, forward } => {

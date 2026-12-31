@@ -49,6 +49,12 @@ type Then<T> = Box<dyn FnOnce(T, &mut App)>;
 /// What an answer that can be an error is handed to.
 type Answer<T> = Then<Result<T, String>>;
 
+/// Who waits on changes moved or discarded.
+enum StraysAnswer {
+    Moved(Answer<String>),
+    PutBack(Answer<()>),
+}
+
 /// What's told once something waited on is done.
 type Done = Box<dyn FnOnce(&mut App)>;
 
@@ -222,6 +228,9 @@ pub struct Host {
     wanted_moves: HashMap<String, Answer<()>>,
     /// New branches' names waiting on their answers, by folder.
     wanted_names: HashMap<String, Answer<String>>,
+    /// Changes in a lookout's checkout being moved or discarded, by folder.
+    /// Sent once, never again on a new connection.
+    wanted_strays: HashMap<String, StraysAnswer>,
     /// Changes to a pull request's auto-merge waiting on their answers, by
     /// folder. Sent once, never again on a new connection.
     wanted_auto_merges: HashMap<String, Answer<proto::AutoMerged>>,
@@ -289,6 +298,7 @@ fn answer_key(event: &Event) -> Option<String> {
         Event::DirListing { path, .. } => format!("ls {path}"),
         Event::Fetched { path, .. } => format!("fetch {path}"),
         Event::KeptCurrent { path, .. } => format!("current {path}"),
+        Event::Strays { path, .. } => format!("strays {path}"),
         Event::BranchState { path, branch, .. } => format!("merged {path}\0{branch}"),
         Event::Containers { .. } => "containers".into(),
         Event::ProjectFiles { path, .. } => format!("project {path}"),
@@ -363,6 +373,7 @@ impl Host {
             lookouts: HashMap::new(),
             wanted_moves: HashMap::new(),
             wanted_names: HashMap::new(),
+            wanted_strays: HashMap::new(),
             wanted_auto_merges: HashMap::new(),
             gh: HashMap::new(),
             wanted_branches: HashMap::new(),
@@ -1635,6 +1646,66 @@ impl Host {
         self.wanted_moves.insert(path, Box::new(then));
     }
 
+    /// What's changed in the checkout at `path`, to move or discard it.
+    pub fn strays(
+        &mut self,
+        path: String,
+        then: impl FnOnce(Result<proto::Strays, String>, &mut App) + 'static,
+    ) {
+        let key = format!("strays {path}");
+        self.ask(key, Request::Strays { path }, move |event, cx| {
+            if let Event::Strays { result, .. } = event {
+                then(result, cx)
+            }
+        });
+    }
+
+    /// Moves the changes in the checkout at `path` to a new worktree on
+    /// `branch`, a `new` one or the one checked out there. `then` gets its
+    /// folder.
+    pub fn move_strays(
+        &mut self,
+        path: String,
+        branch: String,
+        new: bool,
+        then: impl FnOnce(Result<String, String>, &mut App) + 'static,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(why) = self.strays_refused(&path) {
+            cx.defer(move |cx| then(Err(why), cx));
+            return;
+        }
+        let answer = StraysAnswer::Moved(Box::new(then));
+        self.wanted_strays.insert(path.clone(), answer);
+        self.send(Request::StraysMove { path, branch, new });
+    }
+
+    /// Puts the checkout at `path` back on its default branch, once the
+    /// changes `discard` names are gone.
+    pub fn put_back(
+        &mut self,
+        path: String,
+        discard: Option<String>,
+        then: impl FnOnce(Result<(), String>, &mut App) + 'static,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(why) = self.strays_refused(&path) {
+            cx.defer(move |cx| then(Err(why), cx));
+            return;
+        }
+        let answer = StraysAnswer::PutBack(Box::new(then));
+        self.wanted_strays.insert(path.clone(), answer);
+        self.send(Request::StraysPutBack { path, discard });
+    }
+
+    fn strays_refused(&self, path: &str) -> Option<String> {
+        match (self.is_up(), self.wanted_strays.contains_key(path)) {
+            (false, _) => Some("not connected".into()),
+            (_, true) => Some("already under way".into()),
+            _ => None,
+        }
+    }
+
     pub fn set_colors(&mut self, colors: Colors, cx: &mut Context<Self>) {
         for session in self.sessions.values() {
             session
@@ -1769,6 +1840,13 @@ impl Host {
         for (_, then) in self.wanted_names.drain() {
             let why = why.clone();
             cx.defer(move |cx| then(Err(why), cx));
+        }
+        for (_, then) in self.wanted_strays.drain() {
+            let why = format!("{why}. Look at the checkout before trying again.");
+            cx.defer(move |cx| match then {
+                StraysAnswer::Moved(then) => then(Err(why), cx),
+                StraysAnswer::PutBack(then) => then(Err(why), cx),
+            });
         }
         for (_, then) in self.wanted_auto_merges.drain() {
             let why = why.clone();
@@ -2176,6 +2254,16 @@ impl Host {
                     cx.defer(move |cx| then(Ok(name), cx));
                 }
             }
+            Event::StraysMoved { path, result } => {
+                if let Some(StraysAnswer::Moved(then)) = self.wanted_strays.remove(&path) {
+                    cx.defer(move |cx| then(result, cx));
+                }
+            }
+            Event::StraysPutBack { path, result } => {
+                if let Some(StraysAnswer::PutBack(then)) = self.wanted_strays.remove(&path) {
+                    cx.defer(move |cx| then(result, cx));
+                }
+            }
             Event::AutoMerged { path, result, .. } => {
                 if let Some(then) = self.wanted_auto_merges.remove(&path) {
                     cx.defer(move |cx| then(result, cx));
@@ -2266,6 +2354,7 @@ impl Host {
             | Event::DirListing { .. }
             | Event::Fetched { .. }
             | Event::KeptCurrent { .. }
+            | Event::Strays { .. }
             | Event::BranchState { .. }
             | Event::Containers { .. }
             | Event::ProjectFiles { .. }
