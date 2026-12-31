@@ -220,6 +220,8 @@ pub struct Host {
     lookouts: HashMap<String, proto::Lookout>,
     /// Moves along a stack waiting on their answers, by folder.
     wanted_moves: HashMap<String, Answer<()>>,
+    /// New branches' names waiting on their answers, by folder.
+    wanted_names: HashMap<String, Answer<String>>,
     /// Changes to a pull request's auto-merge waiting on their answers, by
     /// folder. Sent once, never again on a new connection.
     wanted_auto_merges: HashMap<String, Answer<proto::AutoMerged>>,
@@ -359,6 +361,7 @@ impl Host {
             remote_stacks: HashMap::new(),
             lookouts: HashMap::new(),
             wanted_moves: HashMap::new(),
+            wanted_names: HashMap::new(),
             wanted_auto_merges: HashMap::new(),
             gh: HashMap::new(),
             wanted_branches: HashMap::new(),
@@ -912,6 +915,32 @@ impl Host {
             if let Event::Fetched { result, .. } = event {
                 then(result, cx)
             }
+        });
+    }
+
+    /// A name for a new branch of the repository at `path`, for the work in
+    /// `prompt`: from `agent`, or else `fallback`. One at a time per folder.
+    pub fn name_branch(
+        &mut self,
+        path: String,
+        agent: AgentKind,
+        prompt: String,
+        fallback: String,
+        then: impl FnOnce(Result<String, String>, &mut App) + 'static,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.is_up() {
+            cx.defer(move |cx| then(Err("not connected".into()), cx));
+            return;
+        }
+        self.wanted_names.insert(path.clone(), Box::new(then));
+        // Waxwing has no way to be asked one question yet.
+        let agent = (agent != AgentKind::Waxwing).then(|| agent.command_name().to_string());
+        self.send(Request::BranchName {
+            path,
+            agent,
+            prompt,
+            fallback,
         });
     }
 
@@ -1713,6 +1742,10 @@ impl Host {
             let why = why.clone();
             cx.defer(move |cx| then(Err(why), cx));
         }
+        for (_, then) in self.wanted_names.drain() {
+            let why = why.clone();
+            cx.defer(move |cx| then(Err(why), cx));
+        }
         for (_, then) in self.wanted_auto_merges.drain() {
             let why = why.clone();
             cx.defer(move |cx| then(Err(why), cx));
@@ -2112,6 +2145,11 @@ impl Host {
                 }
                 if let Some(then) = self.wanted_moves.remove(&path) {
                     cx.defer(move |cx| then(result, cx));
+                }
+            }
+            Event::BranchName { path, name } => {
+                if let Some(then) = self.wanted_names.remove(&path) {
+                    cx.defer(move |cx| then(Ok(name), cx));
                 }
             }
             Event::AutoMerged { path, result, .. } => {

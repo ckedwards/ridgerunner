@@ -37,7 +37,8 @@ one window.
 - **The lookout:** the run in a repository's main checkout, which reads, answers and starts
   runs. No code is written there: its files are read only and its agent's edits and commits are
   refused, until the user unlocks it. Its Runs view lists the workspace's runs, each with what
-  its agent is doing and its pull request, under a field that starts one from its first prompt.
+  its agent is doing and its pull request, under a field that starts one from its first prompt,
+  on a branch the agent names.
 - **Picks up where it left off:** a restart reopens the workspaces, their runs and tabs and the agents'
   conversations as they were.
 - **Light on resources:** an idle app with ten runs should cost close to nothing.

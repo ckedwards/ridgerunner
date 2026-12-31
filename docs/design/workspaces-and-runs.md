@@ -50,11 +50,17 @@ of its own, to try, review and land by itself. Decided on 2026-12-30.
   others' keys are the same as in any run.
 - **Runs** has a field over a list, and the lookout stays shown as a run starts from it:
   - **The field** takes a run's first prompt; Enter starts it, and Shift+Enter is a new line.
-    Under it are the new branch's name, which is the prompt's first words until the user types
-    another, the branch it starts from, and the agent. In a devcontainer workspace its container
+    Under it are the new branch's name, if the user types one, the branch it starts from, and
+    the agent. In a devcontainer workspace its container
     gets the default credentials. "A branch or worktree that exists…" opens the
     [new-run dialog](#starting-a-run) there, and the run it starts gets what's typed as its first
     prompt. What went wrong shows under the field, which keeps its text.
+  - **A branch not named by the user is named by the run's agent** as the run starts, by the kind
+    of work, such as `fix/readme-typo`: one question to a small model, with the prompt, no tools
+    and no session. When it gives no name in 5 seconds, the branch gets the prompt's first words
+    instead, and so does a Waxwing run's until Waxwing can be asked one question. A name that's
+    taken gets a number. Start pulses, saying "Naming…" and then "Starting…", once a start has
+    taken 0.4 seconds.
   - **The list** has the workspace's runs in the strip's order: each one's state and since when,
     its name, what its agent is doing, and its pull request with its review and checks. A click
     shows the run. What the agent is doing is one line: what it was asked, then each tool as it's

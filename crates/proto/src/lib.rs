@@ -249,6 +249,15 @@ pub enum Request {
         branch: String,
         base: Option<String>,
     },
+    /// A name for a new branch of the repository at `path`, that none has, for
+    /// the work in `prompt`: `agent`, a command, is asked for one, and
+    /// `fallback` is used when it has none.
+    BranchName {
+        path: String,
+        agent: Option<String>,
+        prompt: String,
+        fallback: String,
+    },
     /// Whether `branch`, of the repository holding `path`, is merged, so
     /// deleting it loses nothing.
     BranchState {
@@ -833,6 +842,10 @@ pub enum Event {
     Fetched {
         path: String,
         result: Result<(), String>,
+    },
+    BranchName {
+        path: String,
+        name: String,
     },
     BranchState {
         path: String,

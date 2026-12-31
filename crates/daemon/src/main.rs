@@ -31,6 +31,7 @@ mod doing;
 mod follow;
 mod guard;
 mod mcp;
+mod naming;
 mod pull;
 mod record;
 mod sync;
@@ -1393,6 +1394,18 @@ fn handle(
             std::thread::spawn(move || {
                 let result = fetch(&path);
                 let _ = tx.send(Event::Fetched { path, result });
+            });
+        }
+        Request::BranchName {
+            path,
+            agent,
+            prompt,
+            fallback,
+        } => {
+            let tx = tx.clone();
+            std::thread::spawn(move || {
+                let name = naming::name_branch(&path, agent.as_deref(), &prompt, &fallback);
+                let _ = tx.send(Event::BranchName { path, name });
             });
         }
         Request::BranchState { path, branch } => {
