@@ -98,6 +98,11 @@ impl AddWorkspace {
         }
     }
 
+    /// Whether it asks which of two places to use, where Tab switches.
+    pub(super) fn choosing(&self) -> bool {
+        self.choose.is_some()
+    }
+
     fn folder(&mut self) -> Option<&mut Folder> {
         match &mut self.step {
             Step::Folder(folder) => Some(folder),

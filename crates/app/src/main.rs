@@ -150,6 +150,7 @@ fn main() {
 fn bind_keys(cx: &mut App) {
     term::bind_keys(cx);
     browser::bind_keys(cx);
+    window::bind_keys(cx);
     shortcuts::apply(shortcuts::Keys::default(), cx);
 }
 
