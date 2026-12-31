@@ -286,6 +286,9 @@ pub enum SavedKind {
 #[serde(from = "PageForm")]
 pub struct SavedPage {
     pub url: String,
+    /// Its last title, shown until it loads again.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub title: String,
     /// Ladybird's zoom, where it isn't 100%.
     #[serde(default = "one", skip_serializing_if = "is_one")]
     pub zoom: f64,
@@ -313,6 +316,7 @@ impl SavedPage {
     pub fn at(url: impl Into<String>) -> Self {
         Self {
             url: url.into(),
+            title: String::new(),
             zoom: 1.,
             scroll: None,
             size: None,
@@ -339,6 +343,8 @@ enum PageForm {
     Url(String),
     Full {
         url: String,
+        #[serde(default)]
+        title: String,
         #[serde(default = "one")]
         zoom: f64,
         #[serde(default)]
@@ -362,6 +368,7 @@ impl From<PageForm> for SavedPage {
             PageForm::Url(url) => SavedPage::at(url),
             PageForm::Full {
                 url,
+                title,
                 zoom,
                 scroll,
                 size,
@@ -371,6 +378,7 @@ impl From<PageForm> for SavedPage {
                 by_agent,
             } => SavedPage {
                 url,
+                title,
                 zoom,
                 scroll,
                 size,
@@ -684,9 +692,21 @@ mod tests {
     }
 
     #[test]
+    fn a_page_saved_with_no_title_still_reads() {
+        let json = r#"{"page":{"url":"https://a.b/","zoom":1.5}}"#;
+        let tab: SavedTab = serde_json::from_str(json).unwrap();
+        let page = SavedPage {
+            zoom: 1.5,
+            ..SavedPage::at("https://a.b/")
+        };
+        assert_eq!(tab.tab, SavedKind::Page(page));
+    }
+
+    #[test]
     fn a_page_keeps_how_it_was_left_and_only_what_isnt_a_default() {
         let page = SavedPage {
             url: "http://localhost:5173/".into(),
+            title: "Shop".into(),
             zoom: 1.25,
             scroll: Some([0., 840.]),
             size: Some([390, 844]),

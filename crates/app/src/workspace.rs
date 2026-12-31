@@ -444,11 +444,7 @@ impl PullPage {
         if let Tab::Page { by_agent, .. } = &mut self.tab {
             *by_agent = false;
         }
-        match &mut self.tab {
-            Tab::Page { view: Some(v), .. } => v.read(cx).load(to),
-            Tab::Page { url, .. } => *url = to.to_string(),
-            _ => {}
-        }
+        self.tab.go(to, cx);
     }
 }
 
@@ -810,8 +806,11 @@ pub struct AgentsPage {
 }
 
 /// How a page tab not loaded is to be when it loads: as the user left it.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Kept {
+    /// The last title of the page at its address, for its tab until it
+    /// gives one again; empty if it isn't known.
+    pub title: String,
     pub zoom: f64,
     pub scrolled: Option<(f64, f64)>,
     pub forced: Option<(u32, u32)>,
@@ -822,6 +821,7 @@ pub struct Kept {
 impl Default for Kept {
     fn default() -> Self {
         Self {
+            title: String::new(),
             zoom: 1.,
             scrolled: None,
             forced: None,
@@ -834,6 +834,7 @@ impl Default for Kept {
 impl Kept {
     fn of(view: &PageView) -> Self {
         Self {
+            title: view.title().to_string(),
             zoom: view.zoom(),
             scrolled: Some(view.scrolled()).filter(|s| *s != (0., 0.) && view.source().is_none()),
             forced: view.forced_size(),
@@ -845,6 +846,7 @@ impl Kept {
     fn saved(self, url: String) -> SavedPage {
         SavedPage {
             url,
+            title: self.title,
             zoom: self.zoom,
             scroll: self.scrolled.map(|(x, y)| [x, y]),
             size: self.forced.map(|(w, h)| [w, h]),
@@ -881,6 +883,7 @@ impl Tab {
     fn saved_page(page: SavedPage, agents: Option<AgentsPage>) -> Self {
         Tab::Page {
             kept: Kept {
+                title: page.title,
                 zoom: page.zoom,
                 scrolled: page.scroll.map(|[x, y]| (x, y)),
                 forced: page.size.map(|[w, h]| (w, h)),
@@ -910,10 +913,11 @@ impl Tab {
             return None;
         };
         let made = view.get_or_insert_with(|| {
-            let (url, kept) = (url.clone(), *kept);
+            let (url, kept) = (url.clone(), kept.clone());
             cx.new(|cx| {
                 let mut page = PageView::new(engine, url, window, cx);
                 page.restore(
+                    &kept.title,
                     kept.zoom,
                     kept.scrolled,
                     kept.forced,
@@ -925,6 +929,18 @@ impl Tab {
             })
         });
         Some(made.clone())
+    }
+
+    /// Sends a page to `to`, or has it load there.
+    fn go(&mut self, to: &str, cx: &App) {
+        match self {
+            Tab::Page { view: Some(v), .. } => v.read(cx).load(to),
+            Tab::Page { url, kept, .. } if url != to => {
+                *url = to.to_string();
+                kept.title.clear();
+            }
+            _ => {}
+        }
     }
 
     /// Drops a page's view, keeping where it was and how the user left it,
@@ -996,7 +1012,7 @@ impl Tab {
             } => {
                 let page = match view {
                     Some(v) => Kept::of(v.read(cx)).saved(v.read(cx).page_url().into()),
-                    None => kept.saved(url.clone()),
+                    None => kept.clone().saved(url.clone()),
                 };
                 match agents {
                     Some(AgentsPage { mute_set, .. }) => SavedKind::Agent(SavedPage {
@@ -1143,12 +1159,15 @@ impl Tab {
             Tab::Page { view: Some(v), .. } if !v.read(cx).title().is_empty() => {
                 page_title(v.read(cx))
             }
-            Tab::Page { url, .. } => url
-                .split("://")
-                .nth(1)
-                .unwrap_or(url)
-                .trim_end_matches('/')
-                .to_string(),
+            Tab::Page {
+                view: None, kept, ..
+            } if !kept.title.is_empty() => kept.title.clone(),
+            // Where it is now, not where its view began.
+            Tab::Page { .. } => {
+                let url = self.url(cx).unwrap_or_default();
+                let short = url.split("://").nth(1).unwrap_or(url);
+                short.trim_end_matches('/').to_string()
+            }
         }
     }
 }
@@ -2667,6 +2686,35 @@ mod tests {
                 unreachable!()
             };
             assert!(saved.by_agent);
+        });
+    }
+
+    /// A page not loaded yet, as after a restart, shows the title it last
+    /// had, the user's and an agent's; one sent elsewhere doesn't.
+    #[gpui::test]
+    fn a_restored_page_shows_its_last_title(cx: &mut gpui::TestAppContext) {
+        let page = SavedPage {
+            title: "Page A".into(),
+            ..SavedPage::at("https://a.b/c/")
+        };
+        cx.update(|cx| {
+            for of in [None, agents("a")] {
+                let tab = Tab::saved_page(page.clone(), of);
+                assert_eq!(tab.title(cx), "Page A");
+                let json = serde_json::to_string(&tab.saved(1, cx)).unwrap();
+                match serde_json::from_str(&json).unwrap() {
+                    SavedKind::Page(again) | SavedKind::Agent(again) => assert_eq!(again, page),
+                    other => panic!("{other:?}"),
+                }
+            }
+            let untitled = Tab::saved_page(SavedPage::at("https://a.b/c/"), None);
+            assert_eq!(untitled.title(cx), "a.b/c");
+
+            let mut tab = Tab::saved_page(page.clone(), None);
+            tab.go("https://a.b/c/", cx);
+            assert_eq!(tab.title(cx), "Page A");
+            tab.go("https://a.b/d", cx);
+            assert_eq!(tab.title(cx), "a.b/d");
         });
     }
 
