@@ -22,6 +22,7 @@
 //! - **The client layer** ([`client::Client`]): where streaming a tool
 //!   call's input as it's written would go.
 
+pub mod ask;
 pub mod client;
 pub mod engine;
 pub mod host;

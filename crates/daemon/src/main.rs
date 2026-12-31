@@ -28,6 +28,7 @@ mod commands;
 mod follow;
 mod mcp;
 mod pull;
+mod question;
 mod record;
 mod sync;
 mod tree;
