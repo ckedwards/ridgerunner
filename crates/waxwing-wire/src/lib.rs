@@ -76,6 +76,36 @@ pub struct Start {
     pub base_url: Option<String>,
 }
 
+/// The model a question is asked of when the caller names none: with an
+/// Anthropic key, the small one, which is cheap and quick enough to wait on.
+pub const QUICK_MODEL: &str = "claude-haiku-5-5";
+
+/// The effort a question is asked at when the caller names none.
+pub const QUICK_EFFORT: Effort = Effort::Low;
+
+/// One question for the model, asked with no session and no tools: a system
+/// prompt and a prompt, and the reply's text is all that comes back. Nothing
+/// is saved for it.
+///
+/// It's one line on the pipe of `waxwing ask --pipe`, which `ridged` writes
+/// with the key in it, as it writes a [`Start`]; the line is wiped once read.
+/// It has no `Debug`, so the prompt can't be printed by accident.
+#[derive(Serialize, Deserialize)]
+pub struct Question {
+    /// The system prompt. Empty for none.
+    pub system: String,
+    /// The one message the model is sent.
+    pub prompt: String,
+    /// The model's ID.
+    pub model: String,
+    pub effort: Effort,
+    /// The provider's API key. Kept in memory only.
+    pub key: Secret,
+    /// The provider's address, for a proxy.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub base_url: Option<String>,
+}
+
 /// A message from waxwing.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(tag = "type", rename_all = "snake_case")]

@@ -1,5 +1,6 @@
 //! `waxwing`: a coding agent. The CLI, and what `ridged` drives over pipes.
 
+mod ask;
 mod local;
 mod print;
 mod serve;
@@ -26,6 +27,10 @@ Usage:
                                            an approval waiting, or a new prompt
   waxwing serve                            One session over stdin and stdout, in
                                            JSON lines, as ridged runs it
+  waxwing ask [options] [PROMPT]           One question, with no session and no
+                                           tools: the reply's text on stdout
+  waxwing ask --pipe [--limit SECS]        The same, the question as one JSON
+                                           line on stdin, with its key in it
 
 A PROMPT of - is read from stdin.
 
@@ -39,10 +44,15 @@ Options:
   --problems COMMAND    Run after each edit, {file} replaced by its path
   --json                Events as JSON lines, as serve writes them
   --log FILE            The session's log (by default in the state folder)
+  --system TEXT         ask: the system prompt
+  --limit SECS          ask: how long the question may take (60 by default)
+  --pipe                ask: read the question from stdin, as ridged sends it
 
 The key, model, effort and compaction point come from the config file
 ($XDG_CONFIG_HOME/waxwing/config.toml, else ~/.config/waxwing/config.toml);
-the options override them.
+the options override them. ask takes its model and effort from the options
+(claude-haiku-5-5 at low effort by default), and its key and address from the
+config file; --pipe takes all of them from the question.
 ";
 
 #[derive(Default)]
@@ -58,6 +68,9 @@ struct Args {
     problems: Option<String>,
     json: bool,
     log: Option<PathBuf>,
+    system: Option<String>,
+    limit: Option<u64>,
+    pipe: bool,
 }
 
 fn args() -> Result<Args> {
@@ -86,6 +99,11 @@ fn args() -> Result<Args> {
             "--problems" => args.problems = Some(v()?),
             "--json" => args.json = true,
             "--log" => args.log = Some(PathBuf::from(v()?)),
+            "--system" => args.system = Some(v()?),
+            "--limit" => {
+                args.limit = Some(v()?.parse().context("--limit takes a number of seconds")?)
+            }
+            "--pipe" => args.pipe = true,
             "-h" | "--help" => {
                 args.command = "help".into();
             }
@@ -106,6 +124,11 @@ fn main() {
     };
     if args.command == "serve" {
         exit(runtime().block_on(serve::serve()));
+    }
+    if args.command == "ask" {
+        // Its key comes from the question or the config file, as it reads
+        // them itself, so it isn't prepared here.
+        exit(runtime().block_on(ask::run(args)));
     }
     if !matches!(args.command.as_str(), "run" | "resume") {
         print!("{USAGE}");
