@@ -55,6 +55,7 @@ impl Root {
                 line.push_str(" (yours)");
             }
             match run.name.shown() {
+                _ if ws.is_lookout(run.id) => line.push_str(": the workspace's lookout"),
                 Some(name) => line.push_str(&format!(": named {name}")),
                 None => line.push_str(": not named yet"),
             }
@@ -132,6 +133,14 @@ impl Root {
             Err(e) => return refuse(cx, e),
         };
         let ws = &self.workspaces[w];
+        if ws.is_lookout(closing.id) {
+            return refuse(
+                cx,
+                "That's the workspace's lookout, in its main checkout: it closes only with \
+                 the workspace, which the user does."
+                    .into(),
+            );
+        }
         if wanted.remove_worktree && closing.path == ws.path {
             return refuse(
                 cx,

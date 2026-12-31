@@ -297,6 +297,24 @@ impl Attention {
     }
 }
 
+/// How work goes in a workspace. It's the one place that says what its
+/// checkout is for: the hooks, the editor and the strip ask
+/// [`Workspace::has_lookout`] and the like, never this.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Flow {
+    /// Each line of work in a worktree of its own, and the repository's main
+    /// checkout for the lookout, which starts them.
+    Worktrees,
+    /// In the folder itself, as it can't have worktrees or is one: a folder
+    /// that isn't a repository, a container opened as it is, or a worktree
+    /// opened as a workspace.
+    Folder,
+}
+
+/// What the lookout is called.
+pub const LOOKOUT: &str = "Lookout";
+
 pub struct Workspace {
     /// Unique while the app runs: answers that arrive later find their
     /// workspace by it, as others may have closed meanwhile.
@@ -307,6 +325,11 @@ pub struct Workspace {
     pub path: String,
     /// Opened in its devcontainer: each worktree gets a container of its own.
     pub devcontainer: bool,
+    /// How work goes in it: none until its host has said what the folder is.
+    pub flow: Option<Flow>,
+    /// The user unlocked its lookout, so its checkout is written in as any
+    /// run's is, until they lock it again.
+    pub unlocked: bool,
     pub runs: Vec<Run>,
     pub active_run: usize,
     /// Every run's id, open or waiting on its container, in the order the
@@ -1241,6 +1264,8 @@ impl Workspace {
             host,
             path,
             devcontainer,
+            flow: None,
+            unlocked: false,
             runs: Vec::new(),
             active_run: 0,
             order: Vec::new(),
@@ -1248,6 +1273,113 @@ impl Workspace {
             want_run: None,
             pull_requests: Default::default(),
         }
+    }
+
+    /// Its checkout is a lookout's: read, and never written in while it's
+    /// locked.
+    pub fn has_lookout(&self) -> bool {
+        self.flow == Some(Flow::Worktrees)
+    }
+
+    /// Its lookout, which is always its first run.
+    pub fn lookout(&self) -> Option<&Run> {
+        (self.runs.first()).filter(|r| self.has_lookout() && r.path == self.path)
+    }
+
+    pub fn is_lookout(&self, id: u32) -> bool {
+        self.lookout().is_some_and(|r| r.id == id)
+    }
+
+    /// How many runs at the start of its strip stay there: the lookout.
+    pub fn pinned(&self) -> usize {
+        usize::from(self.lookout().is_some())
+    }
+
+    /// The run strip shows with more than one run, and always with a
+    /// lookout, which stands beside the runs it starts.
+    pub fn strip_shown(&self) -> bool {
+        self.runs.len() > 1 || self.lookout().is_some()
+    }
+
+    /// How its lookout stands, for the hooks of an agent in its checkout.
+    fn stands(&self) -> Option<proto::Lookout> {
+        self.has_lookout().then(|| proto::Lookout {
+            folder: self.path.clone(),
+            locked: !self.unlocked,
+        })
+    }
+
+    /// Tells its host how the lookout stands, for each agent in its checkout.
+    fn tell_lookout(&self, cx: &mut App) {
+        let Some(stands) = self.stands() else { return };
+        for run in self.runs.iter().filter(|r| r.path == self.path) {
+            let (session, stands) = (run.agent.session.clone(), stands.clone());
+            (self.host).update(cx, |h, _| h.set_lookout(session, Some(stands)));
+        }
+    }
+
+    /// Unlocks its lookout, or locks it again: at once for its agent, whose
+    /// hooks ask each time.
+    pub fn set_unlocked(&mut self, unlocked: bool, cx: &mut App) {
+        self.unlocked = unlocked;
+        self.tell_lookout(cx);
+    }
+
+    /// Learns how work goes in it, from what its host says its folder is.
+    /// With a lookout, its first run in the checkout becomes it, or a new
+    /// one with the agent `kind`, which starts when it's first shown. The
+    /// run shown stays shown. It's always on the workspace's host: a saved
+    /// run that was in the checkout's container comes back outside it, with
+    /// a new conversation, as its last one is in there.
+    pub fn learn_flow(&mut self, flow: Flow, kind: AgentKind, colors: Colors, cx: &mut App) {
+        self.flow = Some(flow);
+        if !self.has_lookout() {
+            return;
+        }
+        let shown = self.run().map(|r| r.id);
+        let boxed: Vec<_> = (self.pending)
+            .extract_if(.., |p| p.path == self.path)
+            .collect();
+        for p in boxed {
+            let mut saved = p.saved;
+            (saved.container, saved.conversation) = (None, None);
+            // Its shells were in there too.
+            (saved.tabs)
+                .retain(|t| !matches!(t.tab, SavedKind::Shell(_) | SavedKind::MovedShell { .. }));
+            let place = self.plain(&self.path);
+            self.open_run(p.id, p.path, place, Some(saved), kind, None, colors, cx);
+        }
+        match self.runs.iter().position(|r| r.path == self.path) {
+            Some(at) => {
+                let mut run = self.runs.remove(at);
+                (run.close_when_merged, run.stopped) = (false, None);
+                if matches!(run.view, View::Changes | View::PullRequest) {
+                    run.view = View::Files;
+                }
+                self.order.retain(|o| *o != run.id);
+                self.order.insert(0, run.id);
+                self.runs.insert(0, run);
+                self.active_run = 0;
+            }
+            None => {
+                let id = self.next_id();
+                self.order.retain(|o| *o != id);
+                self.order.insert(0, id);
+                let (path, place) = (self.path.clone(), self.plain(&self.path));
+                let saved = SavedRun::unstarted(id, path.clone(), kind, View::Files);
+                self.open_run(id, path, place, Some(saved), kind, None, colors, cx);
+            }
+        }
+        self.tell_lookout(cx);
+        self.settle(shown);
+    }
+
+    /// An id for a new run.
+    fn next_id(&self) -> u32 {
+        (self.runs.iter().map(|r| r.id))
+            .chain(self.pending.iter().map(|p| p.id))
+            .max()
+            .map_or(1, |id| id + 1)
     }
 
     /// The place for a run in `path` on the workspace's host, with no
@@ -1271,10 +1403,7 @@ impl Workspace {
         colors: Colors,
         cx: &mut App,
     ) {
-        let id = (self.runs.iter().map(|r| r.id))
-            .chain(self.pending.iter().map(|p| p.id))
-            .max()
-            .map_or(1, |id| id + 1);
+        let id = self.next_id();
         // A new run goes last, whatever place a closed run of its id had.
         self.order.retain(|o| *o != id);
         let shown = self.run().map(|r| r.id);
@@ -1326,6 +1455,11 @@ impl Workspace {
         if path != self.path {
             self.host
                 .update(cx, |host, _| host.watch_branch(path.clone()));
+        }
+        // Before its agent starts, so its first call is held to it.
+        if let Some(stands) = self.stands().filter(|_| path == self.path) {
+            let session = agent_session(&self.path, id);
+            (self.host).update(cx, |h, _| h.set_lookout(session, Some(stands)));
         }
         let agent = open_agent(
             &place,
@@ -2044,6 +2178,24 @@ impl Workspace {
         }
     }
 
+    /// The views `run` has, in its bar's order: all of them, but for the
+    /// lookout's, which begins with its files, and whose branch
+    /// has no pull request, and which has no changes until something's
+    /// written there after all, or it's unlocked. The one shown stays there.
+    pub fn views(&self, run: &Run, cx: &App) -> Vec<View> {
+        if !self.is_lookout(run.id) {
+            return View::ALL.into();
+        }
+        let changes = self.unlocked
+            || run.view == View::Changes
+            || run.changes.read(cx).count().is_some_and(|n| n > 0);
+        let mut views = vec![View::Files, View::Bench];
+        if changes {
+            views.insert(1, View::Changes);
+        }
+        views
+    }
+
     pub fn select_view(&mut self, view: View) {
         if let Some(run) = self.runs.get_mut(self.active_run) {
             run.view = view;
@@ -2065,6 +2217,9 @@ impl Workspace {
     /// What the run strip and the overview call a run: its name, or, before
     /// its branch is known, where it works.
     pub fn run_name(&self, run: &Run) -> String {
+        if self.is_lookout(run.id) {
+            return LOOKOUT.into();
+        }
         match run.name.shown() {
             Some(name) => name.to_string(),
             None if run.path == self.path => "checkout".into(),
@@ -2386,6 +2541,11 @@ fn run_state(
     }
 }
 
+/// The session of the agent of run `run` in the workspace at `workspace`.
+fn agent_session(workspace: &str, run: u32) -> String {
+    format!("{workspace}#{run}/agent")
+}
+
 /// A terminal at a run's place, in the first folder of `cwd` there is,
 /// named by workspace folder, run and terminal, so opening the app again
 /// attaches to the sessions `ridged` kept.
@@ -2405,7 +2565,7 @@ fn open_agent(
     cx: &mut App,
 ) -> Agent {
     let Some(command) = kind.command(conversation, prompt) else {
-        let session = format!("{workspace}#{run}/agent");
+        let session = agent_session(workspace, run);
         let view = place.host.update(cx, |host, cx| {
             let (dir, conversation) = (place.cwd.clone(), conversation.to_string());
             host.open_waxwing(session.clone(), dir, conversation, restoring, cx)
@@ -2816,6 +2976,109 @@ mod tests {
         }
         ws.active_run = 0;
         ws
+    }
+
+    /// Runs 1 and 2 of [`three_runs`], and 3 in the checkout, last.
+    fn with_a_checkout_run(cx: &mut App) -> Workspace {
+        let mut ws = three_runs(cx);
+        ws.runs.pop();
+        let kind = AgentKind::default();
+        let place = ws.plain("/r");
+        ws.open_run(3, "/r".into(), place, None, kind, None, test_colors(), cx);
+        ws
+    }
+
+    #[gpui::test]
+    fn the_run_in_the_checkout_becomes_the_lookout(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| {
+            let mut ws = with_a_checkout_run(cx);
+            ws.active_run = 1;
+            ws.runs[2].close_when_merged = true;
+            assert!(ws.lookout().is_none() && ws.pinned() == 0);
+            assert!(!ws.host.read(cx).is_locked("/r/src/main.rs"));
+
+            let kind = AgentKind::default();
+            ws.learn_flow(Flow::Worktrees, kind, test_colors(), cx);
+            // First in the strip, by its name, the run shown staying shown.
+            assert_eq!(ws.runs.iter().map(|r| r.id).collect::<Vec<_>>(), [3, 1, 2]);
+            assert!(ws.is_lookout(3) && ws.pinned() == 1);
+            assert_eq!(ws.run_name(&ws.runs[0]), LOOKOUT);
+            assert_eq!(ws.run().map(|r| r.id), Some(2));
+            assert!(!ws.runs[0].close_when_merged);
+            // With nothing changed and no pull request, only these.
+            assert_eq!(ws.views(&ws.runs[0], cx), [View::Files, View::Bench]);
+            assert_eq!(ws.views(&ws.runs[1], cx), View::ALL);
+
+            // Its checkout is locked, not the runs' worktrees, until the
+            // user unlocks it.
+            assert!(ws.host.read(cx).is_locked("/r/src/main.rs"));
+            assert!(!ws.host.read(cx).is_locked("/r.worktrees/1/src/main.rs"));
+            ws.set_unlocked(true, cx);
+            assert!(!ws.host.read(cx).is_locked("/r/src/main.rs"));
+            assert!(ws.views(&ws.runs[0], cx).contains(&View::Changes));
+            ws.set_unlocked(false, cx);
+            assert!(ws.host.read(cx).is_locked("/r/src/main.rs"));
+        });
+    }
+
+    #[gpui::test]
+    fn a_repository_with_no_run_in_its_checkout_gets_a_lookout(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| {
+            let mut ws = three_runs(cx);
+            let kind = AgentKind::default();
+            ws.learn_flow(Flow::Worktrees, kind, test_colors(), cx);
+            assert_eq!(
+                ws.runs.iter().map(|r| r.id).collect::<Vec<_>>(),
+                [4, 1, 2, 3]
+            );
+            assert!(ws.is_lookout(4) && ws.lookout().unwrap().view == View::Files);
+            // The first run was shown, and still is; and learning it again,
+            // as at each start, makes no other.
+            assert_eq!(ws.run().map(|r| r.id), Some(1));
+            ws.learn_flow(Flow::Worktrees, kind, test_colors(), cx);
+            assert_eq!(ws.runs.len(), 4);
+            // A folder that can't have worktrees has none.
+            let mut ws = with_a_checkout_run(cx);
+            ws.learn_flow(Flow::Folder, kind, test_colors(), cx);
+            assert!(ws.lookout().is_none() && ws.runs.len() == 3);
+            assert!(!ws.host.read(cx).is_locked("/r/a"));
+        });
+    }
+
+    #[gpui::test]
+    fn the_lookout_comes_out_of_its_container(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| {
+            let host = a_host("local", cx);
+            let mut ws = Workspace::new(host.clone(), "/r".into(), true, cx);
+            for (id, path) in [(1, "/r"), (2, "/r.worktrees/2")] {
+                let kind = AgentKind::default();
+                let mut saved = SavedRun::unstarted(id, path.into(), kind, View::Bench);
+                let shell = |n| SavedTab {
+                    tab: SavedKind::Shell(n),
+                    name: None,
+                    number: None,
+                };
+                saved.conversation = Some("abc".into());
+                saved.tabs = vec![shell(1)];
+                ws.order.push(id);
+                ws.pending.push(Pending {
+                    id,
+                    path: path.into(),
+                    credentials: Credentials::default(),
+                    error: None,
+                    saved,
+                });
+            }
+            let kind = AgentKind::default();
+            ws.learn_flow(Flow::Worktrees, kind, test_colors(), cx);
+            // The checkout's run is on the workspace's host; the worktree's
+            // still waits on its container.
+            let lookout = ws.lookout().expect("a lookout");
+            assert!(lookout.id == 1 && lookout.place.container.is_none());
+            assert!(lookout.place.host == host && lookout.tabs.is_empty());
+            assert_ne!(lookout.conversation, "abc");
+            assert_eq!(ws.pending.iter().map(|p| p.id).collect::<Vec<_>>(), [2]);
+        });
     }
 
     fn test_colors() -> Colors {

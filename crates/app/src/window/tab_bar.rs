@@ -493,7 +493,8 @@ impl Bars for Root {
     fn select(&mut self, which: Bar, i: usize, window: &mut Window, cx: &mut Context<Self>) {
         match which {
             Bar::Workspaces => self.select_workspace(i, window, cx),
-            Bar::Runs => self.select_run(i, window, cx),
+            // The row's places start after the lookout, which isn't in it.
+            Bar::Runs => self.select_run(i + self.pinned_runs(), window, cx),
             Bar::Tabs => self.select_tab(i, window, cx),
         }
     }
@@ -508,13 +509,21 @@ impl Bars for Root {
     ) {
         match which {
             Bar::Workspaces => self.reorder_workspace(from, to, window, cx),
-            Bar::Runs => self.reorder_run(from, to, window, cx),
+            Bar::Runs => {
+                let pinned = self.pinned_runs();
+                self.reorder_run(from + pinned, to + pinned, window, cx)
+            }
             Bar::Tabs => self.move_tab(from, to, window, cx),
         }
     }
 }
 
 impl Root {
+    /// The active workspace's runs that stay before its row: the lookout.
+    fn pinned_runs(&self) -> usize {
+        self.workspace().map_or(0, |ws| ws.pinned())
+    }
+
     /// Keeps each row's drag and slides in step with what it shows, before
     /// the rows are drawn.
     pub(super) fn tend_bars(&mut self, window: &Window, cx: &mut Context<Self>) {
@@ -525,7 +534,7 @@ impl Root {
             (
                 Bar::Runs,
                 hash(ws.map(|ws| ws.id)),
-                ws.map_or(0, |ws| ws.runs.len()),
+                ws.map_or(0, |ws| ws.runs.len() - ws.pinned()),
             ),
             (
                 Bar::Tabs,

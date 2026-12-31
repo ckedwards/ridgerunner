@@ -213,6 +213,9 @@ pub struct Host {
     /// The stack on GitHub of a folder's branch that's in none here, as last
     /// asked: the branch, and the stack's branches from the bottom.
     remote_stacks: HashMap<String, (String, Vec<String>)>,
+    /// How each lookout here stands, by its agent's session: said again on
+    /// each new link.
+    lookouts: HashMap<String, proto::Lookout>,
     /// Moves along a stack waiting on their answers, by folder.
     wanted_moves: HashMap<String, Answer<()>>,
     /// Changes to a pull request's auto-merge waiting on their answers, by
@@ -352,6 +355,7 @@ impl Host {
             branches: HashMap::new(),
             stacks: HashMap::new(),
             remote_stacks: HashMap::new(),
+            lookouts: HashMap::new(),
             wanted_moves: HashMap::new(),
             wanted_auto_merges: HashMap::new(),
             gh: HashMap::new(),
@@ -372,6 +376,28 @@ impl Host {
             followed: HashMap::new(),
             next_listener: 0,
         }
+    }
+
+    /// Says how the lookout stands whose agent is `session`: before the
+    /// session opens, so its first call is held to it, and as it's locked
+    /// and unlocked. None once its workspace closes.
+    pub fn set_lookout(&mut self, session: String, lookout: Option<proto::Lookout>) {
+        match &lookout {
+            Some(l) if self.lookouts.get(&session) == Some(l) => return,
+            Some(l) => self.lookouts.insert(session.clone(), l.clone()),
+            None => self.lookouts.remove(&session),
+        };
+        self.send(Request::Lookout { session, lookout });
+    }
+
+    /// Whether the file or folder at `path` is in the checkout of a lookout
+    /// that's locked, so the app writes nothing there. One in a run's
+    /// worktree isn't, though the worktree may be inside the checkout.
+    pub fn is_locked(&self, path: &str) -> bool {
+        let locked = (self.lookouts.values())
+            .filter(|l| l.locked)
+            .map(|l| l.folder.as_str());
+        in_locked(path, locked, self.branches.keys().map(String::as_str))
     }
 
     /// Starts a terminal session, in the first folder of `cwd` there is, or
@@ -1755,6 +1781,14 @@ impl Host {
                     last_pong: Instant::now(),
                     rtt: None,
                 };
+                // Before the sessions, so an agent that starts is held to it
+                // from its first call.
+                for (session, lookout) in &self.lookouts {
+                    self.send(Request::Lookout {
+                        session: session.clone(),
+                        lookout: Some(lookout.clone()),
+                    });
+                }
                 for (name, session) in &self.sessions {
                     session.pty.set_sender(Some(sender.clone()));
                     self.send_open(name, session);
@@ -2106,6 +2140,8 @@ impl Host {
             }
             Event::Error { message } => eprintln!("ridged: {message}"),
             Event::Hello { .. } => {}
+            // Asked by the hooks and `ridged mcp`, never by the app.
+            Event::Lookout(_) => {}
             Event::Watching { path, .. } => {
                 // One pushed while nothing watched, as with the app closed.
                 if self.branches.contains_key(&path) {
@@ -2262,6 +2298,21 @@ impl Host {
     }
 }
 
+/// Whether `path` is in one of the folders `locked`, and in none of `runs`
+/// further in: the innermost folder it's in decides.
+fn in_locked<'a>(
+    path: &str,
+    locked: impl Iterator<Item = &'a str>,
+    runs: impl Iterator<Item = &'a str>,
+) -> bool {
+    let holds = |folder: &&str| {
+        (path.strip_prefix(folder.trim_end_matches('/')))
+            .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
+    };
+    let innermost = locked.filter(holds).map(str::len).max();
+    innermost.is_some_and(|in_it| runs.filter(holds).all(|run| run.len() <= in_it))
+}
+
 /// A terminal's way out to its session: whatever link is current. While
 /// there is none, input is dropped rather than held, so nothing typed into a
 /// dead link runs later by surprise.
@@ -2346,6 +2397,20 @@ mod tests {
     fn a_worktree_on_a_branch_that_exists_brings_its_stack() {
         assert_eq!(stack_pull_after(None), Some(proto::StackMove::Pull));
         assert_eq!(stack_pull_after(Some("origin/main")), None);
+    }
+
+    #[test]
+    fn only_the_lookouts_own_checkout_is_locked() {
+        let runs = ["/w/shop", "/w/shop/.trees/feat", "/w/shop.worktrees/fix"];
+        let locked = |path| in_locked(path, ["/w/shop"].into_iter(), runs.into_iter());
+        assert!(locked("/w/shop"));
+        assert!(locked("/w/shop/src/cart.rs"));
+        // A run's worktree, beside it or inside it, and a folder whose name
+        // only starts the same.
+        assert!(!locked("/w/shop.worktrees/fix/src/cart.rs"));
+        assert!(!locked("/w/shop/.trees/feat/src/cart.rs"));
+        assert!(!locked("/w/shopping/list.md"));
+        assert!(!in_locked("/w/shop/a", [].into_iter(), runs.into_iter()));
     }
 
     use gpui::TestAppContext;

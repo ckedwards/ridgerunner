@@ -505,10 +505,20 @@ fn heard(server: &Arc<Server>, agent: &Arc<Agent>, output: Output) {
 /// The host's answer to a request.
 fn answer(server: &Arc<Server>, agent: &Agent, id: u64, request: HostRequest) -> HostAnswer {
     match request {
-        // By policy: every call, until review comes.
-        HostRequest::Review { .. } => HostAnswer::Review {
-            review: Review::Allow,
-        },
+        // By policy: every call, until review comes, but for what would
+        // write in the checkout of a lookout that's locked.
+        HostRequest::Review { call } => {
+            let lookout = server.lookouts.lock().unwrap().get(&agent.name).cloned();
+            let refused = lookout
+                .filter(|l| l.locked)
+                .and_then(|l| crate::guard::waxwing_refusal(&l.folder, &call));
+            HostAnswer::Review {
+                review: match refused {
+                    Some(reason) => Review::Deny { reason },
+                    None => Review::Allow,
+                },
+            }
+        }
         HostRequest::Run { call, command, dir } => run(server, agent, id, &call, command, &dir),
         HostRequest::Problems { .. } => HostAnswer::Problems { text: None },
         HostRequest::Viewing => HostAnswer::Viewing { viewing: None },

@@ -4,7 +4,7 @@
 ┌────────────────────────────────────────────────────────────────────────┐
 │ Overview ② │ ridgerunner ① │   api ①   │    web    │ dotfiles │   +    │
 ├────────────────────────────────────────────────────────────────────────┤
-│ ● feat/changes-tree   ● fix/term-resize   ● docs/mockups   ○ master  + │
+│ ○ Lookout ⚿ │ ● feat/changes-tree   ● fix/term-resize   ● docs/api   + │
 ├───┬──────────────────────────────────────────────────┬─────────────────┤
 │ ▤ │ [ shell ] [ dev ] [ Checkout ] [ + ]   feat/x ▾  │ agent       ⇤ ⇥ │
 │ ⎘ ├──────────────────────────────────────────────────┤                 │
@@ -34,16 +34,17 @@
   across the pane.
 - **The status bar** along the window's foot: notices on its left, the link to the
   workspace's host at its right end. See [The status bar](#the-status-bar).
-- **The run strip** under the workspace tabs: each run's state and name. A workspace with one
-  run has no strip. A run is named once, with the branch it started on, the checkout's as it
-  was for a run in the checkout, and keeps that name as its branch changes, as it walks its
+- **The run strip** under the workspace tabs: the [lookout](workspaces-and-runs.md#the-lookout),
+  which stays first, then each run's state and name. A workspace with one
+  run and no lookout has no strip. A run is named once, with the branch it started on and keeps that name as its branch changes, as it walks its
   stack or its agent checks out another; the chip at the end of each view's top row shows the
   branch it's on. A run renames from a double click on its place in the strip, as a tab does: Enter keeps
   the name, Esc drops it, and an empty name goes back to the one it started with. Its runs scroll and move as the run's tabs do; the "+" stays put after them. A right click on a run opens its menu: Close, as its × does, Bring to front and Move to back, the end it's already at left out; it doesn't change the run shown. When a move from the menu takes the run out of sight, the strip scrolls smoothly with its slide, a little longer for a long way, so the run stays in view as it travels and ends in view at its end of the strip; with its new place in sight, the strip stays where it is. Ctrl+Shift+PageDown goes to the workspace's next run and Ctrl+Shift+PageUp to
   the one before, wrapping around, as Ctrl+PageDown and Ctrl+PageUp go through the workspaces;
   they do nothing with one run, or in the overview.
 - **The run's bar:** a column of icons down the run's left edge, 40 pixels wide, under the run
-  strip. Each switches the run to one of its four views, in this order:
+  strip. Each switches the run to one of its four views, in this order (the lookout has
+  [fewer](workspaces-and-runs.md#the-lookout)):
   - **Bench:** the run's tabs, its terminals, pages and files in tabs of their own. A workbench,
     and in the southern Appalachians the level shelf on a mountainside.
   - **Files:** every file, and the files open, as in [Files](files.md).

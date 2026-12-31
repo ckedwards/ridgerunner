@@ -96,12 +96,14 @@ pub mod icon {
     pub const FOLDER: &str = "icons/folder-open.svg";
     pub const TO_RUN: &str = "icons/corner-up-right.svg";
     pub const SOURCE: &str = "icons/code-xml.svg";
+    pub const LOCK: &str = "icons/lock.svg";
+    pub const UNLOCK: &str = "icons/lock-open.svg";
     pub(super) const MORE: &str = "icons/chevron-right.svg";
     pub(super) const OFF: &str = "icons/square.svg";
     pub(super) const ON: &str = "icons/square-check.svg";
 
     #[cfg(test)]
-    pub(super) const ALL: [&str; 18] = [
+    pub(super) const ALL: [&str; 20] = [
         CLOSE,
         RENAME,
         TO_FRONT,
@@ -117,6 +119,8 @@ pub mod icon {
         FOLDER,
         TO_RUN,
         SOURCE,
+        LOCK,
+        UNLOCK,
         MORE,
         OFF,
         ON,

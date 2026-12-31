@@ -24,6 +24,7 @@ mod auto_merge;
 mod close_plan;
 mod close_run;
 mod commands;
+mod lookout;
 mod new_run;
 mod page_tools;
 mod pull_request;
@@ -37,7 +38,7 @@ mod status_bar;
 mod tab_bar;
 mod tab_menu;
 
-use crate::file::{FileView, OpenLink, SaveAsWanted, Spot};
+use crate::file::{FileView, LockedWanted, OpenLink, SaveAsWanted, Spot};
 use crate::menu::{self, Dropdown, context_item, context_menu, context_toggle, icon};
 use crate::waxwing::{WaxwingEvent, WaxwingView};
 use crate::{
@@ -187,6 +188,8 @@ pub struct Root {
     /// A file with unsaved edits in the active run, asked about before it
     /// closes.
     discard: Option<Discard>,
+    /// The workspace whose lookout is to be unlocked, once the user agrees.
+    unlocking: Option<u64>,
     /// Each run's Files, listened to for what it asks and watched for
     /// changes to save, and its pages and files listened to.
     listening: std::collections::HashMap<gpui::EntityId, Vec<gpui::Subscription>>,
@@ -502,6 +505,7 @@ impl Root {
             listening: std::collections::HashMap::new(),
             page_tabs: std::collections::HashMap::new(),
             discard: None,
+            unlocking: None,
             renaming: None,
             naming_branch: None,
             chip_panel: Dropdown::default(),
@@ -591,27 +595,18 @@ impl Root {
                 }
             }
             ws.settle(None);
+            ws.unlocked = saved.unlocked;
+            // Its checkout's saved container isn't brought up until it's
+            // known that it has no lookout, which runs on the host.
+            if let Some(flow) = saved.flow {
+                ws.learn_flow(flow, root.default_agent.unwrap_or_default(), colors, cx);
+            }
             let ws_id = ws.id;
-            let pending: Vec<_> = (ws.pending.iter())
-                .map(|p| (p.id, p.path.clone(), p.credentials))
-                .collect();
             root.workspaces.push(ws);
-            for (id, path, credentials) in pending {
-                root.container_run(
-                    ws_id,
-                    Some(id),
-                    path,
-                    credentials,
-                    Start::default(),
-                    cx,
-                    move |root, result, _| {
-                        if let (Err(e), Some(ws)) = (result, root.workspace_by_id(ws_id))
-                            && let Some(p) = ws.pending.iter_mut().find(|p| p.id == id)
-                        {
-                            p.error = Some(e);
-                        }
-                    },
-                );
+            root.start_waiting(ws_id, false, cx);
+            match saved.flow {
+                Some(_) => root.start_waiting(ws_id, true, cx),
+                None => root.ask_flow(ws_id, cx),
             }
         }
         // The state file set aside at startup, if it was.
@@ -638,15 +633,13 @@ impl Root {
                 Some(index) => root.active = index,
                 None => {
                     let host = root.host_for(target, cx);
-                    let mut ws = Workspace::new(host, path.clone(), false, cx);
-                    let place = ws.plain(&path);
-                    let start = Start {
-                        agent: root.default_agent.unwrap_or_default(),
-                        ..Start::default()
-                    };
-                    ws.add_run(path, place, start, colors, cx);
+                    // Its first run comes once its host says what the folder
+                    // is: a lookout, or a run in the folder.
+                    let ws = Workspace::new(host, path, false, cx);
+                    let id = ws.id;
                     root.workspaces.push(ws);
                     root.active = root.workspaces.len() - 1;
+                    root.ask_flow(id, cx);
                 }
             }
         }
@@ -743,6 +736,8 @@ impl Root {
                 target: ws.host.read(cx).target.to_string(),
                 path: ws.path.clone(),
                 devcontainer: ws.devcontainer,
+                flow: ws.flow,
+                unlocked: ws.unlocked,
                 // In the strip's order, those waiting on their containers
                 // among them.
                 runs: {
@@ -906,7 +901,17 @@ impl Root {
             let save_as = cx.subscribe(&file, move |root, view, _: &SaveAsWanted, cx| {
                 root.open_save_as(ws, run, view, cx)
             });
-            self.listening.insert(id, vec![subscription, save_as]);
+            // Typed in, in the lookout's checkout: the two ways on.
+            let locked = cx.subscribe_in(
+                &file,
+                window,
+                move |root, _, event: &LockedWanted, window, cx| match event {
+                    LockedWanted::NewRun => root.open_new_run(window, cx),
+                    LockedWanted::Unlock => root.turn_padlock(ws, window, cx),
+                },
+            );
+            self.listening
+                .insert(id, vec![subscription, save_as, locked]);
         }
         for (id, page) in pages {
             if self.listening.contains_key(&id) {
@@ -1501,10 +1506,7 @@ impl Root {
                 if !self.in_front {
                     let ws = &self.workspaces[w];
                     let run = &ws.runs[r];
-                    let name = (run.name.shown())
-                        .map(str::to_string)
-                        .unwrap_or_else(|| format!("run {}", run.id));
-                    attention::notify(format!("{} needs you", ws.name), name);
+                    attention::notify(format!("{} needs you", ws.name), ws.run_name(run));
                 }
             }
             AgentState::Done if self.sounds => attention::play(Sound::Done),
@@ -1608,6 +1610,10 @@ impl Root {
             here.then_some((ws, id))
         });
         let Some((ws, run)) = found else { return };
+        // The lookout is its checkout's, wherever its agent works.
+        if ws.is_lookout(run) {
+            return;
+        }
         let from = (ws.runs.iter().find(|r| r.id == run)).map(|r| Source::Run(ws.run_name(r)));
         // Only into the workspace's own places: not a scratch worktree
         // elsewhere, which may be gone in a minute. And only onto the run's
@@ -1734,6 +1740,10 @@ impl Root {
     fn select_view(&mut self, view: View, window: &mut Window, cx: &mut Context<Self>) {
         self.agent_wide = false;
         if let Some(ws) = self.workspaces.get_mut(self.active) {
+            // The lookout has fewer: its keys do nothing there.
+            if !(ws.run()).is_some_and(|run| ws.views(run, cx).contains(&view)) {
+                return;
+            }
             ws.select_view(view);
             if view == View::PullRequest {
                 self.pull_request_shown(cx);
@@ -2009,6 +2019,7 @@ impl Root {
     fn start_rename_run(&mut self, id: u32, window: &mut Window, cx: &mut Context<Self>) {
         let Some((ws, name)) = self
             .workspace()
+            .filter(|ws| !ws.is_lookout(id))
             .and_then(|ws| (ws.runs.iter().find(|r| r.id == id)).map(|r| (ws.id, ws.run_name(r))))
         else {
             return;
@@ -2242,6 +2253,7 @@ impl Root {
             return;
         };
         let (host, path) = (ws.host.clone(), ws.path.clone());
+        let lookout = ws.has_lookout();
         let this = cx.entity().downgrade();
         host.update(cx, |host, _| {
             host.list_branches(path, move |result, cx| {
@@ -2255,9 +2267,13 @@ impl Root {
                                 .and_then(|c| branches.list.iter().position(|b| b == c))
                                 .unwrap_or(0);
                         }
-                        // Not a repository: only the checkout as it is.
-                        if result.is_err() {
-                            dialog.setup = new_run::Setup::Checkout;
+                        // Not a repository: only the checkout as it is. One
+                        // with a lookout is: why it wasn't listed is said.
+                        if let Err(e) = &result {
+                            match lookout {
+                                true => dialog.error = Some(e.clone()),
+                                false => dialog.setup = new_run::Setup::Checkout,
+                            }
                         }
                         dialog.branches = Some(result);
                     }
@@ -2539,7 +2555,8 @@ impl Root {
                 return true;
             }
             "tab" => {
-                let next = dialog.setup.next();
+                let lookout = (self.workspaces.get(dialog.ws)).is_some_and(|ws| ws.has_lookout());
+                let next = dialog.setup.next(lookout);
                 self.new_run_setup(next, cx);
                 return true;
             }
@@ -2670,6 +2687,11 @@ impl Root {
         }
         if self.closing.is_some() {
             self.close_key(ev, window, cx);
+            cx.stop_propagation();
+            return;
+        }
+        if self.unlocking.is_some() {
+            self.unlock_key(&ev.keystroke.key, window, cx);
             cx.stop_propagation();
             return;
         }
@@ -2940,7 +2962,8 @@ impl Root {
             .child("⚙")
     }
 
-    /// The run strip: each run's state and name. Hidden with one run.
+    /// The run strip: the lookout, then each run's state and name. Hidden
+    /// with one run, unless that's the lookout.
     /// Runs that don't fit scroll sideways, the one shown kept in view, and
     /// a run moves by dragging; the "+" stays put after them.
     fn run_strip(
@@ -2950,16 +2973,21 @@ impl Root {
         window: &Window,
         cx: &mut Context<Self>,
     ) -> Option<Div> {
-        if ws.runs.len() < 2 {
+        if !ws.strip_shown() {
             return None;
         }
+        // The lookout stays put before the row, which scrolls: its places
+        // are those of the runs after it.
+        let pinned = ws.pinned();
         let bar = self.bar(Bar::Runs);
-        bar.keep_in_view(
-            (ws.id, f32::from(window.viewport_size().width).to_bits()),
-            ws.active_run,
-        );
+        if ws.active_run >= pinned {
+            bar.keep_in_view(
+                (ws.id, f32::from(window.viewport_size().width).to_bits()),
+                ws.active_run - pinned,
+            );
+        }
         let lifted = bar.lifted();
-        let count = ws.runs.len();
+        let count = ws.runs.len() - pinned;
         let mut row = div()
             .id("runs")
             .min_w_0()
@@ -2968,8 +2996,8 @@ impl Root {
             .items_center()
             .gap(px(4.))
             .px(px(8.));
-        for (i, run) in ws.runs.iter().enumerate() {
-            let selected = i == ws.active_run;
+        for (i, run) in ws.runs.iter().skip(pinned).enumerate() {
+            let selected = i + pinned == ws.active_run;
             let state = run.state(cx).0;
             let label = match self.renaming.as_ref() {
                 // Within its place's width, a long name scrolling in it.
@@ -3047,8 +3075,16 @@ impl Root {
                 .bg(t.chrome)
                 .border_b_1()
                 .border_color(t.border)
+                .children(self.lookout_item(ws, t, cx))
                 .child(self.bar_row(Bar::Runs, row, t, window, cx))
-                .child(add_run_button(t, "+", cx)),
+                .child(add_run_button(
+                    t,
+                    match pinned > 0 && ws.active_run == 0 {
+                        true => "+ New run",
+                        false => "+",
+                    },
+                    cx,
+                )),
         )
     }
 
@@ -3382,6 +3418,7 @@ impl Render for Root {
             })
             .children(self.close_dialog(&t, cx))
             .children(self.discard_dialog(&t, cx))
+            .children(self.unlock_dialog(&t, cx))
             .children(self.save_as_dialog(&t, cx))
             .children(self.settings_dialog(&t, window, cx))
             .children(self.tab_menu(&t, window, cx))
@@ -3824,6 +3861,10 @@ impl Root {
                 checkout_note,
             ),
         ] {
+            // The lookout's: it isn't worked in.
+            if setup == Setup::Checkout && ws.has_lookout() {
+                continue;
+            }
             let usable = can_worktree || setup == Setup::Checkout;
             card = card.child(
                 option(id, dialog.setup == setup, title.into(), note.into())
@@ -4128,6 +4169,10 @@ impl Root {
         let Some(workspace) = self.workspaces.iter().find(|w| w.id == ws) else {
             return;
         };
+        // The lookout goes only with its workspace.
+        if run.is_some_and(|run| workspace.is_lookout(run)) {
+            return;
+        }
         let host = workspace.host.clone();
         let repo = workspace.path.clone();
         let groups: Vec<close_plan::Group> = {
@@ -4345,8 +4390,12 @@ impl Root {
             }
             return;
         };
+        let from = Source::Run(ws.run_name(&ws.runs[at]));
         let run = ws.runs.remove(at);
-        let from = Source::Run(ws.run_name(&run));
+        if run.path == ws.path && ws.has_lookout() {
+            let session = run.agent.session.clone();
+            (ws.host).update(cx, |h, _| h.set_lookout(session, None));
+        }
         // Its name's field goes with it, and would keep the keys.
         let ws_id = ws.id;
         if matches!(self.renaming, Some((Renaming::Run { ws, id: r }, _)) if (ws, r) == (ws_id, id))
@@ -4583,13 +4632,17 @@ impl Root {
     /// already at left out.
     fn strip_menu(&self, t: &Theme, cx: &mut Context<Self>) -> Option<AnyElement> {
         let (run_id, at) = self.strip_menu?;
-        // With one run there's no strip to have opened it from.
-        let ws = self.workspace().filter(|ws| ws.runs.len() > 1)?;
-        let index = ws.runs.iter().position(|r| r.id == run_id)?;
-        let (front, back) = crate::workspace::end_moves(index, ws.runs.len());
+        let ws = self.workspace().filter(|ws| ws.strip_shown())?;
+        if ws.is_lookout(run_id) {
+            let menu = self.lookout_menu(ws, t, cx);
+            return Some(deferred(anchored().position(at).child(menu)).into_any_element());
+        }
+        let run = ws.runs.iter().position(|r| r.id == run_id)?;
+        let (index, pinned) = (run - ws.pinned(), ws.pinned());
+        let (front, back) = crate::workspace::end_moves(index, ws.runs.len() - pinned);
         let (front, back) = (front.is_some(), back.is_some());
         let ws_id = ws.id;
-        let set = ws.runs[index].close_when_merged;
+        let set = ws.runs[run].close_when_merged;
         let menu = context_menu(t)
             .on_mouse_down_out(cx.listener(|this, _, _, cx| {
                 this.strip_menu = None;
@@ -4647,10 +4700,12 @@ impl Root {
         let Some(ws) = self.workspace() else {
             return;
         };
-        let Some(from) = ws.runs.iter().position(|r| r.id == id) else {
+        // Among those after the lookout, as the row that slides is.
+        let after = &ws.runs[ws.pinned()..];
+        let Some(from) = after.iter().position(|r| r.id == id) else {
             return;
         };
-        let (front, end) = crate::workspace::end_moves(from, ws.runs.len());
+        let (front, end) = crate::workspace::end_moves(from, after.len());
         if let Some(to) = if back { end } else { front } {
             self.bar_send(Bar::Runs, from, to, window, cx);
         }

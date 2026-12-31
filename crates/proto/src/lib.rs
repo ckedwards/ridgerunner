@@ -289,6 +289,19 @@ pub enum Request {
         from: u32,
         cwd: String,
     },
+    /// Whether the agent of `session` is a workspace's lookout, and if so
+    /// how it stands: sent before the session opens and as it's locked and
+    /// unlocked, and kept until the server ends. While it's locked, its
+    /// hooks and Waxwing's review refuse what would write in its checkout.
+    Lookout {
+        session: String,
+        lookout: Option<Lookout>,
+    },
+    /// From `ridged hook` and `ridged mcp`, in a session: how its lookout
+    /// stands, answered by [`Event::Lookout`].
+    LookoutOf {
+        session: String,
+    },
     /// The `gh stack` stack holding the branch checked out in `path`.
     Stack {
         path: String,
@@ -950,6 +963,8 @@ pub enum Event {
         branch: Option<String>,
         related: bool,
     },
+    /// How a session's lookout stands: none when it isn't one.
+    Lookout(Option<Lookout>),
     /// What [`Request::Stack`] found: none for a branch in no stack.
     Stack {
         path: String,
@@ -1195,6 +1210,9 @@ pub struct Place {
     pub path: String,
     /// Inside a git repository, so runs can have worktrees.
     pub git: bool,
+    /// In a repository's main checkout, not in a worktree added to it: the
+    /// workspace has a lookout there.
+    pub main: bool,
     /// Has a devcontainer: `.devcontainer/devcontainer.json` or
     /// `.devcontainer.json`.
     pub devcontainer: bool,
@@ -1241,6 +1259,15 @@ pub struct Worktree {
     pub branch: Option<String>,
     /// The repository's own checkout, not a worktree added to it.
     pub main: bool,
+}
+
+/// A workspace's lookout: the run in its repository's main checkout, where
+/// nothing is written while it's locked.
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
+pub struct Lookout {
+    /// The checkout's folder.
+    pub folder: String,
+    pub locked: bool,
 }
 
 /// Whether a branch is merged, and if not, what deleting it would lose.

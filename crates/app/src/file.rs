@@ -51,6 +51,17 @@ pub struct SaveAsWanted;
 
 impl gpui::EventEmitter<SaveAsWanted> for FileView {}
 
+/// What the user picks after typing in a file that's read only, as it's in
+/// the lookout's checkout.
+pub enum LockedWanted {
+    /// Edit it in a run of its own.
+    NewRun,
+    /// Unlock the lookout, once they agree.
+    Unlock,
+}
+
+impl gpui::EventEmitter<LockedWanted> for FileView {}
+
 /// The browser's engine, which rendered markdown is a page in: the window
 /// sets it, for Files' editors.
 pub struct PageEngine(pub Entity<Engine>);
@@ -161,6 +172,8 @@ pub struct FileView {
     diff_scroll: UniformListScrollHandle,
     /// The last save's trouble.
     message: Option<String>,
+    /// Typed in while it's locked: the line that says so shows.
+    refused: bool,
     /// What its unsaved edits are kept under, across a quit.
     key: String,
     /// Keeps the edits once typing pauses.
@@ -430,6 +443,7 @@ impl FileView {
             diff: None,
             diff_scroll: UniformListScrollHandle::new(),
             message: None,
+            refused: false,
             key,
             keeping: None,
             _edits: edits,
@@ -719,6 +733,10 @@ impl FileView {
     /// Replaces the source's current match, or every one, while its find
     /// bar has its replace field.
     fn replace_match(&mut self, all: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if self.locked(cx) {
+            self.refused = true;
+            return cx.notify();
+        }
         let replaced = self.finds_in() == Some(Finding::Source)
             && (self.source_find).update(cx, |f, cx| f.replace(all, window, cx));
         if !replaced {
@@ -1460,7 +1478,9 @@ impl FileView {
             return;
         }
         let Some(base) = &self.base else { return };
-        if !base.exact {
+        if self.locked(cx) {
+            self.refused = true;
+        } else if !base.exact {
             self.message = Some("Not saved: the file isn't UTF-8, so it opens to view only".into());
         } else if self.disk.is_some() {
             self.message =
@@ -1471,6 +1491,21 @@ impl FileView {
             self.write(base.digest, cx);
         }
         cx.notify();
+    }
+
+    /// In the checkout of a lookout that's locked, so it's read only.
+    fn locked(&self, cx: &App) -> bool {
+        !self.is_scratch() && self.host.read(cx).is_locked(&self.path)
+    }
+
+    /// A key pressed in the source: one that would type or delete, in a file
+    /// that's locked, shows the line that says why it does nothing.
+    fn locked_key(&mut self, ev: &gpui::KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let typing = self.editor.read(cx).focus_handle(cx).is_focused(window);
+        if typing && writes(&ev.keystroke) && self.locked(cx) {
+            self.refused = true;
+            cx.notify();
+        }
     }
 
     /// Writes the buffer over the file with digest `base`.
@@ -1609,7 +1644,10 @@ impl FileView {
 
     /// Saves the buffer over the file on disk, as seen.
     fn keep_mine(&mut self, cx: &mut Context<Self>) {
-        if let Some(disk) = self.disk.take() {
+        if self.locked(cx) {
+            self.refused = true;
+            cx.notify();
+        } else if let Some(disk) = self.disk.take() {
             self.diff = None;
             self.write(disk.digest, cx);
             cx.notify();
@@ -1629,6 +1667,17 @@ impl FileView {
         let mine = self.editor.read(cx).value().to_string();
         let theirs = self.disk.as_ref().map_or("", |d| d.text.as_str());
         diff_lines(&mine, theirs)
+    }
+}
+
+/// Whether a key pressed in the source would change it: one that types,
+/// with no shortcut's modifier, or deletes.
+fn writes(key: &gpui::Keystroke) -> bool {
+    let m = key.modifiers;
+    match key.key.as_str() {
+        "escape" => false,
+        "backspace" | "delete" | "enter" | "tab" => true,
+        _ => key.key_char.is_some() && !(m.control || m.platform || m.function),
     }
 }
 
@@ -1826,7 +1875,31 @@ impl Render for FileView {
                 .text_color(t.deleted)
                 .child(text)
         });
-        let editable = self.base.as_ref().is_some_and(|b| b.exact);
+        let locked = self.locked(cx);
+        self.refused &= locked;
+        let refused = self.refused.then(|| {
+            bar(div())
+                .bg(t.chrome)
+                .text_color(t.text)
+                .child(
+                    Clipped::new("Read only: nothing is written in the lookout's checkout.")
+                        .el("file-locked")
+                        .flex_1(),
+                )
+                .child(
+                    link("locked-run")
+                        .flex_none()
+                        .on_click(cx.listener(|_, _, _, cx| cx.emit(LockedWanted::NewRun)))
+                        .child("Edit it in a new run"),
+                )
+                .child(
+                    link("locked-unlock")
+                        .flex_none()
+                        .on_click(cx.listener(|_, _, _, cx| cx.emit(LockedWanted::Unlock)))
+                        .child("Unlock…"),
+                )
+        });
+        let editable = !locked && self.base.as_ref().is_some_and(|b| b.exact);
         let body = match (&self.diff, self.rendered) {
             (Some(rows), _) => {
                 let rows = rows.clone();
@@ -1945,6 +2018,7 @@ impl Render for FileView {
             .flex_col()
             .font_features(gpui::FontFeatures::disable_ligatures())
             .key_context("FileView")
+            .capture_key_down(cx.listener(Self::locked_key))
             .on_action(cx.listener(Self::save))
             .on_action(cx.listener(|_, _: &SaveAs, _, cx| cx.emit(SaveAsWanted)))
             .on_action(cx.listener(Self::find_action))
@@ -1961,6 +2035,7 @@ impl Render for FileView {
             )
             .children(changed)
             .children(header)
+            .children(refused)
             .children(problem)
             .child(body)
     }
@@ -2290,6 +2365,22 @@ fn language_for(path: &str) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_locked_file_answers_the_keys_that_would_change_it() {
+        let key = |k: &'static str| {
+            let mut key = gpui::Keystroke::parse(k).unwrap();
+            // As the platform fills it in, a Ctrl press's too on some.
+            key.key_char = (key.key.len() == 1).then(|| key.key.clone());
+            writes(&key)
+        };
+        for k in ["a", "shift-a", "backspace", "delete", "enter", "tab"] {
+            assert!(key(k), "{k}");
+        }
+        for k in ["ctrl-c", "ctrl-f", "escape", "down", "home"] {
+            assert!(!key(k), "{k}");
+        }
+    }
 
     fn spot(line: u32) -> Spot {
         Spot {
