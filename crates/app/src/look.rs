@@ -28,6 +28,9 @@ impl AssetSource for Assets {
             "icons/bird.svg" => Ok(Some(Cow::Borrowed(include_bytes!(
                 "../assets/icons/bird.svg"
             )))),
+            "icons/list.svg" => Ok(Some(Cow::Borrowed(include_bytes!(
+                "../assets/icons/list.svg"
+            )))),
             "icons/binoculars.svg" => Ok(Some(Cow::Borrowed(include_bytes!(
                 "../assets/icons/binoculars.svg"
             )))),

@@ -116,6 +116,28 @@ pub struct Transcript {
 }
 
 impl Transcript {
+    /// What the agent is doing, in a line, for the lookout's list of runs:
+    /// the last thing asked, said, done or waited for.
+    pub fn doing(&self) -> Option<String> {
+        if let Some((_, text)) = self.sent.last() {
+            return proto::plain_line(text);
+        }
+        (self.entries.iter().chain(&self.streaming).rev())
+            .flat_map(|entry| entry.blocks.iter().rev())
+            .find_map(|block| match block {
+                Block::Text { text } => proto::plain_line(text),
+                // A read's summary is only its file.
+                Block::ToolCall { name, summary, .. } => {
+                    proto::plain_line(&format!("{name} {summary}"))
+                }
+                Block::Approval { name, prompt, .. } => Some(match prompt {
+                    Some(prompt) => format!("Asks: {}", proto::plain_line(prompt)?),
+                    None => format!("Asks to use {name}"),
+                }),
+                _ => None,
+            })
+    }
+
     pub fn apply(&mut self, event: Event) {
         match event {
             Event::Opened {
@@ -2020,6 +2042,11 @@ mod tests {
             State::Idle,
         ));
         assert_eq!(t.results().get("t1"), Some(&(false, "print(1)")));
+        // The lookout lists what it's doing: the call, not its result.
+        assert_eq!(t.doing().as_deref(), Some("read a.py"));
+        t.sent
+            .push(("r1".into(), "**Now** fix it\n\nPlease".into()));
+        assert_eq!(t.doing().as_deref(), Some("Now fix it"));
         t.apply(Event::Hide { id: "u1".into() });
         assert_eq!(t.entries.len(), 2);
     }

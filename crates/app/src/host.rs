@@ -73,6 +73,8 @@ pub struct Session {
     /// The agent's last reported state, and when it entered it: a repeated
     /// report keeps the time.
     pub agent: Option<(AgentState, Instant)>,
+    /// What the agent is doing, in a line, as its hooks last said.
+    pub doing: Option<String>,
     /// Only attach to it, starting nothing, until it is woken.
     attach_only: bool,
     /// `ridged` had no such session to attach to: it starts when woken.
@@ -430,6 +432,7 @@ impl Host {
             env,
             exited: None,
             agent: None,
+            doing: None,
             attach_only,
             asleep: false,
             elsewhere: None,
@@ -1868,6 +1871,7 @@ impl Host {
                 session: name,
                 replay,
                 agent,
+                doing,
                 conversation,
                 ..
             } => {
@@ -1892,6 +1896,7 @@ impl Host {
                             .unwrap_or_else(Instant::now);
                         (state, at)
                     });
+                    session.doing = doing;
                     session.view.update(cx, |view, cx| {
                         view.reset(cx);
                         view.replay(&replay, cx);
@@ -1976,6 +1981,7 @@ impl Host {
             Event::AgentState {
                 session,
                 state,
+                doing,
                 conversation,
             } => {
                 if let Some(conversation) = conversation {
@@ -1983,6 +1989,9 @@ impl Host {
                         session: session.clone(),
                         conversation,
                     });
+                }
+                if let Some(s) = self.sessions.get_mut(&session) {
+                    s.doing = doing;
                 }
                 let Some(state) = state else { return };
                 // An agent's turn may have fixed gh, as after Fix with AI:
@@ -2504,6 +2513,7 @@ mod tests {
                     attached: false,
                     replay: Vec::new(),
                     agent: None,
+                    doing: None,
                     conversation: None,
                 },
                 cx,

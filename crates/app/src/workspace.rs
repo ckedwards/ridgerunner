@@ -476,6 +476,8 @@ impl PullPage {
 #[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Debug, Default, Hash)]
 #[serde(rename_all = "kebab-case")]
 pub enum View {
+    /// The lookout's: the workspace's runs, and a field that starts one.
+    Runs,
     /// Its tabs.
     Bench,
     /// Every file, and those open.
@@ -488,11 +490,13 @@ pub enum View {
 }
 
 impl View {
-    /// In the bar's order.
+    /// A run's, in the bar's order; the lookout's are its own
+    /// ([`Workspace::views`]).
     pub const ALL: [View; 4] = [View::Bench, View::Files, View::Changes, View::PullRequest];
 
     pub fn name(self) -> &'static str {
         match self {
+            View::Runs => "Runs",
             View::Bench => "Bench",
             View::Files => "Files",
             View::Changes => "Changes",
@@ -503,7 +507,7 @@ impl View {
     /// The side of the run's files it shows, if it shows them.
     pub fn side(self) -> Option<Side> {
         match self {
-            View::Bench | View::PullRequest => None,
+            View::Runs | View::Bench | View::PullRequest => None,
             View::Files => Some(Side::Files),
             View::Changes => Some(Side::Changes),
         }
@@ -1354,7 +1358,7 @@ impl Workspace {
                 let mut run = self.runs.remove(at);
                 (run.close_when_merged, run.stopped) = (false, None);
                 if matches!(run.view, View::Changes | View::PullRequest) {
-                    run.view = View::Files;
+                    run.view = View::Runs;
                 }
                 self.order.retain(|o| *o != run.id);
                 self.order.insert(0, run.id);
@@ -1366,7 +1370,7 @@ impl Workspace {
                 self.order.retain(|o| *o != id);
                 self.order.insert(0, id);
                 let (path, place) = (self.path.clone(), self.plain(&self.path));
-                let saved = SavedRun::unstarted(id, path.clone(), kind, View::Files);
+                let saved = SavedRun::unstarted(id, path.clone(), kind, View::Runs);
                 self.open_run(id, path, place, Some(saved), kind, None, colors, cx);
             }
         }
@@ -2189,9 +2193,9 @@ impl Workspace {
         let changes = self.unlocked
             || run.view == View::Changes
             || run.changes.read(cx).count().is_some_and(|n| n > 0);
-        let mut views = vec![View::Files, View::Bench];
+        let mut views = vec![View::Runs, View::Files, View::Bench];
         if changes {
-            views.insert(1, View::Changes);
+            views.insert(2, View::Changes);
         }
         views
     }
@@ -2521,6 +2525,15 @@ impl Run {
             return (RunState::Idle, None);
         }
         run_state(session.agent, self.seen)
+    }
+
+    /// What its agent is doing, or did last, in a line, once it has said.
+    pub fn doing(&self, cx: &App) -> Option<String> {
+        let host = self.place.host.read(cx);
+        match &self.agent.view {
+            AgentView::Terminal(_) => host.session(&self.agent.session)?.doing.clone(),
+            AgentView::Waxwing(view) => view.read(cx).transcript.doing(),
+        }
     }
 }
 
@@ -3006,7 +3019,10 @@ mod tests {
             assert_eq!(ws.run().map(|r| r.id), Some(2));
             assert!(!ws.runs[0].close_when_merged);
             // With nothing changed and no pull request, only these.
-            assert_eq!(ws.views(&ws.runs[0], cx), [View::Files, View::Bench]);
+            assert_eq!(
+                ws.views(&ws.runs[0], cx),
+                [View::Runs, View::Files, View::Bench]
+            );
             assert_eq!(ws.views(&ws.runs[1], cx), View::ALL);
 
             // Its checkout is locked, not the runs' worktrees, until the
@@ -3031,7 +3047,7 @@ mod tests {
                 ws.runs.iter().map(|r| r.id).collect::<Vec<_>>(),
                 [4, 1, 2, 3]
             );
-            assert!(ws.is_lookout(4) && ws.lookout().unwrap().view == View::Files);
+            assert!(ws.is_lookout(4) && ws.lookout().unwrap().view == View::Runs);
             // The first run was shown, and still is; and learning it again,
             // as at each start, makes no other.
             assert_eq!(ws.run().map(|r| r.id), Some(1));

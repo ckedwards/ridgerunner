@@ -45,9 +45,22 @@ of its own, to try, review and land by itself. Decided on 2026-12-30.
 - **In the strip** it's first and stays there, with a line after it, and the strip shows even
   with no other run: its agent's state, binoculars, "Lookout" and a padlock. It has no "×" and no
   other name, isn't dragged, and closes only with its workspace.
-- **Its views** are Files, on which it opens, and Bench; Changes only once something changed or
-  while it's unlocked, and no pull request, as its branch has none. The views' keys are the same
-  as in any run.
+- **Its views** are Runs, on which it opens, Files and Bench; Changes only once something changed
+  or while it's unlocked, and no pull request, as its branch has none. Ctrl+5 shows Runs, and the
+  others' keys are the same as in any run.
+- **Runs** has a field over a list, and the lookout stays shown as a run starts from it:
+  - **The field** takes a run's first prompt; Enter starts it, and Shift+Enter is a new line.
+    Under it are the new branch's name, which is the prompt's first words until the user types
+    another, the branch it starts from, and the agent. In a devcontainer workspace its container
+    gets the default credentials. "A branch or worktree that exists…" opens the
+    [new-run dialog](#starting-a-run) there, and the run it starts gets what's typed as its first
+    prompt. What went wrong shows under the field, which keeps its text.
+  - **The list** has the workspace's runs in the strip's order: each one's state and since when,
+    its name, what its agent is doing, and its pull request with its review and checks. A click
+    shows the run. What the agent is doing is one line: what it was asked, then each tool as it's
+    used or its question, then what it said at the end. It comes from the
+    hooks that report its [state](layout.md), and Waxwing's from its transcript. A
+    run whose agent hasn't said anything since its terminal started has no line.
 - **What its agent is refused,** and only that: editing the checkout's own files, committing
   there, and switching it to another branch. Ignored files, as a build's, are fine, and so is
   everything elsewhere: going into other folders, other worktrees, and cloning a repository

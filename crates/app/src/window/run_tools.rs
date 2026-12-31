@@ -149,7 +149,7 @@ impl Root {
             Ok(()) => "Your run is on the user's screen.".to_string(),
             Err(away) => away,
         });
-        let views: Vec<&str> = View::ALL.iter().map(|v| v.name()).collect();
+        let views: Vec<&str> = (ws.views(run, cx).iter()).map(|v| v.name()).collect();
         out.push_str(&format!(
             "\nIts views: {}. It shows {}.",
             views.join(", "),
@@ -209,6 +209,10 @@ impl Root {
         }
         let ws = &self.workspaces[w];
         let shown = match (run.view, &run.pull) {
+            (View::Runs, _) => {
+                out.push_str("Its Runs view: the workspace's runs, as `runs` lists them.");
+                return out;
+            }
             (View::PullRequest, Some(p)) if ws.shows_pull_page(run, cx) => {
                 out.push_str("Its Pull request view: ");
                 Some((p.number, &p.tab))
@@ -418,7 +422,7 @@ impl Root {
 
         let run = &self.workspaces[w].runs[r];
         let tab = match run.view {
-            View::Files | View::Changes => run.view.name().to_string(),
+            View::Runs | View::Files | View::Changes => run.view.name().to_string(),
             View::PullRequest => "the Pull request view".to_string(),
             View::Bench => format!("tab {}", run.tabs.number(run.active_tab)),
         };

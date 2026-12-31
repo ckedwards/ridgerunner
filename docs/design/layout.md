@@ -44,7 +44,7 @@
   they do nothing with one run, or in the overview.
 - **The run's bar:** a column of icons down the run's left edge, 40 pixels wide, under the run
   strip. Each switches the run to one of its four views, in this order (the lookout has
-  [fewer](workspaces-and-runs.md#the-lookout)):
+  [its own](workspaces-and-runs.md#the-lookout), Runs first):
   - **Bench:** the run's tabs, its terminals, pages and files in tabs of their own. A workbench,
     and in the southern Appalachians the level shelf on a mountainside.
   - **Files:** every file, and the files open, as in [Files](files.md).
@@ -121,7 +121,8 @@
   `ridged hook <state>`: a prompt or a tool means working; a permission prompt, a question
   (`AskUserQuestion`) or a plan to approve means needs you; the end of a turn means done.
   `ridged` keeps each session's state and when it entered it, so an app that attaches later
-  has them; a repeated report of the same state keeps that time.
+  has them; a repeated report of the same state keeps that time. With it goes a line on what the
+  agent is doing, from the same input, for the lookout's [Runs](workspaces-and-runs.md#the-lookout).
 - **Waxwing's states come from its session,** not hooks: a turn running is working; one
   waiting on an approval, or cut short when `waxwing` stopped, needs you; its end is done. The
   state a session is found in when the app attaches, idle, is nothing new.

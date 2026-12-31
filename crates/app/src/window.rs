@@ -30,6 +30,7 @@ mod page_tools;
 mod pull_request;
 mod run_bar;
 mod run_tools;
+mod runs_view;
 mod save_as;
 mod settings;
 mod stack;
@@ -168,6 +169,10 @@ pub struct Root {
     /// The agent-switch question, when asked: the run, by workspace and run
     /// id, and the agent it would get.
     switching_agent: Option<(u64, u32, AgentKind)>,
+    /// The field that starts a run in each workspace's Runs view, by the
+    /// workspace's id, and where the view is scrolled.
+    first_prompts: std::collections::HashMap<u64, runs_view::FirstPrompt>,
+    runs_scroll: ScrollHandle,
     /// The settings dialog, when open.
     settings: Option<settings::Settings>,
     /// The agents' browsers, and their use of pages.
@@ -321,6 +326,8 @@ struct NewRun {
     pick: usize,
     /// The agent the run gets, the default to start.
     agent: AgentKind,
+    /// What its agent is told first, typed in the Runs view.
+    prompt: Option<String>,
     /// The worktree made, when its container then failed: tried again
     /// without making it twice.
     made: Option<String>,
@@ -462,6 +469,8 @@ impl Root {
             agent_wide: state.agent == AgentPane::Wide,
             focus: cx.focus_handle(),
             new_run: None,
+            first_prompts: Default::default(),
+            runs_scroll: ScrollHandle::new(),
             refocus: false,
             focus_made: false,
             save_as: None,
@@ -1047,8 +1056,8 @@ impl Root {
         cx.notify();
     }
 
-    /// Asks for the shown run's pull request, if it wasn't asked for in the
-    /// last minute.
+    /// Asks for the pull request of the run shown, or of each run in the
+    /// Runs view, if it wasn't asked for in the last minute.
     fn refresh_pull_request(&mut self, cx: &mut Context<Self>) {
         if self.overview {
             return;
@@ -1056,10 +1065,20 @@ impl Root {
         let Some(ws) = self.workspaces.get(self.active) else {
             return;
         };
-        let Some(path) = ws.run().map(|r| r.path.clone()) else {
+        let Some(run) = ws.run() else {
             return;
         };
-        self.look_up_pull_request(ws.id, path, false, cx);
+        let id = ws.id;
+        // The Runs view shows every other run's.
+        let paths: Vec<_> = match run.view {
+            View::Runs => (ws.runs.iter().skip(ws.pinned()))
+                .map(|r| r.path.clone())
+                .collect(),
+            _ => vec![run.path.clone()],
+        };
+        for path in paths {
+            self.look_up_pull_request(id, path, false, cx);
+        }
     }
 
     /// Asks for the pull request of the folder at `path`, in workspace
@@ -1437,6 +1456,7 @@ impl Root {
         };
         Some(match (run.view, run.active()) {
             (View::Files | View::Changes, _) => run.changes.read(cx).focus.clone(),
+            (View::Runs, _) => return self.first_prompt_focus(cx),
             (View::PullRequest, _) => return self.pull_request_focus(cx),
             (View::Bench, Some(Tab::Terminal(tab))) => tab.view.read(cx).focus.clone(),
             (
@@ -2240,6 +2260,7 @@ impl Root {
             credentials: None,
             pick: 0,
             agent: self.default_agent.unwrap_or_default(),
+            prompt: None,
             made: None,
         });
         self.list_new_run_branches(cx);
@@ -2260,7 +2281,8 @@ impl Root {
                 let _ = this.update(cx, |root, cx| {
                     if let Some(dialog) = root.new_run.as_mut() {
                         let first = dialog.branches.is_none();
-                        if let (Ok(branches), true) = (&result, first) {
+                        let new = dialog.setup == new_run::Setup::NewBranch;
+                        if let (Ok(branches), true, true) = (&result, first, new) {
                             dialog.base = branches
                                 .current
                                 .as_ref()
@@ -2276,6 +2298,11 @@ impl Root {
                             }
                         }
                         dialog.branches = Some(result);
+                        // Opened on the branches that exist: fetched now.
+                        let setup = dialog.setup;
+                        if first {
+                            root.new_run_setup(setup, cx);
+                        }
                     }
                     root.clamp_new_run_pick();
                     cx.notify();
@@ -2373,6 +2400,7 @@ impl Root {
         let ws_id = ws.id;
         let mut start = Start {
             agent: dialog.agent,
+            prompt: dialog.prompt.clone(),
             ..Start::default()
         };
         if dialog.setup == Setup::Checkout {
@@ -2394,7 +2422,9 @@ impl Root {
             let place = ws.plain(&path);
             ws.add_run(path, place, start.clone(), colors, cx);
             self.save(cx);
-            self.close_new_run(window, cx);
+            self.new_run_started();
+            self.focus_active(window, cx);
+            cx.notify();
             return;
         }
         let Some(chosen) = chosen else {
@@ -2449,7 +2479,9 @@ impl Root {
             let place = ws.plain(&folder);
             ws.add_run(folder, place, start, colors, cx);
             self.save(cx);
-            self.close_new_run(window, cx);
+            self.new_run_started();
+            self.focus_active(window, cx);
+            cx.notify();
             return;
         }
         let (host, path) = (ws.host.clone(), ws.path.clone());
@@ -2482,7 +2514,7 @@ impl Root {
                                     ws.add_run(folder, place, start.clone(), colors, cx);
                                 }
                                 root.save(cx);
-                                root.new_run = None;
+                                root.new_run_started();
                                 root.refocus = true;
                             }
                             (Err(e), _) => {
@@ -2505,7 +2537,7 @@ impl Root {
     fn container_started(&mut self, result: Result<(), String>, _: &mut Context<Self>) {
         match result {
             Ok(()) => {
-                self.new_run = None;
+                self.new_run_started();
                 self.refocus = true;
             }
             Err(e) => {
@@ -2655,7 +2687,9 @@ impl Root {
             cx.stop_propagation();
             return;
         }
-        if ev.keystroke.key == "escape" && self.new_menu.close() {
+        if ev.keystroke.key == "escape"
+            && (self.new_menu.close() || self.close_first_prompt_agents())
+        {
             cx.notify();
             cx.stop_propagation();
             return;
@@ -2755,6 +2789,7 @@ impl Root {
             }
             Id::NextTab if has_run => self.select_tab((current + 1) % tabs, window, cx),
             Id::PreviousTab if has_run => self.select_tab((current + tabs - 1) % tabs, window, cx),
+            Id::ShowRuns if has_run && !self.overview => self.select_view(View::Runs, window, cx),
             Id::ShowBench if has_run && !self.overview => self.select_view(View::Bench, window, cx),
             Id::ShowFiles if has_run && !self.overview => self.select_view(View::Files, window, cx),
             Id::ShowPullRequest if has_run && !self.overview => {
@@ -3439,6 +3474,7 @@ impl Root {
         self.show_add_workspace_fields(window, cx);
         self.show_new_run_field(window, cx);
         self.show_save_as_field(window, cx);
+        self.show_first_prompt(window, cx);
         self.fit_agents(cx);
         // Before what's shown is decided: a branch just checked out is asked
         // about first.
@@ -3529,6 +3565,7 @@ impl Root {
         };
         let content = match (run.view, run.active()) {
             (View::Files | View::Changes, _) => div().size_full().child(run.changes.clone()),
+            (View::Runs, _) => self.runs_view(ws, &t, cx),
             (View::PullRequest, _) => self.pull_request_view(ws, run, &t, cx),
             (View::Bench, Some(Tab::Terminal(tab))) => div()
                 .size_full()
@@ -3946,6 +3983,28 @@ impl Root {
                     .child(label("New branch".into()))
                     .child(dialog.name.view(30., t));
             }
+        }
+        if let Some(prompt) = &dialog.prompt {
+            let line = proto::plain_line(prompt).unwrap_or_default();
+            card = card.child(
+                div()
+                    .flex()
+                    .gap(px(12.))
+                    .text_size(px(12.))
+                    .child(
+                        div()
+                            .flex_none()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(t.muted)
+                            .child("First prompt"),
+                    )
+                    .child(
+                        Clipped::new(line)
+                            .full(prompt.clone())
+                            .el("new-run-prompt")
+                            .flex_1(),
+                    ),
+            );
         }
         card = card.child(self.new_run_agents(t, dialog.agent, cx));
         if dialog.busy && ws.devcontainer && !dialog.setup.worktree() {

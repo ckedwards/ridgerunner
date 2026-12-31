@@ -27,6 +27,7 @@
 mod builds;
 mod changes;
 mod commands;
+mod doing;
 mod follow;
 mod guard;
 mod mcp;
@@ -272,6 +273,7 @@ fn hook_request(word: &str, input: &str, session: String, from: u32) -> Option<R
         session,
         from,
         state,
+        doing: doing::line(input),
         conversation,
         transcript: transcript(input),
     })
@@ -567,6 +569,8 @@ struct SessionState {
     owner: String,
     /// The agent's last reported state, and when it entered it.
     agent: Option<(AgentState, Instant)>,
+    /// What it's doing, in a line, as last reported.
+    doing: Option<String>,
     /// The agent's conversation, as last reported.
     conversation: Option<String>,
     /// Where the agent keeps that conversation, as last reported.
@@ -607,6 +611,7 @@ impl SessionState {
             let _ = tx.send(Event::AgentState {
                 session,
                 state,
+                doing: self.doing.clone(),
                 conversation: self.conversation.clone(),
             });
         }
@@ -1467,6 +1472,7 @@ fn handle(
             session,
             from,
             state,
+            doing,
             conversation,
             transcript,
         } => {
@@ -1481,6 +1487,9 @@ fn handle(
                 }
                 s.mark = (s.transcript.as_deref()).map_or(0, |t| record::length(Path::new(t)));
                 s.reports += 1;
+                if doing.is_some() {
+                    s.doing = doing;
+                }
                 if conversation.is_some() {
                     s.conversation = conversation;
                 }
@@ -2047,6 +2056,7 @@ fn pty_open(
                 agent: state
                     .agent
                     .map(|(agent, at)| (agent, at.elapsed().as_secs())),
+                doing: state.doing.clone(),
                 conversation: state.conversation.clone(),
             });
             state.attached = Some((client, tx.clone()));
@@ -2196,6 +2206,7 @@ fn start_pty(
             total: 0,
             owner,
             agent: None,
+            doing: None,
             conversation: None,
             transcript: None,
             mark: 0,
@@ -2223,6 +2234,7 @@ fn start_pty(
         attached: false,
         replay: Vec::new(),
         agent: None,
+        doing: None,
         conversation: None,
     });
 
@@ -6219,6 +6231,7 @@ mod tests {
             session,
             from,
             state,
+            doing,
             conversation,
             transcript,
         }) = request
@@ -6226,6 +6239,7 @@ mod tests {
             panic!("{request:?}")
         };
         assert_eq!((session.as_str(), from), ("s", 42));
+        assert_eq!(doing, None);
         assert_eq!((state, conversation.as_deref()), (None, Some("c-1")));
         assert_eq!(transcript, None);
         // Claude Code's names where it keeps the conversation.
@@ -6268,6 +6282,7 @@ mod tests {
             session: "agent".into(),
             from: session.pid.unwrap(),
             state: AgentState::from_word(word),
+            doing: None,
             conversation: Some("c".into()),
             transcript: Some(record.to_string_lossy().into()),
         };

@@ -36,7 +36,8 @@ one window.
   devcontainer or a container; a run is an agent in it, in a new worktree.
 - **The lookout:** the run in a repository's main checkout, which reads, answers and starts
   runs. No code is written there: its files are read only and its agent's edits and commits are
-  refused, until the user unlocks it.
+  refused, until the user unlocks it. Its Runs view lists the workspace's runs, each with what
+  its agent is doing and its pull request, under a field that starts one from its first prompt.
 - **Picks up where it left off:** a restart reopens the workspaces, their runs and tabs and the agents'
   conversations as they were.
 - **Light on resources:** an idle app with ten runs should cost close to nothing.

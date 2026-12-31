@@ -87,6 +87,7 @@ fn outlined(text: String, behind: Hsla, hovered: Hsla, t: &Theme) -> Div {
 
 fn icon_path(view: View) -> &'static str {
     match view {
+        View::Runs => "icons/list.svg",
         View::Bench => "icons/panel-top.svg",
         View::Files => "icons/files.svg",
         View::Changes => "icons/file-diff.svg",
@@ -96,6 +97,7 @@ fn icon_path(view: View) -> &'static str {
 
 fn shortcut(view: View) -> Id {
     match view {
+        View::Runs => Id::ShowRuns,
         View::Bench => Id::ShowBench,
         View::Files => Id::ShowFiles,
         View::Changes => Id::ShowChanges,
@@ -106,6 +108,8 @@ fn shortcut(view: View) -> Id {
 impl Root {
     fn mark(&self, ws: &Workspace, run: &Run, view: View, cx: &App) -> Option<Mark> {
         match view {
+            // The strip shows what each is at.
+            View::Runs => None,
             View::Bench => (run.tabs.iter())
                 .any(|tab| {
                     tab.agent_may_use(cx)
@@ -241,6 +245,17 @@ impl Root {
         cx: &mut Context<Self>,
     ) -> Div {
         let own: Vec<AnyElement> = match run.view {
+            View::Runs => vec![
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .items_center()
+                    .px(px(14.))
+                    .text_color(t.bright)
+                    .child("Runs")
+                    .into_any_element(),
+            ],
             View::Bench => vec![self.tab_row(ws, run, t, window, cx).into_any_element()],
             View::Files | View::Changes => {
                 (run.changes).update(cx, |v, cx| v.top_row(t, cx)).into()
