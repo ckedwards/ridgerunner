@@ -240,7 +240,7 @@ pub struct PageView {
     id: u64,
     host: Option<Arc<Host>>,
     frame: Arc<Mutex<Frame>>,
-    title: SharedString,
+    title: crate::title::Title,
     url: SharedString,
     /// Why there's no page: the host couldn't start, or ended.
     error: Option<String>,
@@ -530,7 +530,7 @@ impl PageView {
             frame: host.as_ref().map(|h| h.frame(id)).unwrap_or_default(),
             id,
             host,
-            title: SharedString::default(),
+            title: Default::default(),
             url: url.into(),
             error,
             image: None,
@@ -747,9 +747,12 @@ impl PageView {
 
     /// Puts back how the user left it before a restart: its zoom, its forced
     /// size, whether the agent may use it, whether it's muted, and, once it
-    /// loads, where it was scrolled.
+    /// loads, where it was scrolled. `title` is its last, empty if it had
+    /// none, until it gives its own.
+    #[allow(clippy::too_many_arguments)] // each a part of what's kept
     pub fn restore(
         &mut self,
+        title: &str,
         zoom: f64,
         scrolled: Option<(f64, f64)>,
         forced: Option<(u32, u32)>,
@@ -757,6 +760,8 @@ impl PageView {
         muted: bool,
         cx: &mut Context<Self>,
     ) {
+        let url = self.page_url().to_string();
+        self.title.restore(title, &url);
         self.set_zoom(zoom, cx);
         self.set_forced_size(forced, cx);
         self.set_agent_may_use(agent_may_use, cx);
@@ -1163,9 +1168,10 @@ impl PageView {
         self.source().unwrap_or(&self.url)
     }
 
-    /// The page's title, as it last said; empty before it has one.
+    /// The title of the page at its address, as last known: while it loads
+    /// again, the one it had. Empty before it has one.
     pub fn title(&self) -> &str {
-        &self.title
+        self.title.at(self.page_url())
     }
 
     /// Runs `script` in the page.
@@ -1211,6 +1217,7 @@ impl PageView {
         if self.source().is_some() && self.url == url {
             return self.reload();
         }
+        self.title.sent(self.page_url(), url);
         self.send(Message::new(ToHost::LoadUrl, self.id).str(url));
     }
 
@@ -1302,7 +1309,8 @@ impl PageView {
         match message {
             FromHost::Title { .. } if self.held.get() => {}
             FromHost::Title { title, .. } => {
-                self.title = title.into();
+                let url = self.page_url().to_string();
+                self.title.said(title, &url);
                 cx.emit(PageEvent::Title);
                 cx.notify();
             }
@@ -1312,6 +1320,7 @@ impl PageView {
                 for load in &mut self.loads {
                     load.0 = true;
                 }
+                self.title.load_started();
                 self.sign_in.load_start(&url);
                 if self.held.replace(false) {
                     cx.notify();
@@ -1327,7 +1336,6 @@ impl PageView {
                     self.send(Message::new(ToHost::Stop, self.id));
                     self.held.set(true);
                     self.url = handoff.wanted.clone().into();
-                    self.title = SharedString::default();
                     cx.emit(PageEvent::SignIn(handoff));
                     cx.emit(PageEvent::Title);
                 } else {
@@ -1337,14 +1345,17 @@ impl PageView {
                         self.scroll_to = at.filter(|s| *s != (0., 0.));
                     }
                     self.url = url.into();
+                    let url = self.page_url().to_string();
+                    self.title.moved(&url);
                 }
                 cx.emit(PageEvent::Changed);
                 cx.notify();
             }
             FromHost::Loading { loading, .. } => {
                 self.loading = loading;
-                if loading {
-                    cx.emit(PageEvent::LoadStarted);
+                match loading {
+                    true => cx.emit(PageEvent::LoadStarted),
+                    false => self.title.load_ended(),
                 }
                 cx.emit(PageEvent::Changed);
                 cx.notify();
@@ -2536,6 +2547,48 @@ mod tests {
         page.read_with(cx, |p, _| {
             assert!(!p.held.get());
             assert_eq!(p.title(), "Report");
+        });
+    }
+
+    /// A page restored shows the title it was kept with while it loads, and
+    /// one gone on to another address doesn't, though Ladybird says the
+    /// address for a title until the new page gives its own.
+    #[gpui::test]
+    fn a_kept_title_shows_only_at_its_address(cx: &mut gpui::TestAppContext) {
+        let (tab, cx) = page(cx);
+        let page = tab.read_with(cx, |t, _| t.page.clone());
+        page.update(cx, |p, cx| {
+            let view = p.id;
+            let (a, b) = ("https://a.test/", "https://b.test/");
+            let start = |url: &str| FromHost::LoadStart {
+                view,
+                url: url.into(),
+            };
+            let at = |url: &str| FromHost::Url {
+                view,
+                url: url.into(),
+            };
+            let title = |title: &str| FromHost::Title {
+                view,
+                title: title.into(),
+            };
+            p.url = a.into();
+            p.restore("Page A", 1., None, None, false, false, cx);
+            for message in [at(a), start(a), title(a)] {
+                assert_eq!(p.title(), "Page A");
+                p.deliver(message, cx);
+            }
+            assert_eq!(p.title(), "Page A");
+            p.deliver(title("New A"), cx);
+            assert_eq!(p.title(), "New A");
+
+            p.load(b);
+            for message in [at(b), start(b), title(b)] {
+                p.deliver(message, cx);
+                assert_eq!(p.title(), "");
+            }
+            p.deliver(title("Page B"), cx);
+            assert_eq!(p.title(), "Page B");
         });
     }
 

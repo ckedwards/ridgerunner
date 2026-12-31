@@ -563,10 +563,10 @@ pub(super) fn tab_named<'a>(arguments: &Value, run: &'a Run) -> Result<(u32, &'a
 /// may use it.
 fn page_says(tab: &Tab, cx: &App) -> String {
     let url = tab.url(cx).unwrap_or_default();
-    let mut says = match tab.view_id() {
-        Some(_) => format!("page \"{}\", {url}", tab.title(cx)),
-        None => format!("page {url}, not loaded"),
-    };
+    let mut says = format!("page \"{}\", {url}", tab.title(cx));
+    if tab.view_id().is_none() {
+        says.push_str(", not loaded");
+    }
     says.push_str(match (tab.agents().is_some(), tab.agent_may_use(cx)) {
         (true, true) => ", in your own profile, for you to use",
         (true, false) => ", in your own profile, which the user took back from you",

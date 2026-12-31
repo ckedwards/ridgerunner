@@ -25,6 +25,10 @@ tab has a bar over it, after VS Code's integrated browser, kept to what checking
   smaller scale, so it stays sharp. A chip shows the size while forced, and clicking it goes
   back to fitting. Only the size changes: the user agent and touch input stay a desktop
   browser's. The agent sets it too, with its `size` tool, in its own pages or one handed to it.
+- **Its title** is its tab's. A tab keeps its page's last title while the page isn't loaded, after
+  a restart or once dropped to free memory, and while it loads again. Sent to another address, it
+  shows that address until the new page gives its title, and a page with no title keeps showing
+  its address.
 - **The link under the pointer** shows its address in the page's bottom-left corner.
 - **Let the agent use this page:** a toggle on the bar, per tab, off at first in a page of the
   user's and on in one the agent opened; as in
@@ -86,8 +90,8 @@ tab has a bar over it, after VS Code's integrated browser, kept to what checking
   tools' answers tell the agent.
 - **A new page:** the "+" at the end of the Bench's tabs opens a menu, Shell (Ctrl+Shift+T) or
   Page (Ctrl+Shift+B), which opens a blank page tab with its address field ready.
-- **Kept with the layout:** each page tab's address, where it was scrolled, its zoom, its
-  forced size, whether the agent may use it and whether it's muted, and for a page in the
+- **Kept with the layout:** each page tab's address, its last title, where it was scrolled, its
+  zoom, its forced size, whether the agent may use it and whether it's muted, and for a page in the
   agent's profile that it is, and whether the user has changed its mute. Not its back and forward, which Ladybird can't
   be given back, nor what was typed into its forms.
 

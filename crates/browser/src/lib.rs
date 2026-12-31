@@ -12,6 +12,7 @@ mod keys;
 mod passkey;
 mod protocol;
 pub mod sign_in;
+mod title;
 mod view;
 
 use std::path::PathBuf;
