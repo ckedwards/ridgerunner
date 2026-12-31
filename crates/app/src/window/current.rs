@@ -10,12 +10,14 @@ const FRESH: Duration = Duration::from_secs(60);
 
 /// How a workspace's lookout stands, as last asked.
 pub(super) struct Kept {
-    /// When it was asked, or answered.
+    /// When it was last answered, or first asked.
     at: Instant,
     waiting: bool,
     /// The user pressed Pull, and it isn't done.
     pulling: bool,
     says: Option<Current>,
+    /// Draws it again as its words go out of date.
+    _aging: Option<gpui::Task<()>>,
 }
 
 /// What the chip says after the branch, and what its tooltip and panel say.
@@ -123,6 +125,25 @@ fn since(ago: Duration) -> String {
     }
 }
 
+/// Draws workspace `id`'s lookout again a minute after its answer, when what
+/// was pulled is no longer news, and then each minute its chip's panel is
+/// open, which says how long ago that was. Nothing else may: the window can
+/// be in front with nothing going on in it.
+fn aging(id: u64, cx: &mut Context<Root>) -> gpui::Task<()> {
+    cx.spawn(async move |this, cx| {
+        loop {
+            cx.background_executor().timer(FRESH).await;
+            let open = this.update(cx, |root, cx| {
+                cx.notify();
+                root.chip_panel.get().is_some_and(|opened| opened.ws == id)
+            });
+            if !matches!(open, Ok(true)) {
+                return;
+            }
+        }
+    })
+}
+
 impl Root {
     /// Checks how the default branch of workspace `id`'s lookout stands,
     /// unless that was asked in the last minute and not `at_once`. What's new
@@ -166,12 +187,14 @@ impl Root {
         let (host, path) = (ws.host.clone(), ws.path.clone());
         let last = self.kept.remove(&id);
         let kept = Kept {
-            at: Instant::now(),
+            at: last.as_ref().map_or_else(Instant::now, |k| k.at),
             waiting: true,
             pulling: last.as_ref().is_some_and(|k| k.pulling),
             says: last.and_then(|k| k.says),
+            _aging: None,
         };
         self.kept.insert(id, kept);
+        cx.notify();
         let this = cx.entity().downgrade();
         host.update(cx, |host, _| {
             host.keep_current(path.clone(), forward, move |result, cx| {
@@ -194,6 +217,7 @@ impl Root {
                         root.ask_current(id, true, cx);
                     } else {
                         kept.pulling = false;
+                        kept._aging = Some(aging(id, cx));
                     }
                     cx.notify();
                 });
