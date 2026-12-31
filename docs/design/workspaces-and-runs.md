@@ -77,6 +77,15 @@ A run closes from the "×" on its place in the run strip, or, with one run and s
 - **What ends:** the run's agent and terminals, with everything they started, and its
   container, unless another run shares it, as the runs in a devcontainer workspace's checkout
   do. Its worktree is removed only once all of that has exited.
+- **What still runs in a worktree being removed** is ended too, before its folder is deleted,
+  as it would go on writing there: an agent's background build whose shell has exited, say, is
+  in none of the run's sessions any more. `ridged` finds it by where it works
+  (`crates/daemon/src/strays.rs`): this user's processes whose current folder is in the
+  worktree, or that have a file there open for writing, and what those started whose command
+  names the worktree. They get SIGHUP and SIGTERM, then SIGKILL after 2 seconds. Left alone are
+  every `ridged` and the programs of its other sessions, the app, and a process that writes
+  nothing there and has others running under it elsewhere, as a tmux server does. The folder is
+  tried again for 10 seconds if it can't be deleted at once.
 - **What can go, ticked when it's safe:** the dialog lists, top to bottom, the run's worktree
   with how many uncommitted changes it has, then each of its branches from the top of its
   stack down: every branch of the run's stack, not only the one checked out, as a run walks
@@ -103,8 +112,8 @@ A run closes from the "×" on its place in the run strip, or, with one run and s
   under the run that has it checked out.
 - **The notice:** a close that does what the user chose says nothing. Its notices on the
   status bar speak only of what wasn't done: a branch kept, with why, and a container or
-  worktree that couldn't be removed, with git's or the engine's error. Each says it's from the
-  run closed, or from its container.
+  worktree that couldn't be removed, with git's or the engine's error, and for a worktree the
+  commands still running in it. Each says it's from the run closed, or from its container.
 - **Don't ask again:** a box in the same dialog, and the setting "Closing a run" in
   Settings. With it, a close where everything listed is safe (every
   worktree clean, every branch merged, and no unsaved edits) closes and deletes it all
