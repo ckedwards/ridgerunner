@@ -3301,9 +3301,7 @@ mod tests {
              esac\n",
             config.display()
         );
-        std::fs::write(&fake, script).unwrap();
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
+        testing::write_program(&fake, &script);
         let out = std::process::Command::new(shell)
             .arg("-c")
             .arg(agent_command("1234-abcd", prompt))
@@ -3457,9 +3455,7 @@ mod tests {
         let bin = home.join("bin");
         std::fs::create_dir_all(&bin).unwrap();
         let fake = bin.join("copilot");
-        std::fs::write(&fake, "#!/bin/sh\nprintf '%s\\n' \"$@\"\n").unwrap();
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
+        testing::write_program(&fake, "#!/bin/sh\nprintf '%s\\n' \"$@\"\n");
         let out = std::process::Command::new("sh")
             .arg("-c")
             .arg(copilot_command("5678-ef", prompt))

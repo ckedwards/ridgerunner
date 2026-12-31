@@ -312,13 +312,10 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("fixes-script-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let ridged = dir.join("ridged");
-        std::fs::write(
+        testing::write_program(
             &ridged,
             "#!/bin/sh\n[ \"$1\" = steps ] || exit 9\nsed 's/^/step: /'\n",
-        )
-        .unwrap();
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(&ridged, std::fs::Permissions::from_mode(0o755)).unwrap();
+        );
         let run = |agent: &str, with_ridged: bool| {
             let mut sh = std::process::Command::new("sh");
             sh.arg("-c")
